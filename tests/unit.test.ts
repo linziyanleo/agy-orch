@@ -13,7 +13,11 @@ import {
   isPathAllowed,
 } from "../skills/agy-orch/scripts/runtime/fingerprint.ts";
 import { acquireWriterLock, getWriterLockPath } from "../skills/agy-orch/scripts/runtime/lock.ts";
-import { buildExecutionPrompt, validateHandoffPacket } from "../skills/agy-orch/scripts/runtime/packet.ts";
+import {
+  buildExecutionPrompt,
+  buildSteeringPrompt,
+  validateHandoffPacket,
+} from "../skills/agy-orch/scripts/runtime/packet.ts";
 import { runDetachedWorker } from "../skills/agy-orch/scripts/runtime/runner.ts";
 import { validateReviewOutput, applyDispositions } from "../skills/agy-orch/scripts/runtime/schema-validate.ts";
 import { saveRun } from "../skills/agy-orch/scripts/runtime/store.ts";
@@ -400,6 +404,52 @@ test("buildExecutionPrompt enforces trust-boundary review rules, resume scope, a
   assert.match(delegatePrompt, /SCOPED DELEGATION/);
   assert.match(delegatePrompt, /\* src\/checkout\.ts/);
   assert.match(delegatePrompt, /do NOT add unrequested abstractions, extra dependencies, or redundant defensive fallbacks inside trusted internal callers/);
+});
+
+test("buildExecutionPrompt includes literal-spec directives and buildSteeringPrompt stays compact", () => {
+  const basePacket = {
+    original_request: "Fix checkout submit race without editing locked test suite",
+    goal: "Prevent duplicate POST /api/orders calls",
+    acceptance_criteria: ["Second concurrent call returns early"],
+    constraints: ["Keep signature"],
+    non_goals: ["Rewrite store"],
+    relevant_files: ["src/checkout.ts"],
+    images: ["/tmp/shot.png"],
+    scope: { allowed_paths: ["src/checkout.ts"] },
+  };
+
+  const reviewPrompt = buildExecutionPrompt("review-changes", basePacket, "run-r1", "task-spec", 1, false);
+  assert.match(reviewPrompt, /STOPPING CONDITION:/);
+  assert.match(reviewPrompt, /ANALYTICAL RIGOR:/);
+  assert.match(reviewPrompt, /UNCERTAINTY CONTRACT:.*UNKNOWN:/);
+
+  const initialDelegate = buildExecutionPrompt("delegate", basePacket, "run-d1", "task-spec", 1, false);
+  assert.match(initialDelegate, /STOPPING CONDITION:/);
+  assert.match(initialDelegate, /locked evaluation contracts/);
+  assert.match(initialDelegate, /UNCERTAINTY CONTRACT:.*UNKNOWN:/);
+  assert.doesNotMatch(initialDelegate, /RESUME DELEGATION SCOPE:/);
+
+  const resumedDelegate = buildExecutionPrompt("delegate", basePacket, "run-d2", "task-spec", 1, true);
+  assert.match(resumedDelegate, /RESUME DELEGATION SCOPE:/);
+
+  const steeringPrompt = buildSteeringPrompt({
+    command: "delegate",
+    packet: basePacket,
+    runId: "run-s2",
+    taskId: "task-spec",
+    depth: 1,
+    previousRunId: "run-d1",
+    previousStatus: "cancelled",
+    changedFilesSoFar: ["src/checkout.ts"],
+    message: "Stop refactoring helper names; guard submit() directly.",
+  });
+  assert.match(steeringPrompt, /=== COURSE-CORRECTION STEERING ===/);
+  assert.match(steeringPrompt, /previous_run_id: run-d1 \(status=cancelled\)/);
+  assert.match(steeringPrompt, /workspace_changed_files_so_far:\n- src\/checkout\.ts/);
+  assert.match(steeringPrompt, /\* src\/checkout\.ts/);
+  assert.match(steeringPrompt, /attached_images:\n- \/tmp\/shot\.png/);
+  assert.match(steeringPrompt, /steering_instruction:\nStop refactoring helper names; guard submit\(\) directly\./);
+  assert.doesNotMatch(steeringPrompt, /original_request:/);
 });
 
 test("applyDispositions supports dispute_false_positive only with concrete reason and counter_evidence", () => {
