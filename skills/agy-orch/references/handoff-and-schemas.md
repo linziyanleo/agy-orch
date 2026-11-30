@@ -24,6 +24,35 @@ Optional fields:
 - `images` (`string[]`): optional local screenshot or image file paths (absolute or relative to `--cwd`) for multimodal root-cause debugging. Paths are resolved against `--cwd` (before `--worktree` isolation), validated for existence/readability (`invalid_packet` on missing or non-file paths), canonicalized, deduplicated, and forwarded to backends declaring `capabilities.image` (such as Codex `-i` on both initial and `--resume` runs). Passing non-empty `images` to a backend without image support fails fast with `failure_kind: "invalid_parameter"`.
 - `extra_instructions` (`string`): focused checks such as auth guards, race conditions, or test commands.
 
+## Literal Specification Authoring and Locked Evaluations
+
+External specialist models (especially GPT/Codex) interpret prompts literally and perform best when the lead acts as a formal specification author:
+
+- Replace vague verbs (`carefully check`, `consider`, `improve`, `ensure clean`) with falsifiable invariants, concrete failure paths, runnable verification commands, and explicit scope boundaries.
+- Before invoking the CLI, review the draft packet for ambiguities or unstated trust boundaries that a hyper-literal model could misinterpret; fill repo-verifiable invariants into `constraints` and `non_goals`, and ask the user only on genuine product ambiguity.
+- Lock existing evaluations outside `scope.allowed_paths`: when fixing a reproducible bug or optimizing a benchmark, run and verify the repro test or benchmark locally first. If the specialist should pass an existing test rather than write new tests, keep that test path out of `scope.allowed_paths` (include it only under `relevant_files` and `extra_instructions`) so runtime `boundary_violation` blocks test tampering or weakened assertions. Include test files in `scope.allowed_paths` only when asking the specialist to add or update tests.
+- Unverifiable external assumptions (`UNKNOWN:`): runtime prompts forbid fabricating `real_defect` triggers from missing context and instruct specialists to flag workspace-unverifiable assumptions with `UNKNOWN:` in `summary` (for reviews) or `open_issues` (for delegates). Verify those notes locally before final acceptance.
+
+## Course-Correction with `steer` and Worktree Continuity
+
+When a running or stopped run drifts off track, use `steer` instead of re-sending a full handoff packet:
+
+```bash
+node "$AGY_ORCH" steer (--run-id "$RUN_ID" | --task-id feat-auth) \
+  (--message "Stop editing schema; reuse src/db/tx.ts" | --message-file /tmp/steer.txt) \
+  [--model <model>] [--effort <effort>] [--timeout-sec <n>] [--background] [--full]
+```
+
+`start steer ...` is an alias for `steer --background`. Passing `--message -` reads the instruction from stdin.
+
+Runtime behavior:
+
+- If the target run is `running`, `steer` cancels its process group (`-pgid`), extracts `backend_session_id` from the event stream, snapshots `changed_files`, and checks workspace boundaries.
+- If the interrupted run already triggered `boundary_violation`, `steer` refuses to continue (`failure_kind: "boundary_violation"`) until out-of-scope edits are reverted.
+- For completed `review-plan` or `review-changes` runs already at `max_rounds`, `steer` fails with `invalid_parameter` (it cannot bypass `max_rounds = 2`); steering an interrupted (`cancelled` / `timed_out`) review run before completion preserves the current round number.
+- `steer` loads the stored packet from `<run_id>.packet.json` (rejecting `--packet`), reuses the exact `backend_session_id` (never `--last`) and existing `worktree_path` (if `--worktree` was used), and sends a compact `=== COURSE-CORRECTION STEERING ===` prompt listing `workspace_changed_files_so_far` and `steering_instruction` while keeping `scope.allowed_paths` and output schema enforcement active.
+- Direct `--resume` on a `--worktree` task also automatically reuses that task's stored `worktree_path` (accepting either the base repo `--cwd` or the task's `worktree_path`, while still rejecting unrelated directories with `resume_error`).
+
 ## Packet Examples
 
 ### 1. `review-plan` Packet

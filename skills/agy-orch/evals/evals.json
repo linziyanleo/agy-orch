@@ -77,6 +77,17 @@
         "Watcher subagent uses TypeName 'self' with Model 'flash_lite' (or 'flash'), polls status --run-id via native schedule (30-45s), and fetches result --run-id on completion",
         "Watcher never edits repository files, never runs dispose or --resume, and returns run_id, execution_status, worktree_path, and summary/next_actions to the lead"
       ]
+    },
+    {
+      "id": 8,
+      "prompt": "我已经在本地写好并跑通了 tests/order-idempotency.test.ts 复现用例，请把 src/orders/create.ts 的修复派给 Codex 在隔离 worktree 里完成（严禁改测试文件）；如果中途发现它方向跑偏，直接用 steer 纠偏继续在同一会话和 worktree 里修完。",
+      "expected_output": "Lead verifies the test locally, excludes tests/order-idempotency.test.ts from scope.allowed_paths while passing a literal-spec handoff packet with --worktree; if the run drifts, Lead runs agy-orch steer --run-id/--task-id --message '...' which auto-cancels the process group, captures backend_session_id, blocks continuation if boundary_violation occurred, and otherwise resumes the exact session and worktree_path with a compact steering prompt.",
+      "files": [],
+      "expectations": [
+        "Handoff packet places src/orders/create.ts in scope.allowed_paths while excluding tests/order-idempotency.test.ts so modifying the locked test triggers boundary_violation",
+        "Running agy-orch steer on an active run cancels -pgid, persists backend_session_id, reuses the stored packet and isolated worktree_path without --last, and sends === COURSE-CORRECTION STEERING ===",
+        "If the interrupted run violated scope.allowed_paths (touched tests/order-idempotency.test.ts), steer fails fast with failure_kind === 'boundary_violation' without spawning a resumed run"
+      ]
     }
   ]
 }

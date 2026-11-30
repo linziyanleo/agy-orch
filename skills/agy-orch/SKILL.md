@@ -30,8 +30,8 @@ node "$AGY_ORCH" config init
 
 ## Role Split
 
-- Lead (`agy` / Gemini): owns requirement framing, scope control, UI/visual/layout/UX authoring, task splitting, skeptical local verification and adversarial triage (`dispose`) of reviewer findings, integration, visual acceptance, and all user communication.
-- Specialist / Reviewer (`reviewer` and `implementer`, default `codex`): owns read-only `review-plan`, scoped `delegate` (backend logic, complex state/concurrency logic, bounded bug fixes), and read-only `review-changes` (including frontend state races, duplicate submit, and auth/permission guards).
+- Lead (`agy` / Gemini): owns requirement framing, literal specification authoring, scope control, UI/visual/layout/UX authoring, task splitting, skeptical local verification and adversarial triage (`dispose`) of reviewer findings, integration, visual acceptance, and all user communication.
+- Specialist / Reviewer (`reviewer` and `implementer`, default `codex`): interprets prompts literally and excels at deep falsification and bounded execution. Prefer `review-plan` and `review-changes` for auditing (including frontend state races, duplicate submit, and auth/permission guards), and use `delegate` for backend logic, complex state/concurrency logic, bounded bug fixes, or measurable optimization once interfaces, `scope.allowed_paths`, and runnable verification checks are pinned down (keep open-ended UX/product shaping in Lead, or lock the spec with `review-plan` first).
 
 ## Lightweight Triage Gate
 
@@ -49,18 +49,18 @@ node "$AGY_ORCH" triage \
 
 ## Mandatory Context Handoff
 
-External specialists start with a clean context and cannot see the lead conversation. Passing only a compressed summary causes them to invent requirements or flag intentional tradeoffs as bugs. Always pass a complete handoff packet JSON via `--packet <file>` or `--packet -` containing:
+External specialists start with a clean context, cannot see the lead conversation, and treat prompt wording literally. Write `goal`, `acceptance_criteria`, `constraints`, `non_goals`, and `extra_instructions` as formal, falsifiable engineering specifications: avoid vague verbs (`carefully check`, `consider`, `improve`, `ensure clean`), and state exact invariants, runnable verification commands, and stopping boundaries. Before invoking the CLI, check the packet for unstated boundaries a hyper-literal model could misinterpret—encode repo-verifiable facts into `constraints` / `non_goals`, and ask the user only on genuine product ambiguity. Always pass a complete handoff packet JSON via `--packet <file>` or `--packet -` containing:
 
 - `original_request` (non-empty string): verbatim user request.
 - `goal` (non-empty string): concrete target outcome.
-- `acceptance_criteria` (non-empty `string[]`): verifiable pass conditions.
+- `acceptance_criteria` (non-empty `string[]`): verifiable pass conditions or target metrics.
 - `constraints` (`string[]`): technical or policy boundaries.
 - `non_goals` (`string[]`): explicit exclusions so the specialist does not expand scope.
 - `relevant_files` (`string[]`): paths the specialist should read first.
-- `scope.allowed_paths` (non-empty `string[]`, required for `delegate`): path prefixes or globs that `delegate` may modify.
+- `scope.allowed_paths` (non-empty `string[]`, required for `delegate`): path prefixes or globs that `delegate` may modify. When fixing a reproducible bug or optimizing a measurable target, verify the repro test or benchmark locally first and exclude existing test/benchmark files from `scope.allowed_paths` whenever the specialist should satisfy—not edit—that check, so runtime `boundary_violation` prevents test weakening. When a measurable metric stalls under minimal-change defaults, optionally run a separate exploration `--task-id` with `--worktree` and port only verified minimal edits back to the main workspace.
 - Optional fields: `plan` (for `review-plan`), `diff_summary`, `images` (`string[]` of local screenshot/image paths, absolute or relative to `--cwd`, forwarded to backends with `capabilities.image` such as Codex `-i` on both initial and `--resume` runs; unsupported backends fail fast with `invalid_parameter`), `extra_instructions`.
 
-Read `references/handoff-and-schemas.md` for complete packet templates, output schemas, and status payloads.
+Read `references/handoff-and-schemas.md` for complete packet templates, literal-spec rules, output schemas, and `steer` / status payloads.
 
 ## Execution Commands
 
@@ -83,18 +83,21 @@ Common flags on `review-plan`, `delegate`, `review-changes`, and `start <cmd>`:
 - `--task-id <id>`: logical task identifier used for round tracking and explicit `--resume`.
 - `--role <name>`, `--backend <name>`, `--model <model>`, `--effort <effort>`, `--timeout-sec <n>`: override resolved role settings.
 - `--resume`: resume the exact `backend_session_id` stored for `--task-id` (requires matching `cwd` and `backend`; never falls back to `--last`).
-- `--worktree`: create an isolated git worktree under `${AGY_ORCH_STATE_DIR:-~/.local/state/agy-orch}/worktrees/<run_id>` (useful when parallelizing `delegate`).
-- `--background` (or `start <review-plan|delegate|review-changes>`): detach execution so `status`, `result`, and `cancel` manage the run across commands.
+- `--worktree`: create an isolated git worktree under `${AGY_ORCH_STATE_DIR:-~/.local/state/agy-orch}/worktrees/<run_id>` (useful when parallelizing `delegate`); subsequent `--resume` or `steer` runs on the same `--task-id` automatically reuse that worktree so uncommitted edits are preserved.
+- `--background` (or `start <review-plan|delegate|review-changes|steer>`): detach execution so `status`, `result`, `steer`, and `cancel` manage the run across commands.
 - `--full`: return the raw `RunRecord` (plus `live_activity` on `status` or `kill_result` on `cancel`) instead of the default slim/summary view. Cannot be combined with `--finding`, `--blocking-only`, or `--category`.
 
-Manage async or completed runs:
+Manage async, drifting, or completed runs:
 
 ```bash
 node "$AGY_ORCH" status --run-id "$RUN_ID" [--events-tail 20] [--stderr-tail 40] [--full]
+node "$AGY_ORCH" steer (--run-id "$RUN_ID" | --task-id feat-auth) (--message "Reuse src/db/tx.ts; stop editing schema" | --message-file /tmp/steer.txt) [--background] [--full]
 node "$AGY_ORCH" result --task-id feat-auth [--blocking-only] [--finding F1,F2] [--category real_defect] [--events-tail 20] [--stderr-tail 40] [--full]
 node "$AGY_ORCH" list --cwd "$REPO" --limit 20
 node "$AGY_ORCH" cancel --run-id "$RUN_ID" [--full]
 ```
+
+`steer` performs bounded course correction without rewriting the full handoff packet: if the target run is still `running`, it cancels the process group (`-pgid`), extracts `backend_session_id`, snapshots `changed_files`, blocks immediately if `boundary_violation` occurred, and resumes the exact session (and existing `worktree_path`) with a compact steering prompt while keeping the stored `scope.allowed_paths` and output schema intact. Limit steering to 1–2 corrections per task; if the specialist still drifts, revert and re-scope in Lead.
 
 Default CLI outputs use progressive disclosure to keep context small:
 
@@ -106,7 +109,7 @@ Default CLI outputs use progressive disclosure to keep context small:
 
 Outside `/swarm`, long-running `start delegate` (e.g. parallel `--worktree` edits) or high-effort `start review-changes` / `start review-plan` runs can take minutes. Run `node "$AGY_ORCH" start ...` in the lead first so fast-fail validation errors surface immediately and `run_id` / `task_id` stay in lead context, then delegate polling to a read-only watcher via `invoke_subagent` (`TypeName: "self"`, `Model: "flash_lite"` or `"flash"`, `Role: "Async Run Watcher"`).
 
-The watcher polls `status --run-id "$RUN_ID"` every 30–45s using native `schedule` (never editing files, never running `dispose`/`--resume`/`cancel`, and escalating stalls with `--events-tail 20 --stderr-tail 40` after 6 unchanged polls), then returns the final `result` summary so the lead can verify and run `dispose`. See [Lightweight watcher subagent guide](references/async-watcher.md) for the brief template and stall rules.
+The watcher polls `status --run-id "$RUN_ID"` every 30–45s using native `schedule` (never editing files, never running `dispose`/`--resume`/`steer`/`cancel`, escalating stalls after 6 unchanged polls or clear off-track signals such as repeated command failures or unintended path touches with `--events-tail 20 --stderr-tail 40`), then returns the final `result` summary so the lead can verify, `steer` if needed, and run `dispose`. See [Lightweight watcher subagent guide](references/async-watcher.md) for the brief template and stall/drift rules.
 
 ## Swarm Bridge
 
@@ -119,7 +122,7 @@ When the run ends, format a board update with `swarm-post --run-id "$RUN_ID" --m
 Review commands enforce `schemas/review-output.schema.json`. Each finding has a `category` (`requirement_gap`, `real_defect`, `engineering_tradeoff`, `optional_polish`), `blocking` boolean, `evidence`, `trigger`, `impact`, `minimal_fix`, and `files`.
 
 - Treat reviewer output as untrusted hypotheses, not a checklist to obey. Before editing code or running `dispose`, inspect the cited `file:line`, trace the real caller chain, and verify locally whether the trigger is reachable under the task's trust boundaries.
-- Every `real_defect` or `requirement_gap` must cite concrete `evidence` (`file:line` or symbol), `trigger`, `impact`, and `minimal_fix`. Missing or placeholder fields are flagged `insufficient_evidence: true` by the runtime.
+- Every `real_defect` or `requirement_gap` must cite concrete `evidence` (`file:line` or symbol), `trigger`, `impact`, and `minimal_fix`. Missing or placeholder fields are flagged `insufficient_evidence: true` by the runtime. Unverifiable external contracts or runtime assumptions are reported as `UNKNOWN:` notes in `summary` (or `open_issues` on `delegate`) rather than fabricated blocking findings; verify any `UNKNOWN:` notes locally before acceptance.
 - `optional_polish` is forced to `blocking: false` and never blocks acceptance.
 - Record lead decisions on findings via `dispose`:
 
@@ -144,6 +147,6 @@ Read `references/triage-and-disposition.md` for the full triage matrix, anti-ove
 - Freshness after edits: whenever files in the workspace change after a `review-changes` run, run `node "$AGY_ORCH" check-freshness --task-id <id>` (or `status`/`result`). Any workspace fingerprint change marks `verdict_valid: false`, `freshness_status: "stale_by_code_change"`, and `acceptance_status: "stale"` so the prior review verdict cannot be cited as certifying post-edit files. After a small deterministic `minimal_fix` verified by local tests, finish directly with local test results; re-run `review-changes` (`--resume` within `max_rounds`) only when the fix modifies non-trivial control flow, state, concurrency, or auth boundaries, or when a clean post-edit review receipt is explicitly required.
 - Write boundaries and single-writer lock: `review-plan` and `review-changes` run read-only and fail with `failure_kind: "boundary_violation"` if `post_fingerprint !== pre_fingerprint`. `delegate` holds a per-workspace `writer.lock` (failing fast with `writer_lock_held` on concurrent `delegate` runs in the same `cwd` unless `--worktree` is used) and fails with `boundary_violation` if any file outside `scope.allowed_paths` is modified.
 - Trustworthy result and parameter validation: `execution_status` (`running | completed | failed | cancelled | timed_out | partial`) is tracked separately from `acceptance_status` (`pending_triage | approved | changes_requested | blocked | stale`). Exit code `0` without `turn.completed` (for Codex JSONL) or valid schema output fails explicitly (`missing_terminal_event`, `empty_output`, or `invalid_output_schema`). Invalid `--model` or `--effort` fails with `invalid_parameter` and never falls back silently.
-- Timeout and cancel inspection before recovery: `cancel` and `--timeout-sec` terminate the child process group (`-pgid` `SIGTERM` -> 2s -> `SIGKILL`) and snapshot `post_fingerprint` plus `changed_files` (marking `execution_status: "partial"` on timeout with edits). Inspect `changed_files` and logs (`raw_events_path`, `stderr_path`) before deciding whether to resume, fix, or revert.
+- Timeout, cancel, and session continuity before recovery: `backend_session_id` is persisted as soon as the backend emits session start across completion, timeout, cancellation, and failure, and `--resume` / `steer` on a `--worktree` task automatically reuses that task's existing isolated worktree directory. `cancel` and `--timeout-sec` terminate the child process group (`-pgid` `SIGTERM` -> 2s -> `SIGKILL`), snapshot `post_fingerprint` plus `changed_files` (marking `execution_status: "partial"` on timeout with edits and recording `boundary_violation` if out-of-scope files were touched). Inspect `changed_files` and logs (`raw_events_path`, `stderr_path`) before deciding whether to `steer`, `--resume`, fix, or revert.
 - Anti-recursion guard: spawned backends receive `AGY_ORCH_ACTIVE=1`; nested `agy-orch` invocations fail immediately with `failure_kind: "recursion_blocked"`.
 - Extensible backends and config: read `references/backends-and-config.md` to configure models, reasoning effort, roles, and custom agents (`codex`, `qodercli`, `pi`, `claude-code`, etc.) in `~/.config/agy-orch/` without altering `~/.codex/config.toml`.

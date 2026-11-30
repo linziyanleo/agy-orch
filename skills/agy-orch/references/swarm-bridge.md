@@ -47,7 +47,7 @@ the stored Codex session, add --resume. For each run, poll and post by its retur
 Follow the short-step polling procedure below.
 ```
 
-Omit `--worktree` for this brief. Each run with `--worktree` creates a fresh Git worktree from `HEAD`. A later run in a fresh worktree will miss uncommitted edits from the previous worktree. Fixing `--cwd` to the worker's own `workspace: share` directory keeps follow-up rounds in the same working copy until the worker commits and the coordinator lands it. If a follow-up review inspects changes made in a separate `--worktree` or share workspace, pass that target directory explicitly via `--cwd`.
+Omit `--worktree` for this brief so Swarm's `workspace: share` directory is not nested inside another Git worktree. Fixing `--cwd` to the worker's own `workspace: share` directory keeps follow-up rounds in the same working copy until the worker commits and the coordinator lands it. Outside `/swarm`, `agy-orch` persists `worktree_path` per `task_id` and automatically reuses that isolated worktree across `--resume` and `steer` runs. If a follow-up review inspects changes made in a separate `--worktree` or share workspace, pass that target directory explicitly via `--cwd`.
 
 ## Short-step polling procedure
 
