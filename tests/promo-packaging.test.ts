@@ -99,6 +99,10 @@ test("packaging: SKILL.md stays concise and every referenced guide exists", () =
   const skillMd = fs.readFileSync(path.join(skillRoot, "SKILL.md"), "utf8");
   const lineCount = skillMd.split("\n").length;
   assert.ok(lineCount < 500, `SKILL.md should stay under 500 lines, got ${lineCount}`);
+  const frontmatterMatch = skillMd.match(/^---\n([\s\S]*?)\n---/);
+  assert.ok(frontmatterMatch, "SKILL.md must have YAML frontmatter");
+  assert.match(frontmatterMatch[1], /^disable-model-invocation:\s*true$/m);
+  assert.match(frontmatterMatch[1], /Use only when the user explicitly invokes agy-orch/);
 
   const refMatches = [...skillMd.matchAll(/references\/([a-zA-Z0-9._-]+\.md)/g)];
   assert.ok(refMatches.length >= 4, "SKILL.md should reference its guide files");

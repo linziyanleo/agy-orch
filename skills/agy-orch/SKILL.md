@@ -1,12 +1,13 @@
 ---
 name: agy-orch
 license: MIT
-description: Orchestrate bounded collaboration between the lead agent (Gemini / Antigravity) and external specialist or reviewer CLIs (default Codex, extensible to qodercli, pi, claude-code) via explicit handoff packets, optional screenshot attachments, read-only plan/code review, scoped delegation, freshness checks, and adversarial finding disposition. Use when implementing or modifying backend logic, auth/permissions, state machines, async/concurrency flows, APIs, multi-file changes, bug fixes with subtle state races or duplicate-submit risks, screenshot-backed visual root-cause debugging, or when the user asks to delegate or have Codex review a plan or diff. Do NOT trigger on trivial single-file CSS/copy/typo tweaks, pure UI layout polish with no logic or state risk, or standalone factual questions; run the lightweight triage check first and skip heavy review when risk is trivial.
+description: "Use only when the user explicitly invokes agy-orch (/agy-orch, $agy-orch, /skill:agy-orch) or explicitly asks to use agy-orch to orchestrate external specialist or reviewer CLIs (Codex by default, extensible to qodercli, pi, claude-code) via handoff packets, read-only plan/code review, scoped delegation, mid-run steering, freshness checks, and finding disposition. Do not activate automatically on general coding, debugging, or review tasks unless requested."
+disable-model-invocation: true
 ---
 
 # agy-orch
 
-Coordinate bounded multi-agent engineering work between the lead agent (`agy` / Gemini) and clean-context external specialists (`codex` by default, or `qodercli`, `pi`, `claude-code`, and custom JSON profiles). Keep every orchestration step explicit, traceable, and confined to declared boundaries.
+Explicit-only skill: activate only when the user explicitly invokes `/agy-orch` (`$agy-orch`, `/skill:agy-orch`) or asks to use `agy-orch`. Merely editing backend logic, auth, concurrency, or multi-file changes—or mentioning an external CLI in passing—does not activate this skill automatically. Once invoked, coordinate bounded multi-agent engineering work between the lead agent (`agy` / Gemini) and clean-context external specialists (`codex` by default, or `qodercli`, `pi`, `claude-code`, and custom JSON profiles), keeping every step explicit, traceable, and confined to declared boundaries.
 
 ## Setup and Entrypoint
 
