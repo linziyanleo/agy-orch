@@ -20,6 +20,7 @@ import {
   resolveRunByIdOrTask,
   runDetachedWorker,
   runExecutionCommand,
+  steerRun,
 } from "./runner.ts";
 import { listRuns, refreshRunFreshness, saveRun } from "./store.ts";
 import { formatSwarmPost, inspectRunActivity } from "./swarm.ts";
@@ -197,7 +198,8 @@ function usage() {
       "review-plan --packet <file|-> [--cwd <dir>] [--task-id <id>] [--role <role>] [--backend <name>] [--model <model>] [--effort <effort>] [--timeout-sec <n>] [--resume] [--background] [--full]",
       "delegate --packet <file|-> [--cwd <dir>] [--task-id <id>] [--role <role>] [--backend <name>] [--model <model>] [--effort <effort>] [--timeout-sec <n>] [--resume] [--worktree] [--background] [--full]",
       "review-changes --packet <file|-> [--cwd <dir>] [--task-id <id>] [--role <role>] [--backend <name>] [--model <model>] [--effort <effort>] [--timeout-sec <n>] [--resume] [--background] [--full]",
-      "start <review-plan|delegate|review-changes> [flags...] [--full]",
+      "start <review-plan|delegate|review-changes|steer> [flags...] [--full]",
+      "steer (--run-id <id> | --task-id <id>) (--message <text|-> | --message-file <file>) [--model <model>] [--effort <effort>] [--timeout-sec <n>] [--background] [--full]",
       "status (--run-id <id> | --task-id <id>) [--events-tail <n>] [--stderr-tail <n>] [--full]",
       "result (--run-id <id> | --task-id <id>) [--finding <csv>] [--blocking-only] [--category <csv>] [--events-tail <n>] [--stderr-tail <n>] [--full]",
       "swarm-post (--run-id <id> | --task-id <id>) [--mention <name>] [--done] [--raw]",
@@ -314,11 +316,75 @@ export async function main(argv: string[]): Promise<void> {
     return printJson(triageTask({ summary, files, kind }), 0);
   }
 
+  if (cmd === "steer" || (cmd === "start" && positional[1] === "steer")) {
+    await rejectResultFilterFlags(flags);
+    if (flags["packet"] !== undefined) {
+      return printJson(
+        {
+          ok: false,
+          error: "steer reuses the stored handoff packet; omit --packet or use --resume with --packet",
+        },
+        1
+      );
+    }
+    const hasMessage = flags["message"] !== undefined;
+    const hasMessageFile = flags["message-file"] !== undefined;
+    if (hasMessage && hasMessageFile) {
+      return printJson({ ok: false, error: "Pass either --message or --message-file, not both" }, 1);
+    }
+    if (hasMessage && typeof flags["message"] !== "string") {
+      return printJson({ ok: false, error: "--message requires a string or '-'" }, 1);
+    }
+    if (hasMessageFile && typeof flags["message-file"] !== "string") {
+      return printJson({ ok: false, error: "--message-file requires a file path" }, 1);
+    }
+
+    let message: string | undefined;
+    try {
+      if (hasMessageFile) {
+        message = fs.readFileSync(flags["message-file"] as string, "utf8");
+      } else if (flags["message"] === "-") {
+        message = fs.readFileSync(0, "utf8");
+      } else {
+        message = getStrFlag(flags, "message");
+      }
+    } catch (err) {
+      return printJson(
+        { ok: false, error: err instanceof Error ? err.message : String(err) },
+        1
+      );
+    }
+
+    const isBackground = cmd === "start" || getBoolFlag(flags, "background");
+    const res = await steerRun({
+      run_id: getStrFlag(flags, "run-id"),
+      task_id: getStrFlag(flags, "task-id"),
+      message,
+      model: getStrFlag(flags, "model"),
+      effort: getStrFlag(flags, "effort"),
+      timeout_sec: getNumFlag(flags, "timeout-sec"),
+      background: isBackground,
+    });
+    if (res.error) {
+      return printJson(res.error, 1);
+    }
+    const run = res.run!;
+    const exitCode =
+      run.execution_status === "completed" || run.execution_status === "running" ? 0 : 1;
+    if (getBoolFlag(flags, "full")) {
+      return printJson(run, exitCode);
+    }
+    if (isBackground) {
+      return printJson(formatStatusView(run, { includeLiveActivity: false }), exitCode);
+    }
+    return printJson(formatResultSummaryView(run), exitCode);
+  }
+
   if (cmd === "start" || cmd === "review-plan" || cmd === "delegate" || cmd === "review-changes") {
     await rejectResultFilterFlags(flags);
     const execCmd = (cmd === "start" ? positional[1] : cmd) as CommandKind | undefined;
     if (execCmd !== "review-plan" && execCmd !== "delegate" && execCmd !== "review-changes") {
-      return printJson({ ok: false, error: "start requires <review-plan|delegate|review-changes>" }, 1);
+      return printJson({ ok: false, error: "start requires <review-plan|delegate|review-changes|steer>" }, 1);
     }
     const isBackground = cmd === "start" || getBoolFlag(flags, "background");
     const res = await runExecutionCommand({

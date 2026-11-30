@@ -294,6 +294,9 @@ export interface TaskRecord {
   cwd: string;
   backend: string;
   backend_session_id: string | null;
+  worktree_path?: string | null;
+  baseline_fingerprint?: WorkspaceFingerprint;
+  latest_packet?: HandoffPacket;
   round: number;
   max_rounds: number;
   latest_run_id: string | null;

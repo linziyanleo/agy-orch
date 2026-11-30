@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { computeWorkspaceFingerprint } from "./fingerprint.ts";
 import { ensureDir, getRunsDir, getTasksDir } from "./paths.ts";
-import type { RunRecord, TaskRecord } from "./types.ts";
+import type { HandoffPacket, RunRecord, TaskRecord } from "./types.ts";
 
 function atomicWriteJson(filePath: string, data: unknown): void {
   ensureDir(path.dirname(filePath));
@@ -18,6 +18,24 @@ export function getRunFilePath(runId: string): string {
 
 export function getTaskFilePath(taskId: string): string {
   return path.join(getTasksDir(), `${encodeURIComponent(taskId)}.json`);
+}
+
+export function getRunPacketFilePath(runId: string): string {
+  return path.join(getRunsDir(), `${runId}.packet.json`);
+}
+
+export function saveRunPacket(runId: string, packet: HandoffPacket): void {
+  atomicWriteJson(getRunPacketFilePath(runId), packet);
+}
+
+export function loadRunPacket(runId: string): HandoffPacket | null {
+  const filePath = getRunPacketFilePath(runId);
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(filePath, "utf8")) as HandoffPacket;
+  } catch {
+    return null;
+  }
 }
 
 export function saveRun(run: RunRecord): void {
@@ -74,7 +92,8 @@ export function listRuns(filters?: {
       !entry.isFile() ||
       !entry.name.endsWith(".json") ||
       entry.name.endsWith(".last.json") ||
-      entry.name.endsWith(".worker.json")
+      entry.name.endsWith(".worker.json") ||
+      entry.name.endsWith(".packet.json")
     ) {
       continue;
     }

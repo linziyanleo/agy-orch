@@ -4,6 +4,7 @@ import { StringDecoder } from "node:string_decoder";
 import { killProcessGroup } from "./lock.ts";
 import { validateDelegateOutput, validateReviewOutput } from "./schema-validate.ts";
 import type {
+  BackendProfile,
   CommandKind,
   DelegateOutput,
   DiscoveredBackend,
@@ -32,6 +33,7 @@ export interface BackendExecOptions {
   runId: string;
   resumeSessionId: string | null;
   onSpawn?: (pid: number, pgid: number) => void;
+  onSessionId?: (sessionId: string) => void;
 }
 
 export interface BackendExecResult {
@@ -248,6 +250,19 @@ function parseGenericJsonl(rawStdout: string): {
   return { sessionId, lastMessage, sawCompleted, fatalErrors };
 }
 
+export function extractSessionIdFromRawEvents(
+  rawStdout: string,
+  protocol: BackendProfile["output_protocol"]
+): string | null {
+  if (protocol === "codex-jsonl") {
+    return parseCodexJsonl(rawStdout).threadId;
+  }
+  if (protocol === "jsonl-generic") {
+    return parseGenericJsonl(rawStdout).sessionId;
+  }
+  return null;
+}
+
 export async function executeBackend(opts: BackendExecOptions): Promise<BackendExecResult> {
   const binaryPath = opts.backend.resolved_binary;
   if (!binaryPath) {
@@ -293,6 +308,10 @@ export async function executeBackend(opts: BackendExecOptions): Promise<BackendE
   let timedOut = false;
   let timeoutKillResult: { dead: boolean; escalated_to_sigkill: boolean } | null = null;
 
+  const protocol = opts.backend.profile.output_protocol;
+  let observedSessionId: string | null = null;
+  let sessionScanBuf = "";
+
   const eventsStream = fs.createWriteStream(opts.rawEventsPath, { flags: "w" });
   const stderrStream = fs.createWriteStream(opts.stderrPath, { flags: "w" });
 
@@ -309,7 +328,25 @@ export async function executeBackend(opts: BackendExecOptions): Promise<BackendE
 
   child.stdout.on("data", (chunk: Buffer) => {
     eventsStream.write(chunk);
-    rawStdout += stdoutDecoder.write(chunk);
+    const decoded = stdoutDecoder.write(chunk);
+    rawStdout += decoded;
+    if (
+      !observedSessionId &&
+      opts.onSessionId &&
+      (protocol === "codex-jsonl" || protocol === "jsonl-generic")
+    ) {
+      sessionScanBuf += decoded;
+      const lastNl = sessionScanBuf.lastIndexOf("\n");
+      if (lastNl !== -1) {
+        const completeLines = sessionScanBuf.slice(0, lastNl + 1);
+        sessionScanBuf = sessionScanBuf.slice(lastNl + 1);
+        const found = extractSessionIdFromRawEvents(completeLines, protocol);
+        if (found) {
+          observedSessionId = found;
+          opts.onSessionId(found);
+        }
+      }
+    }
   });
 
   child.stderr.on("data", (chunk: Buffer) => {
@@ -371,15 +408,8 @@ export async function executeBackend(opts: BackendExecOptions): Promise<BackendE
     new Promise<void>((r) => stderrStream.end(() => r())),
   ]);
 
-  const protocol = opts.backend.profile.output_protocol;
-
   if (timedOut) {
-    let timedOutSessionId: string | null = null;
-    if (protocol === "codex-jsonl") {
-      timedOutSessionId = parseCodexJsonl(rawStdout).threadId;
-    } else if (protocol === "jsonl-generic") {
-      timedOutSessionId = parseGenericJsonl(rawStdout).sessionId;
-    }
+    const timedOutSessionId = extractSessionIdFromRawEvents(rawStdout, protocol) ?? observedSessionId;
     return {
       ok: false,
       timed_out: true,
@@ -417,7 +447,7 @@ export async function executeBackend(opts: BackendExecOptions): Promise<BackendE
 
   if (protocol === "codex-jsonl") {
     const parsed = parseCodexJsonl(rawStdout);
-    sessionId = parsed.threadId;
+    sessionId = parsed.threadId ?? observedSessionId;
     sawTerminalEvent = parsed.sawTurnCompleted;
     fatalErrors = parsed.fatalErrors;
     if (fs.existsSync(opts.lastMessagePath)) {
@@ -431,7 +461,7 @@ export async function executeBackend(opts: BackendExecOptions): Promise<BackendE
     }
   } else if (protocol === "jsonl-generic") {
     const parsed = parseGenericJsonl(rawStdout);
-    sessionId = parsed.sessionId;
+    sessionId = parsed.sessionId ?? observedSessionId;
     finalMessageText = parsed.lastMessage;
     fatalErrors = parsed.fatalErrors;
     sawTerminalEvent = parsed.sawCompleted || exitInfo.code === 0;

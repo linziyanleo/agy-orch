@@ -2,8 +2,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { executeBackend } from "./backend-runner.ts";
-import { resolveRunSettings } from "./config.ts";
+import { executeBackend, extractSessionIdFromRawEvents } from "./backend-runner.ts";
+import { getBackend, resolveRunSettings } from "./config.ts";
 import {
   computeWorkspaceFingerprint,
   createIsolatedWorktree,
@@ -16,7 +16,12 @@ import {
   releaseWriterLock,
   updateWriterLockPid,
 } from "./lock.ts";
-import { buildExecutionPrompt, loadPacketFromSource, validateHandoffPacket } from "./packet.ts";
+import {
+  buildExecutionPrompt,
+  buildSteeringPrompt,
+  loadPacketFromSource,
+  validateHandoffPacket,
+} from "./packet.ts";
 import {
   BUNDLED_SCHEMAS_DIR,
   CLI_ENTRYPOINT,
@@ -28,13 +33,16 @@ import { applyDispositions } from "./schema-validate.ts";
 import {
   createTaskExclusive,
   loadRun,
+  loadRunPacket,
   loadTask,
   refreshRunFreshness,
   saveRun,
+  saveRunPacket,
   saveTask,
 } from "./store.ts";
 import type {
   CommandKind,
+  ExecutionStatus,
   FailureKind,
   FindingDispositionInput,
   HandoffPacket,
@@ -58,7 +66,25 @@ export interface StartRunOptions {
   resume?: boolean;
   worktree?: boolean;
   background?: boolean;
+  reuse_worktree_path?: string | null;
+  steer_context?: {
+    previous_run_id: string;
+    previous_status: ExecutionStatus;
+    message: string;
+  };
 }
+
+export interface SteerRunOptions {
+  run_id?: string;
+  task_id?: string;
+  message?: string;
+  model?: string;
+  effort?: string;
+  timeout_sec?: number;
+  background?: boolean;
+}
+
+const STEER_PLACEHOLDER_RE = /^(n\/a|na|none|null|undefined|-+|tbd|todo|\?+)$/i;
 
 function makeId(prefix: string): string {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -122,9 +148,88 @@ function makeErrorResult(failure_kind: FailureKind, failure_message: string) {
   };
 }
 
-function computeNextRound(command: CommandKind, existingTask: TaskRecord | null): number {
+function persistSessionId(
+  runId: string,
+  taskId: string,
+  baseCwd: string,
+  backend: string,
+  sessionId: string
+): void {
+  const latestRun = loadRun(runId);
+  if (latestRun && latestRun.backend_session_id !== sessionId) {
+    latestRun.backend_session_id = sessionId;
+    saveRun(latestRun);
+  }
+  const latestTask = loadTask(taskId);
+  if (
+    latestTask &&
+    latestTask.cwd === baseCwd &&
+    latestTask.backend === backend &&
+    latestTask.backend_session_id !== sessionId
+  ) {
+    latestTask.backend_session_id = sessionId;
+    latestTask.updated_at = new Date().toISOString();
+    saveTask(latestTask);
+  }
+}
+
+function readHeadSessionId(
+  rawEventsPath: string,
+  backendName: string,
+  maxHeadBytes = 65536
+): string | null {
+  const backendInfo = getBackend(backendName);
+  if (!backendInfo) return null;
+  try {
+    const fd = fs.openSync(rawEventsPath, "r");
+    try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.size === 0) return null;
+      const len = Math.min(stat.size, maxHeadBytes);
+      const buffer = Buffer.alloc(len);
+      const bytesRead = fs.readSync(fd, buffer, 0, len, 0);
+      let sliceEnd = bytesRead;
+      if (stat.size > maxHeadBytes) {
+        const lastNl = buffer.subarray(0, bytesRead).lastIndexOf(0x0a);
+        if (lastNl !== -1) sliceEnd = lastNl + 1;
+      }
+      const text = buffer.toString("utf8", 0, sliceEnd);
+      return extractSessionIdFromRawEvents(text, backendInfo.profile.output_protocol);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+function loadStoredPacketForRun(runId: string, task: TaskRecord | null): HandoffPacket | null {
+  const fromPacketFile = loadRunPacket(runId);
+  if (fromPacketFile) return fromPacketFile;
+  if (task?.latest_packet) return task.latest_packet;
+  const workerMetaPath = path.join(getRunsDir(), `${runId}.worker.json`);
+  if (fs.existsSync(workerMetaPath)) {
+    try {
+      const meta = JSON.parse(fs.readFileSync(workerMetaPath, "utf8")) as { packet?: HandoffPacket };
+      if (meta.packet) return meta.packet;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function computeNextRound(
+  command: CommandKind,
+  existingTask: TaskRecord | null,
+  previousRun?: RunRecord | null,
+  isSteer = false
+): number {
   if (!existingTask) return command === "delegate" ? 0 : 1;
   if (command === "delegate") return existingTask.round;
+  if (isSteer && previousRun && previousRun.execution_status !== "completed") {
+    return existingTask.round;
+  }
   return existingTask.round + 1;
 }
 
@@ -160,12 +265,27 @@ function prepareRun(opts: StartRunOptions):
     return { ok: false, error: makeErrorResult(recGuard.failure_kind, recGuard.message) };
   }
 
-  const baseCwd = canonicalizeCwd(opts.cwd);
+  const taskId = opts.task_id?.trim() || makeId("task");
+  const existingTask = loadTask(taskId);
+  const existingWorktree = existingTask
+    ? (existingTask.worktree_path ??
+        (existingTask.latest_run_id ? (loadRun(existingTask.latest_run_id)?.worktree_path ?? null) : null))
+    : null;
+
+  let baseCwd = canonicalizeCwd(opts.cwd);
   if (!fs.existsSync(baseCwd)) {
     return {
       ok: false,
       error: makeErrorResult("invalid_parameter", `Working directory does not exist: ${baseCwd}`),
     };
+  }
+  if (
+    existingTask &&
+    existingWorktree &&
+    (baseCwd === existingWorktree ||
+      (fs.existsSync(existingWorktree) && baseCwd === canonicalizeCwd(existingWorktree)))
+  ) {
+    baseCwd = existingTask.cwd;
   }
 
   let rawPacket: unknown;
@@ -209,8 +329,6 @@ function prepareRun(opts: StartRunOptions):
     timeout_sec: opts.timeout_sec,
   });
 
-  const taskId = opts.task_id?.trim() || makeId("task");
-  const existingTask = loadTask(taskId);
   if (existingTask) {
     const mismatchKind = opts.resume ? "resume_error" : "invalid_parameter";
     const mismatchPrefix = opts.resume ? "--resume " : "";
@@ -317,7 +435,23 @@ function prepareRun(opts: StartRunOptions):
   let effectiveCwd = baseCwd;
   let worktreePath: string | null = null;
 
-  if (opts.worktree) {
+  const storedWorktree =
+    opts.reuse_worktree_path ??
+    ((opts.resume || opts.steer_context) && existingWorktree ? existingWorktree : null);
+
+  if (storedWorktree) {
+    if (!fs.existsSync(storedWorktree)) {
+      return {
+        ok: false,
+        error: makeErrorResult(
+          "resume_error",
+          `Isolated worktree for task '${taskId}' no longer exists: ${storedWorktree}`
+        ),
+      };
+    }
+    effectiveCwd = canonicalizeCwd(storedWorktree);
+    worktreePath = effectiveCwd;
+  } else if (opts.worktree) {
     const wt = createIsolatedWorktree(baseCwd, runId);
     if (!wt.ok) {
       return {
@@ -354,18 +488,44 @@ function prepareRun(opts: StartRunOptions):
 
   const preFingerprint = computeWorkspaceFingerprint(effectiveCwd);
   const depth = Number(process.env.AGY_ORCH_DEPTH ?? "0") + 1;
-  const prompt = buildExecutionPrompt(
-    opts.command,
-    normalizedPacket,
-    runId,
-    taskId,
-    depth,
-    Boolean(resumeSessionId)
-  );
+  const previousRunForSteer = opts.steer_context
+    ? loadRun(opts.steer_context.previous_run_id)
+    : null;
+  let prompt: string;
+  if (opts.steer_context) {
+    const changedFilesSoFar = existingTask?.baseline_fingerprint
+      ? diffFingerprints(existingTask.baseline_fingerprint, preFingerprint, effectiveCwd)
+      : (previousRunForSteer?.changed_files ?? []);
+    prompt = buildSteeringPrompt({
+      command: opts.command,
+      packet: normalizedPacket,
+      runId,
+      taskId,
+      depth,
+      previousRunId: opts.steer_context.previous_run_id,
+      previousStatus: opts.steer_context.previous_status,
+      changedFilesSoFar,
+      message: opts.steer_context.message,
+    });
+  } else {
+    prompt = buildExecutionPrompt(
+      opts.command,
+      normalizedPacket,
+      runId,
+      taskId,
+      depth,
+      Boolean(resumeSessionId)
+    );
+  }
   const promptPath = path.join(runsDir, `${runId}.prompt.txt`);
   fs.writeFileSync(promptPath, prompt, "utf8");
 
-  const round = computeNextRound(opts.command, existingTask);
+  const round = computeNextRound(
+    opts.command,
+    existingTask,
+    previousRunForSteer,
+    Boolean(opts.steer_context)
+  );
   const now = new Date().toISOString();
 
   const run: RunRecord = {
@@ -414,6 +574,9 @@ function prepareRun(opts: StartRunOptions):
   const task: TaskRecord = existingTask
     ? {
         ...existingTask,
+        worktree_path: worktreePath ?? existingTask.worktree_path ?? null,
+        baseline_fingerprint: existingTask.baseline_fingerprint ?? preFingerprint,
+        latest_packet: normalizedPacket,
         round,
         max_rounds: resolved.max_rounds,
         latest_run_id: runId,
@@ -425,6 +588,9 @@ function prepareRun(opts: StartRunOptions):
         cwd: baseCwd,
         backend: resolved.backend,
         backend_session_id: null,
+        worktree_path: worktreePath,
+        baseline_fingerprint: preFingerprint,
+        latest_packet: normalizedPacket,
         round,
         max_rounds: resolved.max_rounds,
         latest_run_id: runId,
@@ -458,7 +624,15 @@ function prepareRun(opts: StartRunOptions):
       if (raced) {
         persistedTask = {
           ...raced,
-          round: computeNextRound(opts.command, raced),
+          worktree_path: worktreePath ?? raced.worktree_path ?? null,
+          baseline_fingerprint: raced.baseline_fingerprint ?? preFingerprint,
+          latest_packet: normalizedPacket,
+          round: computeNextRound(
+            opts.command,
+            raced,
+            previousRunForSteer,
+            Boolean(opts.steer_context)
+          ),
           max_rounds: resolved.max_rounds,
           latest_run_id: runId,
           run_ids: [...raced.run_ids, runId],
@@ -469,6 +643,7 @@ function prepareRun(opts: StartRunOptions):
       saveTask(persistedTask);
     }
   }
+  saveRunPacket(runId, normalizedPacket);
   saveRun(run);
 
   return {
@@ -521,7 +696,14 @@ async function finishRunContext(ctx: PreparedRunContext): Promise<RunRecord> {
           updateWriterLockPid(run.effective_cwd, run.run_id, process.pid, pgid);
         }
       },
+      onSessionId: (sid) => {
+        persistSessionId(run.run_id, task.task_id, run.cwd, run.backend, sid);
+      },
     });
+
+    if (execRes.backend_session_id) {
+      persistSessionId(run.run_id, task.task_id, run.cwd, run.backend, execRes.backend_session_id);
+    }
 
     // Re-read run in case `cancel` updated it while backend was shutting down.
     const latestRun = loadRun(run.run_id) ?? run;
@@ -791,16 +973,173 @@ export async function cancelRun(runId: string): Promise<
     await killProcessGroup(run.worker_pid, 2000);
   }
 
+  const onDiskSession = loadRun(runId)?.backend_session_id ?? null;
+  const capturedSession =
+    run.backend_session_id ?? onDiskSession ?? readHeadSessionId(run.raw_events_path, run.backend);
+  if (capturedSession) {
+    run.backend_session_id = capturedSession;
+  }
+
   const postFingerprint = computeWorkspaceFingerprint(run.effective_cwd);
   const changedFiles = diffFingerprints(run.pre_fingerprint, postFingerprint, run.effective_cwd);
 
   run.post_fingerprint = postFingerprint;
   run.changed_files = changedFiles;
+  if (!postFingerprint.status_error && !run.pre_fingerprint.status_error) {
+    if (run.command === "review-plan" || run.command === "review-changes") {
+      if (postFingerprint.digest !== run.pre_fingerprint.digest || changedFiles.length > 0) {
+        run.boundary_violation = true;
+        run.boundary_violations = changedFiles;
+        run.freshness_status = "invalid_boundary";
+      }
+    } else {
+      const task = loadTask(run.task_id);
+      const pkt = loadStoredPacketForRun(run.run_id, task);
+      const allowed = pkt?.scope?.allowed_paths ?? null;
+      if (allowed) {
+        const violations = findBoundaryViolations(changedFiles, allowed);
+        if (violations.length > 0) {
+          run.boundary_violation = true;
+          run.boundary_violations = violations;
+        }
+      }
+    }
+  }
   run.ended_at = new Date().toISOString();
   saveRun(run);
+  if (capturedSession) {
+    persistSessionId(run.run_id, run.task_id, run.cwd, run.backend, capturedSession);
+  }
   releaseWriterLock(run.effective_cwd, run.run_id);
 
   return { ok: true, run, kill_result: killRes };
+}
+
+export async function steerRun(opts: SteerRunOptions): Promise<{
+  ok: boolean;
+  run?: RunRecord;
+  error?: ReturnType<typeof makeErrorResult>;
+}> {
+  const recGuard = checkAntiRecursion();
+  if (!recGuard.ok) {
+    return { ok: false, error: makeErrorResult(recGuard.failure_kind, recGuard.message) };
+  }
+
+  const trimmedMessage = typeof opts.message === "string" ? opts.message.trim() : "";
+  if (!trimmedMessage || STEER_PLACEHOLDER_RE.test(trimmedMessage)) {
+    return {
+      ok: false,
+      error: makeErrorResult("invalid_parameter", "steer requires a concrete non-empty --message"),
+    };
+  }
+
+  if (!opts.run_id && !opts.task_id) {
+    return {
+      ok: false,
+      error: makeErrorResult("invalid_parameter", "steer requires --run-id <id> or --task-id <id>"),
+    };
+  }
+
+  let prevRun = resolveRunByIdOrTask({ run_id: opts.run_id, task_id: opts.task_id });
+  if (!prevRun) {
+    return {
+      ok: false,
+      error: makeErrorResult("invalid_parameter", "Run not found for --run-id / --task-id"),
+    };
+  }
+
+  let task = loadTask(prevRun.task_id);
+  if (task?.latest_run_id && task.latest_run_id !== prevRun.run_id) {
+    const latest = loadRun(task.latest_run_id);
+    if (latest?.execution_status === "running") {
+      return {
+        ok: false,
+        error: makeErrorResult(
+          "invalid_parameter",
+          `Run '${prevRun.run_id}' is superseded by active run '${latest.run_id}'; steer the latest run or --task-id '${prevRun.task_id}'`
+        ),
+      };
+    }
+  }
+
+  if (prevRun.execution_status === "running") {
+    const cancelRes = await cancelRun(prevRun.run_id);
+    if (!cancelRes.ok) {
+      return { ok: false, error: makeErrorResult("backend_error", cancelRes.error) };
+    }
+    prevRun = loadRun(prevRun.run_id) ?? cancelRes.run;
+    task = loadTask(prevRun.task_id);
+  }
+
+  if (prevRun.boundary_violation) {
+    return {
+      ok: false,
+      error: makeErrorResult(
+        "boundary_violation",
+        `Cannot steer run '${prevRun.run_id}' after workspace boundary violation (${prevRun.boundary_violations.join(", ") || "tree mutated"}). Revert out-of-scope edits before continuing.`
+      ),
+    };
+  }
+
+  if (
+    (prevRun.command === "review-plan" || prevRun.command === "review-changes") &&
+    prevRun.execution_status === "completed" &&
+    prevRun.round >= prevRun.max_rounds
+  ) {
+    return {
+      ok: false,
+      error: makeErrorResult(
+        "invalid_parameter",
+        `Task '${prevRun.task_id}' already reached max_rounds (${prevRun.max_rounds}); use dispose instead of steering extra review rounds`
+      ),
+    };
+  }
+
+  const sessionId = task?.backend_session_id ?? prevRun.backend_session_id;
+  if (!sessionId) {
+    return {
+      ok: false,
+      error: makeErrorResult(
+        "resume_error",
+        `Cannot steer task '${prevRun.task_id}': no backend_session_id was captured before termination`
+      ),
+    };
+  }
+  if (!task?.backend_session_id) {
+    persistSessionId(prevRun.run_id, prevRun.task_id, prevRun.cwd, prevRun.backend, sessionId);
+    task = loadTask(prevRun.task_id);
+  }
+
+  const storedPacket = loadStoredPacketForRun(prevRun.run_id, task);
+  if (!storedPacket) {
+    return {
+      ok: false,
+      error: makeErrorResult(
+        "invalid_packet",
+        `Stored handoff packet not found for run '${prevRun.run_id}'`
+      ),
+    };
+  }
+
+  return runExecutionCommand({
+    command: prevRun.command,
+    cwd: prevRun.cwd,
+    task_id: prevRun.task_id,
+    packet_inline: storedPacket,
+    role: prevRun.role,
+    backend: prevRun.backend,
+    model: opts.model ?? prevRun.model ?? undefined,
+    effort: opts.effort ?? prevRun.effort ?? undefined,
+    timeout_sec: opts.timeout_sec ?? prevRun.timeout_sec,
+    resume: true,
+    reuse_worktree_path: prevRun.worktree_path,
+    background: opts.background,
+    steer_context: {
+      previous_run_id: prevRun.run_id,
+      previous_status: prevRun.execution_status,
+      message: trimmedMessage,
+    },
+  });
 }
 
 export function disposeRun(

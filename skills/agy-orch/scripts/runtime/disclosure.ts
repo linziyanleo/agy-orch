@@ -314,11 +314,15 @@ function buildRunViewBase(
 
 function buildStatusNextActions(run: RunRecord): string[] {
   if (run.execution_status === "running") {
-    return [
+    const actions = [
       `agy-orch status --run-id ${run.run_id}`,
       `agy-orch status --run-id ${run.run_id} --events-tail 20`,
-      `agy-orch cancel --run-id ${run.run_id}`,
     ];
+    if (run.command === "delegate") {
+      actions.push(`agy-orch steer --run-id ${run.run_id} --message '<course_correction>'`);
+    }
+    actions.push(`agy-orch cancel --run-id ${run.run_id}`);
+    return actions;
   }
   if (run.execution_status === "completed") {
     const actions = [`agy-orch result --run-id ${run.run_id}`];
@@ -395,6 +399,9 @@ export function formatCancelView(
   }
 
   const nextActions = [
+    ...(run.backend_session_id && !run.boundary_violation
+      ? [`agy-orch steer --run-id ${run.run_id} --message '<course_correction>'`]
+      : []),
     `agy-orch status --run-id ${run.run_id} --stderr-tail 40`,
     `agy-orch result --run-id ${run.run_id}`,
     `agy-orch result --run-id ${run.run_id} --full`,
