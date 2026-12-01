@@ -353,7 +353,10 @@ const timer = setInterval(() => {
   const runFile = path.join(state, "runs", `${start.run_id}.json`);
   const readStored = () => JSON.parse(fs.readFileSync(runFile, "utf8"));
   try {
-    await waitFor(() => inspectRunActivity(start.raw_events_path)?.event_count === 2, "fixture activity");
+    await waitFor(
+      () => inspectRunActivity(start.raw_events_path)?.event_count === 2 && readStored().backend_session_id === "bridge-thread",
+      "fixture activity and persisted session ID"
+    );
     const priorRun = fs.readFileSync(runFile);
     const status = JSON.parse(runCli("status", "--run-id", start.run_id));
     assert.equal(status.execution_status, "running");
