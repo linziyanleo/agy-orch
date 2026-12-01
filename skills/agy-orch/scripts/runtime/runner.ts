@@ -58,6 +58,8 @@ export interface StartRunOptions {
   task_id?: string;
   packet_source?: string;
   packet_inline?: unknown;
+  prompt_text?: string;
+  write?: boolean;
   role?: string;
   backend?: string;
   model?: string;
@@ -225,8 +227,8 @@ function computeNextRound(
   previousRun?: RunRecord | null,
   isSteer = false
 ): number {
-  if (!existingTask) return command === "delegate" ? 0 : 1;
-  if (command === "delegate") return existingTask.round;
+  if (!existingTask) return command === "delegate" || command === "dispatch" ? 0 : 1;
+  if (command === "delegate" || command === "dispatch") return existingTask.round;
   if (isSteer && previousRun && previousRun.execution_status !== "completed") {
     return existingTask.round;
   }
@@ -250,7 +252,7 @@ function determineReviewAcceptance(output: ReviewOutput): RunRecord["acceptance_
 interface PreparedRunContext {
   run: RunRecord;
   task: TaskRecord;
-  packet: HandoffPacket;
+  packet: HandoffPacket | null;
   prompt: string;
   schemaPath: string;
   backendDiscovered: NonNullable<ReturnType<typeof resolveRunSettings>["backend_profile"]>;
@@ -288,38 +290,54 @@ function prepareRun(opts: StartRunOptions):
     baseCwd = existingTask.cwd;
   }
 
-  let rawPacket: unknown;
-  try {
-    if (opts.packet_inline !== undefined) {
-      rawPacket = opts.packet_inline;
-    } else if (opts.packet_source) {
-      rawPacket = loadPacketFromSource(opts.packet_source);
-    } else {
+  let packet: HandoffPacket | null = null;
+  if (opts.command === "dispatch") {
+    const promptCandidate = opts.steer_context ? opts.steer_context.message : opts.prompt_text;
+    if (typeof promptCandidate !== "string" || promptCandidate.trim().length === 0) {
       return {
         ok: false,
-        error: makeErrorResult("invalid_packet", "Missing required --packet <json-file|->"),
+        error: makeErrorResult("invalid_parameter", "dispatch requires a non-empty --prompt or --prompt-file"),
       };
     }
-  } catch (err) {
-    return {
-      ok: false,
-      error: makeErrorResult(
-        "invalid_packet",
-        `Failed to parse handoff packet JSON: ${err instanceof Error ? err.message : String(err)}`
-      ),
-    };
+  } else {
+    let rawPacket: unknown;
+    try {
+      if (opts.packet_inline !== undefined) {
+        rawPacket = opts.packet_inline;
+      } else if (opts.packet_source) {
+        rawPacket = loadPacketFromSource(opts.packet_source);
+      } else {
+        return {
+          ok: false,
+          error: makeErrorResult("invalid_packet", "Missing required --packet <json-file|->"),
+        };
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        error: makeErrorResult(
+          "invalid_packet",
+          `Failed to parse handoff packet JSON: ${err instanceof Error ? err.message : String(err)}`
+        ),
+      };
+    }
+
+    const packetCheck = validateHandoffPacket(rawPacket, opts.command);
+    if (!packetCheck.ok) {
+      return {
+        ok: false,
+        error: makeErrorResult("invalid_packet", packetCheck.errors.join("; ")),
+      };
+    }
+    packet = packetCheck.packet;
   }
 
-  const packetCheck = validateHandoffPacket(rawPacket, opts.command);
-  if (!packetCheck.ok) {
-    return {
-      ok: false,
-      error: makeErrorResult("invalid_packet", packetCheck.errors.join("; ")),
-    };
-  }
-  const packet = packetCheck.packet;
-
-  const defaultRole = opts.command === "delegate" ? "implementer" : "reviewer";
+  const defaultRole =
+    opts.command === "delegate"
+      ? "implementer"
+      : opts.command === "dispatch"
+        ? "dispatcher"
+        : "reviewer";
   const resolved = resolveRunSettings({
     cwd: baseCwd,
     role: opts.role ?? defaultRole,
@@ -372,27 +390,29 @@ function prepareRun(opts: StartRunOptions):
     };
   }
 
-  const imageCheck = resolvePacketImages(packet.images, baseCwd);
-  if (!imageCheck.ok) {
-    return {
-      ok: false,
-      error: makeErrorResult("invalid_packet", imageCheck.error),
-    };
-  }
-  if (imageCheck.images.length > 0) {
-    const profile = resolved.backend_profile.profile;
-    if (!profile.capabilities.image || !profile.exec.image_flag) {
+  let normalizedPacket: HandoffPacket | null = null;
+  if (packet) {
+    const imageCheck = resolvePacketImages(packet.images, baseCwd);
+    if (!imageCheck.ok) {
       return {
         ok: false,
-        error: makeErrorResult(
-          "invalid_parameter",
-          `Backend '${resolved.backend}' does not support image attachments (packet.images)`
-        ),
+        error: makeErrorResult("invalid_packet", imageCheck.error),
       };
     }
+    if (imageCheck.images.length > 0) {
+      const profile = resolved.backend_profile.profile;
+      if (!profile.capabilities.image || !profile.exec.image_flag) {
+        return {
+          ok: false,
+          error: makeErrorResult(
+            "invalid_parameter",
+            `Backend '${resolved.backend}' does not support image attachments (packet.images)`
+          ),
+        };
+      }
+    }
+    normalizedPacket = imageCheck.images.length > 0 ? { ...packet, images: imageCheck.images } : packet;
   }
-  const normalizedPacket: HandoffPacket =
-    imageCheck.images.length > 0 ? { ...packet, images: imageCheck.images } : packet;
 
   if (opts.resume && !opts.task_id) {
     return {
@@ -463,26 +483,33 @@ function prepareRun(opts: StartRunOptions):
     worktreePath = effectiveCwd;
   }
 
+  const sandbox: SandboxMode =
+    opts.command === "delegate" || (opts.command === "dispatch" && Boolean(opts.write))
+      ? "workspace-write"
+      : "read-only";
+
   let lockAcquired = false;
-  if (opts.command === "delegate") {
+  if (sandbox === "workspace-write") {
     const lockRes = acquireWriterLock(effectiveCwd, runId, taskId);
     if (!lockRes.acquired) {
       return {
         ok: false,
         error: makeErrorResult(
           "writer_lock_held",
-          `Another delegate run (${lockRes.existing.run_id}, task=${lockRes.existing.task_id}, pid=${lockRes.existing.pid}) holds writer lock for ${effectiveCwd}. Use --worktree for isolated parallel execution.`
+          `Another write run (${lockRes.existing.run_id}, task=${lockRes.existing.task_id}, pid=${lockRes.existing.pid}) holds writer lock for ${effectiveCwd}. Use --worktree for isolated parallel execution.`
         ),
       };
     }
     lockAcquired = true;
   }
 
-  const sandbox: SandboxMode = opts.command === "delegate" ? "workspace-write" : "read-only";
-  const schemaPath = path.join(
-    BUNDLED_SCHEMAS_DIR,
-    opts.command === "delegate" ? "delegate-output.schema.json" : "review-output.schema.json"
-  );
+  const schemaPath =
+    opts.command === "dispatch"
+      ? ""
+      : path.join(
+          BUNDLED_SCHEMAS_DIR,
+          opts.command === "delegate" ? "delegate-output.schema.json" : "review-output.schema.json"
+        );
   const runsDir = getRunsDir();
   ensureDir(runsDir);
 
@@ -492,13 +519,15 @@ function prepareRun(opts: StartRunOptions):
     ? loadRun(opts.steer_context.previous_run_id)
     : null;
   let prompt: string;
-  if (opts.steer_context) {
+  if (opts.command === "dispatch") {
+    prompt = opts.steer_context ? opts.steer_context.message : opts.prompt_text!;
+  } else if (opts.steer_context) {
     const changedFilesSoFar = existingTask?.baseline_fingerprint
       ? diffFingerprints(existingTask.baseline_fingerprint, preFingerprint, effectiveCwd)
       : (previousRunForSteer?.changed_files ?? []);
     prompt = buildSteeringPrompt({
       command: opts.command,
-      packet: normalizedPacket,
+      packet: normalizedPacket!,
       runId,
       taskId,
       depth,
@@ -510,7 +539,7 @@ function prepareRun(opts: StartRunOptions):
   } else {
     prompt = buildExecutionPrompt(
       opts.command,
-      normalizedPacket,
+      normalizedPacket!,
       runId,
       taskId,
       depth,
@@ -568,7 +597,7 @@ function prepareRun(opts: StartRunOptions):
     raw_events_path: path.join(runsDir, `${runId}.events.jsonl`),
     stderr_path: path.join(runsDir, `${runId}.stderr.log`),
     prompt_path: promptPath,
-    last_message_path: path.join(runsDir, `${runId}.last.json`),
+    last_message_path: path.join(runsDir, `${runId}.${opts.command === "dispatch" ? "last.txt" : "last.json"}`),
   };
 
   const task: TaskRecord = existingTask
@@ -576,7 +605,7 @@ function prepareRun(opts: StartRunOptions):
         ...existingTask,
         worktree_path: worktreePath ?? existingTask.worktree_path ?? null,
         baseline_fingerprint: existingTask.baseline_fingerprint ?? preFingerprint,
-        latest_packet: normalizedPacket,
+        latest_packet: normalizedPacket ?? existingTask.latest_packet,
         round,
         max_rounds: resolved.max_rounds,
         latest_run_id: runId,
@@ -590,7 +619,7 @@ function prepareRun(opts: StartRunOptions):
         backend_session_id: null,
         worktree_path: worktreePath,
         baseline_fingerprint: preFingerprint,
-        latest_packet: normalizedPacket,
+        ...(normalizedPacket ? { latest_packet: normalizedPacket } : {}),
         round,
         max_rounds: resolved.max_rounds,
         latest_run_id: runId,
@@ -626,7 +655,7 @@ function prepareRun(opts: StartRunOptions):
           ...raced,
           worktree_path: worktreePath ?? raced.worktree_path ?? null,
           baseline_fingerprint: raced.baseline_fingerprint ?? preFingerprint,
-          latest_packet: normalizedPacket,
+          latest_packet: normalizedPacket ?? raced.latest_packet,
           round: computeNextRound(
             opts.command,
             raced,
@@ -643,7 +672,9 @@ function prepareRun(opts: StartRunOptions):
       saveTask(persistedTask);
     }
   }
-  saveRunPacket(runId, normalizedPacket);
+  if (normalizedPacket) {
+    saveRunPacket(runId, normalizedPacket);
+  }
   saveRun(run);
 
   return {
@@ -673,7 +704,7 @@ async function finishRunContext(ctx: PreparedRunContext): Promise<RunRecord> {
       sandbox: run.sandbox,
       effectiveCwd: run.effective_cwd,
       prompt,
-      images: packet.images,
+      images: packet?.images,
       schemaPath,
       lastMessagePath: run.last_message_path,
       rawEventsPath: run.raw_events_path,
@@ -756,7 +787,7 @@ async function finishRunContext(ctx: PreparedRunContext): Promise<RunRecord> {
       return latestRun;
     }
 
-    if (run.command === "review-plan" || run.command === "review-changes") {
+    if (run.sandbox === "read-only") {
       if (postFingerprint.digest !== run.pre_fingerprint.digest || changedFiles.length > 0) {
         latestRun.boundary_violation = true;
         latestRun.boundary_violations = changedFiles;
@@ -770,8 +801,8 @@ async function finishRunContext(ctx: PreparedRunContext): Promise<RunRecord> {
         saveRun(latestRun);
         return latestRun;
       }
-    } else {
-      const allowed = packet.scope?.allowed_paths ?? [];
+    } else if (run.command === "delegate") {
+      const allowed = packet?.scope?.allowed_paths ?? [];
       const violations = findBoundaryViolations(changedFiles, allowed);
       if (violations.length > 0) {
         latestRun.boundary_violation = true;
@@ -800,7 +831,10 @@ async function finishRunContext(ctx: PreparedRunContext): Promise<RunRecord> {
     latestRun.execution_status = "completed";
     latestRun.parsed_output = execRes.parsed_output;
 
-    if (run.command === "delegate") {
+    if (run.command === "dispatch") {
+      latestRun.acceptance_status = "approved";
+      latestRun.verdict_valid = true;
+    } else if (run.command === "delegate") {
       const delOut = execRes.parsed_output as { status: "completed" | "blocked" };
       latestRun.acceptance_status = delOut.status === "completed" ? "approved" : "blocked";
       latestRun.verdict_valid = true;
@@ -899,7 +933,7 @@ export async function runDetachedWorker(runId: string, awaitReady = false): Prom
   if (!fs.existsSync(metaPath)) return 1;
   const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as {
     schemaPath: string;
-    packet: HandoffPacket;
+    packet: HandoffPacket | null;
     prompt: string;
     lockAcquired: boolean;
   };
@@ -986,13 +1020,13 @@ export async function cancelRun(runId: string): Promise<
   run.post_fingerprint = postFingerprint;
   run.changed_files = changedFiles;
   if (!postFingerprint.status_error && !run.pre_fingerprint.status_error) {
-    if (run.command === "review-plan" || run.command === "review-changes") {
+    if (run.sandbox === "read-only") {
       if (postFingerprint.digest !== run.pre_fingerprint.digest || changedFiles.length > 0) {
         run.boundary_violation = true;
         run.boundary_violations = changedFiles;
         run.freshness_status = "invalid_boundary";
       }
-    } else {
+    } else if (run.command === "delegate") {
       const task = loadTask(run.task_id);
       const pkt = loadStoredPacketForRun(run.run_id, task);
       const allowed = pkt?.scope?.allowed_paths ?? null;
@@ -1108,6 +1142,29 @@ export async function steerRun(opts: SteerRunOptions): Promise<{
   if (!task?.backend_session_id) {
     persistSessionId(prevRun.run_id, prevRun.task_id, prevRun.cwd, prevRun.backend, sessionId);
     task = loadTask(prevRun.task_id);
+  }
+
+  if (prevRun.command === "dispatch") {
+    return runExecutionCommand({
+      command: "dispatch",
+      cwd: prevRun.cwd,
+      task_id: prevRun.task_id,
+      prompt_text: trimmedMessage,
+      write: prevRun.sandbox === "workspace-write",
+      role: prevRun.role,
+      backend: prevRun.backend,
+      model: opts.model ?? prevRun.model ?? undefined,
+      effort: opts.effort ?? prevRun.effort ?? undefined,
+      timeout_sec: opts.timeout_sec ?? prevRun.timeout_sec,
+      resume: true,
+      reuse_worktree_path: prevRun.worktree_path,
+      background: opts.background,
+      steer_context: {
+        previous_run_id: prevRun.run_id,
+        previous_status: prevRun.execution_status,
+        message: trimmedMessage,
+      },
+    });
   }
 
   const storedPacket = loadStoredPacketForRun(prevRun.run_id, task);

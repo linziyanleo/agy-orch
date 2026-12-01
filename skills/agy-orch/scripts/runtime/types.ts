@@ -1,4 +1,4 @@
-export type CommandKind = "review-plan" | "delegate" | "review-changes";
+export type CommandKind = "review-plan" | "delegate" | "review-changes" | "dispatch";
 
 export type SandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 
@@ -211,6 +211,10 @@ export interface DelegateOutput {
   open_issues: string[];
 }
 
+export interface DispatchOutput {
+  text: string;
+}
+
 export interface FindingDispositionInput {
   finding_id: string;
   action: DispositionAction;
@@ -258,7 +262,7 @@ export interface RunRecord {
   boundary_violations: string[];
   verdict_valid: boolean;
   freshness_status: "fresh" | "stale_by_code_change" | "invalid_boundary" | "not_applicable";
-  parsed_output: ReviewOutput | DelegateOutput | null;
+  parsed_output: ReviewOutput | DelegateOutput | DispatchOutput | null;
   dispositions: FindingDispositionRecord[];
   started_at: string;
   ended_at: string | null;
@@ -373,6 +377,12 @@ export interface DelegateOutputSummary {
   open_issues_count: number;
 }
 
+export interface DispatchOutputSummary {
+  text: string;
+  text_length: number;
+  truncated: boolean;
+}
+
 export type StatusOutputSummary =
   | {
       kind: "review";
@@ -388,6 +398,11 @@ export type StatusOutputSummary =
       modified_files_count: number;
       tests_run_count: number;
       open_issues_count: number;
+    }
+  | {
+      kind: "dispatch";
+      summary: string;
+      text_length: number;
     };
 
 export interface TailEventItem {
@@ -475,7 +490,7 @@ export interface RunSummaryView extends RunViewBase {
   disclosure_level: "summary";
   dispositions_count: number;
   finding_counts?: FindingCounts;
-  parsed_output: ReviewOutputSummary | DelegateOutputSummary | null;
+  parsed_output: ReviewOutputSummary | DelegateOutputSummary | DispatchOutputSummary | null;
   events_tail?: EventsTailPayload;
   stderr_tail?: StderrTailPayload;
 }

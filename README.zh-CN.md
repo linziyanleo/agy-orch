@@ -18,21 +18,9 @@
 
 Antigravity 擅长界面、需求梳理和与你对齐方向，引入一个干净上下文的外部 Agent 更擅长抓并发竞态、鉴权漏洞和复杂逻辑缺陷。`agy-orch` 把外部 CLI Agent 接进同一个对话里：小改动直接改完，复杂改动再按需调用（默认 `codex`，也附带 `claude-code`、`qodercli`、`pi`、`agy` 或自定义 JSON Profile），审完拦掉过度设计，改完代码自动提醒复审。
 
-```text
-Antigravity
-   |
-   +--> 改样式 / 改文案 -------------> 直接改完，不调外部 Agent
-   |
-   +--> 涉及状态 / 并发 / 鉴权 -------> 外部 Agent（默认 codex）
-                                       review-plan / delegate / review-changes
-                                                   |
-                                                   v
-                                              dispose 裁决
-                                        （真 Bug 最小修复，过度设计直接驳回）
-                                                   |
-                                                   v
-                                     改完代码 -> 旧结论自动失效 -> --resume 原会话复审
-```
+<p align="center">
+  <img src="assets/architecture.zh-CN.png" alt="agy-orch 多代理协同架构图" width="840" />
+</p>
 
 复制下面这句发给你的 Agent 即可使用：
 
@@ -42,7 +30,7 @@ Antigravity
 
 ## 为什么比直接写脚本调外部 Agent 好用
 
-- 小改动不拖节奏。`triage` 先看改动风险，调个按钮间距或文案直接留在 Antigravity 里秒改，不会每次都等几分钟外部审阅。
+- 小改动不拖节奏，中等任务支持极简直通。显式唤起 `/agy-orch` 后，Antigravity 会先按问题类型和难度分流：简单问答、文案样式或单文件小改直接留在 Antigravity 本地处理；需要原生 Codex 排查或轻量执行时走 `dispatch` 直通模式（不注入角色身份、不锁 JSON Schema，默认只读，加 `--write` 显式允许改文件）；高风险或跨模块改动再走完整交接包、审阅和 `dispose` 流程。
 - 拦住审阅器的过度设计。干净上下文的外部 Agent 很喜欢顺手建议加一套重试队列、插件抽象或大重构。`agy-orch` 要求每条意见必须给出具体 `file:line`、触发条件、影响和最小修复，再由主 Agent 走 `dispose` 逐条筛掉过度设计；同时对有实锤的缺陷卡死 2 轮上限，没修完绝不放行。
 - 多任务并行不串会话。直接用 `--last` 续接（例如 `codex exec resume --last`）一旦开两个任务就会续到别的线程里。`agy-orch` 按 `task_id` 绑定独立的 `backend_session_id`，跨仓库复用同一 ID 会直接报错拦住。
 - 改完代码不会拿旧 LGTM 充数。`review-changes` 通过后只要工作区文件变了，`check-freshness` 立刻把旧审阅标成 `stale`，逼着拿最新代码复审。
@@ -103,7 +91,9 @@ node "$SKILL_DIR/scripts/agy-orch.mjs" backends
 装完直接说人话就行：
 
 - “把 `src/styles/button.css` 里提交按钮的内边距调成 12px。”
-  分流跳过外部审阅，Antigravity 直接改完。
+  分流直接留在 Antigravity 本地改完，不调外部 CLI。
+- “`/agy-orch` 帮我把这段鉴权并发排查直通给 Codex，只读看看问题在哪。”
+  走 `dispatch` 直通模式（默认只读、不注入角色设定和 Schema），直接返回 Codex 原生分析；需要改文件时显式加 `--write`。
 - “我改了 `src/checkout/submit.ts` 防重复下单，叫外部 Agent 查一下有没有异步竞态或状态锁死。”
   用默认 `codex` 后端跑只读 `review-changes`，按 `file:line` 证据列出真实缺陷并过滤多余建议。
 - “先写退款状态机的改动方案，用 `claude-code` 过一遍，需求外的抽象直接驳回。”
@@ -114,6 +104,15 @@ node "$SKILL_DIR/scripts/agy-orch.mjs" backends
 ## 命令行直接调用
 
 所有命令都输出结构化 JSON，也可以在终端或脚本里直接用。
+
+直通派发给原生 Codex（默认只读，不注入角色身份与输出 Schema；需要写入时显式加 `--write`）：
+
+```bash
+node "$SKILL_DIR/scripts/agy-orch.mjs" dispatch --cwd "$(pwd)" --task-id demo-diag-1 \
+  --prompt "排查 src/auth/session.ts 并发刷新 token 时的竞态路径，只分析不改文件。"
+node "$SKILL_DIR/scripts/agy-orch.mjs" dispatch --cwd "$(pwd)" --task-id demo-edit-1 --write --worktree \
+  --prompt "修复 scripts/export.mjs 的参数解析问题并补一条单测。"
+```
 
 跑轻量分流：
 

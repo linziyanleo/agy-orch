@@ -32,6 +32,10 @@
     "should_trigger": true
   },
   {
+    "query": "/agy-orch 把这个排查任务整理清楚直通给 Codex 原生跑一下，不要套审阅模板，先只读看原因。",
+    "should_trigger": true
+  },
+  {
     "query": "我刚改完 src/auth/session.ts 和 src/middleware/requireAuth.ts 里的 token 刷新逻辑，帮我查一下有没有并发刷新竞态和权限绕过。",
     "should_trigger": false
   },

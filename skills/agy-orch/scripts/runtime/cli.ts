@@ -66,7 +66,8 @@ function parseArgs(argv: string[]): ParsedArgs {
       key === "raw" ||
       key === "await-ready" ||
       key === "full" ||
-      key === "blocking-only"
+      key === "blocking-only" ||
+      key === "write"
     ) {
       flags[key] = true;
       continue;
@@ -195,10 +196,11 @@ function usage() {
       "backends",
       "config show | resolve | init",
       "triage --summary <text> [--files <csv>] [--kind <style|copy|logic|arch|...>]",
+      "dispatch (--prompt <text|-> | --prompt-file <file>) [--write] [--cwd <dir>] [--task-id <id>] [--role <role>] [--backend <name>] [--model <model>] [--effort <effort>] [--timeout-sec <n>] [--resume] [--worktree] [--background] [--full]",
       "review-plan --packet <file|-> [--cwd <dir>] [--task-id <id>] [--role <role>] [--backend <name>] [--model <model>] [--effort <effort>] [--timeout-sec <n>] [--resume] [--background] [--full]",
       "delegate --packet <file|-> [--cwd <dir>] [--task-id <id>] [--role <role>] [--backend <name>] [--model <model>] [--effort <effort>] [--timeout-sec <n>] [--resume] [--worktree] [--background] [--full]",
       "review-changes --packet <file|-> [--cwd <dir>] [--task-id <id>] [--role <role>] [--backend <name>] [--model <model>] [--effort <effort>] [--timeout-sec <n>] [--resume] [--background] [--full]",
-      "start <review-plan|delegate|review-changes|steer> [flags...] [--full]",
+      "start <dispatch|review-plan|delegate|review-changes|steer> [flags...] [--full]",
       "steer (--run-id <id> | --task-id <id>) (--message <text|-> | --message-file <file>) [--model <model>] [--effort <effort>] [--timeout-sec <n>] [--background] [--full]",
       "status (--run-id <id> | --task-id <id>) [--events-tail <n>] [--stderr-tail <n>] [--full]",
       "result (--run-id <id> | --task-id <id>) [--finding <csv>] [--blocking-only] [--category <csv>] [--events-tail <n>] [--stderr-tail <n>] [--full]",
@@ -327,6 +329,24 @@ export async function main(argv: string[]): Promise<void> {
         1
       );
     }
+    if (flags["prompt"] !== undefined || flags["prompt-file"] !== undefined) {
+      return printJson(
+        {
+          ok: false,
+          error: "steer uses --message <text|-> or --message-file <file>, not --prompt / --prompt-file",
+        },
+        1
+      );
+    }
+    if (flags["write"] !== undefined) {
+      return printJson(
+        {
+          ok: false,
+          error: "steer preserves the target run's sandbox mode; use 'dispatch --task-id <id> --resume --write' to enable writes",
+        },
+        1
+      );
+    }
     const hasMessage = flags["message"] !== undefined;
     const hasMessageFile = flags["message-file"] !== undefined;
     if (hasMessage && hasMessageFile) {
@@ -380,18 +400,94 @@ export async function main(argv: string[]): Promise<void> {
     return printJson(formatResultSummaryView(run), exitCode);
   }
 
-  if (cmd === "start" || cmd === "review-plan" || cmd === "delegate" || cmd === "review-changes") {
+  if (
+    cmd === "start" ||
+    cmd === "dispatch" ||
+    cmd === "review-plan" ||
+    cmd === "delegate" ||
+    cmd === "review-changes"
+  ) {
     await rejectResultFilterFlags(flags);
     const execCmd = (cmd === "start" ? positional[1] : cmd) as CommandKind | undefined;
-    if (execCmd !== "review-plan" && execCmd !== "delegate" && execCmd !== "review-changes") {
-      return printJson({ ok: false, error: "start requires <review-plan|delegate|review-changes|steer>" }, 1);
+    if (
+      execCmd !== "dispatch" &&
+      execCmd !== "review-plan" &&
+      execCmd !== "delegate" &&
+      execCmd !== "review-changes"
+    ) {
+      return printJson(
+        { ok: false, error: "start requires <dispatch|review-plan|delegate|review-changes|steer>" },
+        1
+      );
     }
+
+    let promptText: string | undefined;
+    let allowWrite = false;
+    if (execCmd === "dispatch") {
+      if (flags["packet"] !== undefined) {
+        return printJson(
+          { ok: false, error: "dispatch uses --prompt <text|-> or --prompt-file <file>, not --packet" },
+          1
+        );
+      }
+      if (
+        flags["write"] !== undefined &&
+        typeof flags["write"] === "string" &&
+        flags["write"] !== "true" &&
+        flags["write"] !== "false"
+      ) {
+        return printJson(
+          { ok: false, error: `--write must be a boolean flag (true|false), got '${flags["write"]}'` },
+          1
+        );
+      }
+      allowWrite = getBoolFlag(flags, "write");
+
+      const hasPrompt = flags["prompt"] !== undefined;
+      const hasPromptFile = flags["prompt-file"] !== undefined;
+      if (hasPrompt && hasPromptFile) {
+        return printJson({ ok: false, error: "Pass either --prompt or --prompt-file, not both" }, 1);
+      }
+      if (hasPrompt && typeof flags["prompt"] !== "string") {
+        return printJson({ ok: false, error: "--prompt requires a string or '-'" }, 1);
+      }
+      if (hasPromptFile && typeof flags["prompt-file"] !== "string") {
+        return printJson({ ok: false, error: "--prompt-file requires a file path" }, 1);
+      }
+      try {
+        if (hasPromptFile) {
+          promptText = fs.readFileSync(flags["prompt-file"] as string, "utf8");
+        } else if (flags["prompt"] === "-") {
+          promptText = fs.readFileSync(0, "utf8");
+        } else {
+          promptText = getStrFlag(flags, "prompt");
+        }
+      } catch (err) {
+        return printJson(
+          { ok: false, error: err instanceof Error ? err.message : String(err) },
+          1
+        );
+      }
+    } else {
+      if (flags["write"] !== undefined) {
+        return printJson({ ok: false, error: "--write is only supported on 'dispatch'" }, 1);
+      }
+      if (flags["prompt"] !== undefined || flags["prompt-file"] !== undefined) {
+        return printJson(
+          { ok: false, error: "--prompt and --prompt-file are only supported on 'dispatch'" },
+          1
+        );
+      }
+    }
+
     const isBackground = cmd === "start" || getBoolFlag(flags, "background");
     const res = await runExecutionCommand({
       command: execCmd,
       cwd: getStrFlag(flags, "cwd"),
       task_id: getStrFlag(flags, "task-id"),
       packet_source: getStrFlag(flags, "packet"),
+      prompt_text: promptText,
+      write: allowWrite,
       role: getStrFlag(flags, "role"),
       backend: getStrFlag(flags, "backend"),
       model: getStrFlag(flags, "model"),

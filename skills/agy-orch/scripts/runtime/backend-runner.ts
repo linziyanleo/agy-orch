@@ -8,6 +8,7 @@ import type {
   CommandKind,
   DelegateOutput,
   DiscoveredBackend,
+  DispatchOutput,
   FailureKind,
   ReviewOutput,
   SandboxMode,
@@ -44,7 +45,7 @@ export interface BackendExecResult {
   backend_session_id: string | null;
   failure_kind: FailureKind | null;
   failure_message: string | null;
-  parsed_output: ReviewOutput | DelegateOutput | null;
+  parsed_output: ReviewOutput | DelegateOutput | DispatchOutput | null;
   insufficient_evidence_ids: string[];
 }
 
@@ -530,6 +531,22 @@ export async function executeBackend(opts: BackendExecOptions): Promise<BackendE
       failure_kind: "empty_output",
       failure_message: "Backend exited 0 with empty output",
       parsed_output: null,
+      insufficient_evidence_ids: [],
+    };
+  }
+
+  if (opts.command === "dispatch") {
+    return {
+      ok: true,
+      timed_out: false,
+      exit_code: exitInfo.code,
+      signal: exitInfo.signal,
+      backend_session_id: sessionId,
+      failure_kind: null,
+      failure_message: null,
+      parsed_output: {
+        text: finalMessageText.trim(),
+      },
       insufficient_evidence_ids: [],
     };
   }

@@ -218,7 +218,7 @@ export function applyDispositions(
       unresolved_blocking_ids: string[];
     }
   | { ok: false; errors: string[] } {
-  if (run.command === "delegate") {
+  if (run.command === "delegate" || run.command === "dispatch") {
     return { ok: false, errors: ["dispose applies only to review-plan and review-changes runs"] };
   }
   if (!run.parsed_output || !("findings" in run.parsed_output)) {

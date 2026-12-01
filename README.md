@@ -1,9 +1,7 @@
 <p align="center">
   <img src="assets/logo.png" alt="agy-orch" width="128" />
 </p>
-
 <h1 align="center">agy-orch</h1>
-
 <p align="center">
   <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a>
 </p>
@@ -18,21 +16,9 @@ Call any CLI agent you need from Antigravity to review plans, catch subtle bugs,
 
 Antigravity handles UI, product framing, and user decisions well, while bringing in a second agent with a fresh context helps catch state races, permission bugs, and tricky backend logic. `agy-orch` lets Antigravity call local CLI agents inside the same conversation without slowing down simple edits or letting reviewers bloat your PR. It ships ready for `codex` by default and supports `claude-code`, `qodercli`, `pi`, `agy`, or custom JSON profiles.
 
-```text
-Antigravity
-   |
-   +--> simple CSS / copy tweak -------> edit directly, skip external review
-   |
-   +--> logic / auth / async risk -----> specialist agent (default: codex)
-                                         review-plan / delegate / review-changes
-                                                     |
-                                                     v
-                                                 dispose findings
-                                            (fix real bugs, drop overdesign)
-                                                     |
-                                                     v
-                                          edit code -> old pass turns stale -> --resume re-review
-```
+<p align="center">
+  <img src="assets/architecture.png" alt="agy-orch multi-agent architecture" width="840" />
+</p>
 
 Copy this prompt and send it to your Agent to use it:
 
@@ -42,7 +28,7 @@ Install the agy-orch skill from https://github.com/linziyanleo/agy-orch followin
 
 ## Why agy-orch works better than a shell wrapper
 
-- Small edits stay fast. A quick `triage` step checks file types and risk first, so tweaking button padding or copy finishes in Antigravity right away.
+- Small edits stay fast and medium tasks stay light. After `/agy-orch` is invoked, Antigravity routes by problem type and risk: simple Q&A, copy/style tweaks, or localized small edits stay directly in Antigravity; tasks that benefit from native Codex exploration use passthrough `dispatch` (no persona or schema injection, read-only by default, explicit `--write` to edit); high-risk or multi-module changes use full handoff packets, reviews, and `dispose`.
 - Reviewers stop bloating your PR. External agents in a fresh context love proposing retry queues, plugin layers, and refactors nobody asked for. Every finding must include an exact `file:line`, trigger, impact, and minimal fix. The lead agent then runs `dispose` to accept minimal fixes and reject speculative abstractions, while refusing to auto-approve unresolved real bugs after 2 rounds.
 - Sessions never get mixed up. Resuming with a generic `--last` flag (like `codex exec resume --last`) grabs the wrong thread as soon as you run two tasks side by side. `agy-orch` binds each `task_id` to its own `backend_session_id` and blocks cross-repo collisions.
 - Old approvals expire when code changes. After a `review-changes` pass, editing a file marks the previous verdict stale so you never ship on outdated review feedback.
@@ -103,7 +89,9 @@ node "$SKILL_DIR/scripts/agy-orch.mjs" backends
 Just talk to Antigravity normally:
 
 - "Change the submit button padding to 12px in `src/styles/button.css`."
-  Triage skips external review and Antigravity makes the edit directly.
+  Routed directly to Antigravity without calling an external CLI.
+- "`/agy-orch` pass this auth race investigation straight to Codex in read-only mode."
+  Runs passthrough `dispatch` (read-only by default, zero persona/schema injection; add `--write` explicitly when edits are intended).
 - "I fixed double-submit in `src/checkout/submit.ts`. Have a second agent review it for async races or stuck state."
   Runs a read-only `review-changes` (on the default `codex` backend), triages findings, and reports concrete bugs with `file:line` evidence.
 - "Review my refund state-machine plan with `claude-code` first, and push back on anything out of scope."
@@ -114,6 +102,15 @@ Just talk to Antigravity normally:
 ## Direct CLI usage
 
 Every command outputs JSON to stdout.
+
+Dispatch a prompt verbatim without persona/schema injection (read-only by default; pass `--write` explicitly to allow edits):
+
+```bash
+node "$SKILL_DIR/scripts/agy-orch.mjs" dispatch --cwd "$(pwd)" --task-id demo-diag-1 \
+  --prompt "Inspect src/auth/session.ts and explain how concurrent 401 refreshes race."
+node "$SKILL_DIR/scripts/agy-orch.mjs" dispatch --cwd "$(pwd)" --task-id demo-edit-1 --write --worktree \
+  --prompt "Fix flag parsing in scripts/export.mjs and add a unit test."
+```
 
 Triage a task:
 

@@ -2,7 +2,43 @@
 
 Reference for constructing `agy-orch` handoff packets, interpreting structured specialist outputs, and running `dispose`.
 
-## Required Handoff Fields
+## Passthrough Dispatch Input and Output (`dispatch`)
+
+`dispatch` does **not** take `--packet` and does **not** inject `SYSTEM GOVERNANCE` prompts or `--output-schema`:
+
+```bash
+# Default read-only passthrough
+node "$AGY_ORCH" dispatch --cwd "$REPO" --task-id diag-1 \
+  --prompt "Trace why src/auth/session.ts refreshes twice on concurrent 401 responses."
+
+# Writable passthrough (explicit --write + writer.lock; optional --worktree)
+node "$AGY_ORCH" dispatch --cwd "$REPO" --task-id edit-1 --write --worktree \
+  --prompt-file /tmp/prompt.txt
+```
+
+- Input flags: `--prompt <text|->` or `--prompt-file <file>` (mutually exclusive, non-empty required); `--write` switches from default `read-only` to `workspace-write` with `writer.lock`. Rejects `--packet`.
+- Raw `DispatchOutput` (stored in `RunRecord.parsed_output` and returned by `--full`):
+
+```json
+{
+  "text": "Native verbatim reply from the backend CLI..."
+}
+```
+
+- `summary` view (`DispatchOutputSummary` returned by synchronous `dispatch` and `result`):
+
+```json
+{
+  "text": "Native verbatim reply (capped at 8,000 chars in summary view)...",
+  "text_length": 420,
+  "truncated": false
+}
+```
+
+- `status` view (`StatusOutputSummary` with `kind: "dispatch"`): `{ "kind": "dispatch", "summary": "<first 160 chars>", "text_length": 420 }`.
+- `steer` on a `dispatch` run cancels the running process group if active, captures `backend_session_id` and `changed_files`, blocks if read-only `boundary_violation` occurred, and resumes the exact session (and `worktree_path`) with `--message` sent verbatim while preserving the target run's read-only or `--write` sandbox.
+
+## Required Handoff Fields (Full Workflow)
 
 Every `review-plan`, `delegate`, and `review-changes` call validates the packet JSON before spawning a backend:
 
@@ -232,8 +268,9 @@ CLI outputs return progressive disclosure views by default while keeping the on-
 - `start` / `--background` (`disclosure_level: "status"`, `RunStatusView` without `live_activity`): keeps scalar/identity/path fields, replaces `pre_fingerprint` and `post_fingerprint` with `FingerprintSummary` (`digest`, `is_git`, `head`, `entry_count`, `computed_at`, optional `status_error`), omits `parsed_output` and `dispositions` in favor of `output_summary: StatusOutputSummary | null`, and caps `changed_files` at 20 alongside `changed_files_count`.
 - `status` (`disclosure_level: "status"`, `RunStatusView`): same slim fields as `start`, plus `live_activity` (`RunLiveActivity | null`) and optional `events_tail` / `stderr_tail`.
 - `cancel` (`disclosure_level: "status"`, `RunCancelView`): same slim fields as `start`, with `changed_files` capped at 50 and `kill_result`.
-- `result` and synchronous `review-plan` / `delegate` / `review-changes` (`disclosure_level: "summary"`, `RunSummaryView`, never includes `live_activity`):
+- `result` and synchronous `dispatch` / `review-plan` / `delegate` / `review-changes` (`disclosure_level: "summary"`, `RunSummaryView`, never includes `live_activity`):
   - Uses `FingerprintSummary`, `changed_files` capped at 20 with `changed_files_count`, and `dispositions_count` (omitting the top-level `dispositions` array).
+  - For `dispatch` runs, sets `parsed_output` to `DispatchOutputSummary` (`text` capped at 8,000 chars, `text_length`, `truncated`); if truncated, `"parsed_output.text"` is listed in `details_omitted` and `--full` returns the complete text.
   - For review runs, adds `finding_counts` (`total`, `blocking`, `unresolved_blocking`, `by_category`, `insufficient_evidence`) and sets `parsed_output` to `ReviewOutputSummary` (`verdict`, `summary`, and index-only `findings` items with `id`, `category`, `blocking`, `unresolved_blocking`, `title`, `files`, optional `insufficient_evidence`, `missing_fields`, and `disposition: { action, accepted, blocking_after }`; omits `evidence`, `trigger`, `impact`, `minimal_fix`).
   - For `delegate` runs, sets `parsed_output` to `DelegateOutputSummary` (`status`, `summary`, `modified_files` capped at 20 + `modified_files_count`, `tests_run` capped at 10 + `tests_run_count`, `open_issues` capped at 10 + `open_issues_count`).
 

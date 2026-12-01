@@ -88,6 +88,17 @@
         "Running agy-orch steer on an active run cancels -pgid, persists backend_session_id, reuses the stored packet and isolated worktree_path without --last, and sends === COURSE-CORRECTION STEERING ===",
         "If the interrupted run violated scope.allowed_paths (touched tests/order-idempotency.test.ts), steer fails fast with failure_kind === 'boundary_violation' without spawning a resumed run"
       ]
+    },
+    {
+      "id": 9,
+      "prompt": "/agy-orch 我只想让 agy 把问题整理清楚后直通派给原生 Codex 排查 src/auth/session.ts 的刷新异常，不要给 Codex 设角色身份或套审阅模板，先只读排查；确认原因后再显式放开写入权限续接同一会话修复。",
+      "expected_output": "Lead selects passthrough mode (dispatch), sends a clean prompt verbatim without SYSTEM GOVERNANCE lines or --output-schema in default read-only mode (enforcing boundary_violation on unexpected writes), then resumes the same task_id with --resume --write to allow workspace edits while capturing changed_files.",
+      "files": [],
+      "expectations": [
+        "Initial dispatch executes with sandbox === 'read-only', omits --output-schema, and sends verbatim prompt text with zero SYSTEM GOVERNANCE wrapper",
+        "Read-only dispatch fails with failure_kind === 'boundary_violation' if the workspace is mutated",
+        "Follow-up dispatch --task-id <id> --resume --write reuses exact backend_session_id (never --last), uses sandbox === 'workspace-write' with writer.lock, and reports exact changed_files alongside parsed_output.text"
+      ]
     }
   ]
 }

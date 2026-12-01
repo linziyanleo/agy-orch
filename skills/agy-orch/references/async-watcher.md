@@ -14,7 +14,7 @@ Use a lightweight watcher subagent (`flash_lite`, or `flash` when unavailable) t
 
 Use this pattern when:
 
-- Running `start delegate` (especially with `--worktree` while the lead edits independent UI or docs in parallel).
+- Running `start delegate` or `start dispatch` (especially with `--worktree` while the lead edits independent UI or docs in parallel).
 - Running high-effort or large-diff `start review-changes` or `start review-plan` expected to exceed a quick synchronous turn.
 
 Skip this pattern when:

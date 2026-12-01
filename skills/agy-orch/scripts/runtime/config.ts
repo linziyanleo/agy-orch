@@ -29,6 +29,10 @@ export const DEFAULT_ROLES: Record<string, RoleConfig> = {
     backend: "codex",
     timeout_sec: 1800,
   },
+  dispatcher: {
+    backend: "codex",
+    timeout_sec: 1800,
+  },
 };
 
 export const DEFAULT_USER_CONFIG: UserConfig = {

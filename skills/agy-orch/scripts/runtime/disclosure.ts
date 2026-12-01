@@ -3,6 +3,7 @@ import { getUnresolvedBlockingFindings } from "./schema-validate.ts";
 import { asObject, asText, compactText, summarizeEvent } from "./swarm.ts";
 import type {
   DelegateOutputSummary,
+  DispatchOutputSummary,
   EventsTailPayload,
   Finding,
   FindingCategory,
@@ -30,6 +31,7 @@ const CANCEL_CHANGED_FILES_CAP = 50;
 const SUMMARY_CHANGED_FILES_CAP = 20;
 const DELEGATE_MODIFIED_FILES_CAP = 20;
 const DELEGATE_LIST_CAP = 10;
+const DISPATCH_TEXT_CAP = 8000;
 
 function capLine(line: string, maxLen: number): string {
   if (line.length <= maxLen) return line;
@@ -235,6 +237,13 @@ function summarizeOutputForStatus(run: RunRecord): StatusOutputSummary | null {
       disposition_count: run.dispositions.length,
     };
   }
+  if ("text" in run.parsed_output) {
+    return {
+      kind: "dispatch",
+      summary: compactText(run.parsed_output.text, 160),
+      text_length: run.parsed_output.text.length,
+    };
+  }
   return {
     kind: "delegate",
     status: run.parsed_output.status,
@@ -318,7 +327,7 @@ function buildStatusNextActions(run: RunRecord): string[] {
       `agy-orch status --run-id ${run.run_id}`,
       `agy-orch status --run-id ${run.run_id} --events-tail 20`,
     ];
-    if (run.command === "delegate") {
+    if (run.command === "delegate" || run.command === "dispatch") {
       actions.push(`agy-orch steer --run-id ${run.run_id} --message '<course_correction>'`);
     }
     actions.push(`agy-orch cancel --run-id ${run.run_id}`);
@@ -514,7 +523,7 @@ export function formatResultSummaryView(
   }
 
   let findingCounts: FindingCounts | undefined;
-  let parsedOutputSummary: ReviewOutputSummary | DelegateOutputSummary | null = null;
+  let parsedOutputSummary: ReviewOutputSummary | DelegateOutputSummary | DispatchOutputSummary | null = null;
 
   if (run.parsed_output) {
     if ("findings" in run.parsed_output) {
@@ -527,6 +536,17 @@ export function formatResultSummaryView(
           "parsed_output.findings[].impact",
           "parsed_output.findings[].minimal_fix"
         );
+      }
+    } else if ("text" in run.parsed_output) {
+      const rawText = run.parsed_output.text;
+      const truncated = rawText.length > DISPATCH_TEXT_CAP;
+      parsedOutputSummary = {
+        text: truncated ? capLine(rawText, DISPATCH_TEXT_CAP) : rawText,
+        text_length: rawText.length,
+        truncated,
+      };
+      if (truncated) {
+        detailsOmitted.push("parsed_output.text");
       }
     } else {
       const del = run.parsed_output;
@@ -585,7 +605,7 @@ export function formatResultDetailView(
     stderrTail?: StderrTailPayload;
   }
 ): { ok: true; view: RunDetailView } | { ok: false; error: string } {
-  if (run.command === "delegate" || !run.parsed_output || !("findings" in run.parsed_output)) {
+  if (run.command === "delegate" || run.command === "dispatch" || !run.parsed_output || !("findings" in run.parsed_output)) {
     return {
       ok: false,
       error: "Finding drill-down filters require a review run with parsed review findings",

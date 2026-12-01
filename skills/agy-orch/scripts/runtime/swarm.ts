@@ -147,18 +147,28 @@ export function formatSwarmPost(
 
   const output = run.parsed_output;
   if (output) {
-    if (output.summary.replace(/\s+/g, " ").trim().length > 160) {
-      summaryTruncated = true;
-    }
-    lines.push(compactText(output.summary));
-    if ("findings" in output) {
-      const unresolved = getUnresolvedBlockingFindings(output.findings, run.dispositions);
-      unresolvedCount = unresolved.length;
-      addList("Blocking findings", unresolved.map((finding) => `${finding.id} ${finding.title}`));
+    if ("text" in output) {
+      if (output.text.replace(/\s+/g, " ").trim().length > 160) {
+        summaryTruncated = true;
+      }
+      lines.push(compactText(output.text));
+      if (run.changed_files.length > 0 && !run.boundary_violation) {
+        addList("Changed files", run.changed_files);
+      }
     } else {
-      addList("Modified files", output.modified_files);
-      addList("Tests run", output.tests_run);
-      if (output.open_issues.length) addList("Open issues", output.open_issues);
+      if (output.summary.replace(/\s+/g, " ").trim().length > 160) {
+        summaryTruncated = true;
+      }
+      lines.push(compactText(output.summary));
+      if ("findings" in output) {
+        const unresolved = getUnresolvedBlockingFindings(output.findings, run.dispositions);
+        unresolvedCount = unresolved.length;
+        addList("Blocking findings", unresolved.map((finding) => `${finding.id} ${finding.title}`));
+      } else {
+        addList("Modified files", output.modified_files);
+        addList("Tests run", output.tests_run);
+        if (output.open_issues.length) addList("Open issues", output.open_issues);
+      }
     }
   }
 

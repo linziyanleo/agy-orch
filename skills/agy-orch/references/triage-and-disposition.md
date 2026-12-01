@@ -1,10 +1,41 @@
-# Triage Rules, Anti-Overdesign, and 2-Round Disposition
+# Mode Routing, Triage Rules, Anti-Overdesign, and 2-Round Disposition
 
-Guidance for sizing tasks with `triage`, filtering speculative reviewer suggestions, and enforcing the 2-round disposition protocol.
+Guidance for routing explicit `/agy-orch` requests across direct lead execution, passthrough `dispatch`, and full guarded workflows, plus filtering speculative reviewer suggestions and enforcing the 2-round disposition protocol.
 
-## Task Sizing and Triage Gate
+## Mode Routing Matrix (Lead-First Gate)
 
-Run `node "$AGY_ORCH" triage --summary "..." --files "..." --kind "..."` before launching an external specialist.
+Once the user explicitly invokes `/agy-orch`, the lead (`agy`) assesses the task's type, scope, and risk first—honoring explicit user mode requests (e.g. "直通给 codex" or "走完整审阅")—and selects one of three routes:
+
+### 1. Direct in Lead (`agy`)
+
+Handle directly in the lead session without spawning an external CLI when the request is:
+- General Q&A, concept explanation, or straightforward repository reading/summarization.
+- Style, copy, CSS, layout, typo, or documentation updates.
+- Low-risk localized single-file edits whose behavior and verification path are already clear.
+
+### 2. Passthrough Mode (`dispatch`)
+
+Use `dispatch` when a clean-context external specialist (`codex` by default) is helpful without role/persona setup, governance prompt boilerplate, handoff packets, JSON output schemas, or `dispose` adjudication:
+- Exploratory root-cause debugging or second opinions on an error, log, or module.
+- Straightforward single-goal implementation or script edits where native Codex exploration and free-form output are preferred.
+- Explicit user request to translate/clarify the task and hand it directly to Codex as-is.
+
+Passthrough operating rules:
+- Lead acts strictly as translator and dispatcher: clarify user intent and relevant repo paths into a direct prompt without adding persona framing or governance rules.
+- Keep `dispatch` read-only by default (diagnosing, analyzing, answering, reviewing informally).
+- Pass `--write` explicitly only when file edits are intended (combining with `--worktree` when isolating edits from the main workspace).
+- Continue multi-turn passthrough work via `dispatch --task-id <id> --resume --prompt "..."` (never `--last`).
+
+### 3. Full Workflow (`review-plan`, `delegate`, `review-changes`, `dispose`)
+
+Use full guarded orchestration when the task involves:
+- Auth/permissions, concurrency/async races, duplicate submission, state machines, database schemas/migrations, or cross-module refactors.
+- Locked evaluation files (repro tests/benchmarks that must remain outside `scope.allowed_paths`).
+- Formal plan or code review requiring structured `file:line` evidence, anti-overdesign `dispose`, and freshness invalidation.
+
+## Task Sizing and Triage Gate (Deterministic Helper)
+
+For full-workflow sizing or confirming trivial style/copy skips, you may also run `node "$AGY_ORCH" triage --summary "..." --files "..." --kind "..."`:
 
 ### Skip Heavy Flow (`decision: "skip_heavy_flow"`)
 

@@ -35,6 +35,10 @@ Running `node "$AGY_ORCH" config init` writes the default user config if it does
     "implementer": {
       "backend": "codex",
       "timeout_sec": 1800
+    },
+    "dispatcher": {
+      "backend": "codex",
+      "timeout_sec": 1800
     }
   },
   "defaults": {
@@ -55,8 +59,8 @@ You can also add custom roles (for example `security_reviewer` or `backend_coder
 Run `node "$AGY_ORCH" backends` to inspect discovered backends and binary availability:
 
 - `codex` (active by default, `codex-jsonl`):
-  - New run: `codex exec --json --skip-git-repo-check -C <cwd> -s <read-only|workspace-write> -m <model> -c model_reasoning_effort="<effort>" [-i <image> ...] --output-schema <file> -o <file> -`
-  - Resume run: `codex exec -C <cwd> -s <sandbox> resume --json --skip-git-repo-check -m <model> -c model_reasoning_effort="<effort>" [-i <image> ...] --output-schema <file> -o <file> <backend_session_id> -` (`-C` and `-s` are placed before `resume` because `codex exec resume` rejects them after the subcommand; `--last` is never used).
+  - New run: `codex exec --json --skip-git-repo-check -C <cwd> -s <read-only|workspace-write> -m <model> -c model_reasoning_effort="<effort>" [-i <image> ...] [--output-schema <file>] -o <file> -` (`--output-schema` is omitted for `dispatch`).
+  - Resume run: `codex exec -C <cwd> -s <sandbox> resume --json --skip-git-repo-check -m <model> -c model_reasoning_effort="<effort>" [-i <image> ...] [--output-schema <file>] -o <file> <backend_session_id> -` (`-C` and `-s` are placed before `resume` because `codex exec resume` rejects them after the subcommand; `--last` is never used).
   - Non-fatal `item.completed` warning items (`item.type === "error"`) emitted by experimental Codex flags are ignored; only top-level `error` or `turn.failed` events fail the run, and `turn.completed` plus valid schema output are required for `completed`.
 - `agy` (`agy`, `jsonl-generic`, `skills/agy-orch/backends/agy.json`):
   - Uses `-p --output-format stream-json --disable-slash-commands --sandbox`, `--model <model>`, `--effort <effort>`, `--mode <plan|accept-edits|auto>`, `--json-schema <file>`, and `--conversation <session_id>` on resume (`cwd` via child process `cwd`).
