@@ -10,43 +10,33 @@ Reference for configuring roles, models, reasoning effort, timeouts, and custom 
 2. Environment variables: `AGY_ORCH_BACKEND`, `AGY_ORCH_MODEL`, `AGY_ORCH_EFFORT`, `AGY_ORCH_TIMEOUT_SEC`.
 3. Project config (`<cwd>/.agy-orch/config.json`): **only** `roles` (`agent`, `backend`, `model`, `effort`, `max_rounds`, `timeout_sec`) and `defaults` (`timeout_sec`, `max_rounds`, `scope`) are honored. Untrusted keys such as `backends`, `binary`, or `commands` are stripped and recorded in `sources.ignored_untrusted_project_keys`.
 4. User config (`~/.config/agy-orch/config.json`, or `$AGY_ORCH_CONFIG_DIR/config.json`).
-5. Bundled backend defaults (`skills/agy-orch/backends/<name>.json`).
+5. Role defaults in [config/model.json](../config/model.json), beside the installed skill's entrypoint.
+6. The selected backend profile's defaults, then the harness's own defaults.
 
 For `timeout_sec`, role-level `timeout_sec` takes precedence over the backend profile's `defaults.timeout_sec`, and top-level `defaults.timeout_sec` acts as the final fallback when neither the role nor the backend profile specifies a timeout. Use `--timeout-sec`, `AGY_ORCH_TIMEOUT_SEC`, or a role's `timeout_sec` to override a bundled backend timeout.
 
 `agy-orch` never reads or writes `~/.codex/config.toml`.
 
-## Default Roles (`~/.config/agy-orch/config.json`)
+## Role bindings
 
-Running `node "$AGY_ORCH" config init` writes the default user config if it does not exist yet. By default `model` and `effort` are omitted so the underlying CLI uses its own configured defaults:
+In the installed skill's `config/model.json`, each role names a backend profile with `harness`. Set `model` to a model ID to pin it, or leave it null to use the backend's default. `effort`, `timeout_sec` and `max_rounds` are optional. The following entry could be added to `roles`:
 
 ```json
 {
-  "roles": {
-    "lead": {
-      "agent": "agy",
-      "backend": "agy"
-    },
-    "reviewer": {
-      "backend": "codex",
-      "max_rounds": 2,
-      "timeout_sec": 1800
-    },
-    "implementer": {
-      "backend": "codex",
-      "timeout_sec": 1800
-    },
-    "dispatcher": {
-      "backend": "codex",
-      "timeout_sec": 1800
-    }
-  },
-  "defaults": {
-    "timeout_sec": 1800,
-    "max_rounds": 2
+  "security_reviewer": {
+    "harness": "codex",
+    "model": null,
+    "effort": "high",
+    "prompt": "prompts/reviewer.md"
   }
 }
 ```
+
+Select it with `review-changes --role security_reviewer --packet packet.json`. Each role selects a Markdown file relative to `model.json`, within the installed skill, or explicitly sets `prompt: null` to omit role instructions. Several roles may reference the same file. The command determines sandbox, packet and output schema. `dispatch`, including its steering turns, always forwards the original text.
+
+Use `config resolve --role security_reviewer` to see `role_prompt_path` and `sources.fields` for the effective backend, model, effort and prompt. Include `--command delegate` or `--command dispatch` to preview a specific invocation. A legacy role defined only in user or project config gets the selected command's default role prompt (reviewer for review, implementer for delegate). Only the installed manifest supplies prompt references.
+
+`config init` creates an empty `{}` user override file. Existing configurations keep their explicit values, including fields written by an older `init`. To adopt a skill default locally, inspect `sources.fields` and remove only that override from its source. Keep using `backend` in user/project files and `--backend` on the CLI.
 
 ### Overriding Model or Reasoning Effort
 

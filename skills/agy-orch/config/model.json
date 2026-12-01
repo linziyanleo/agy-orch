@@ -1,0 +1,29 @@
+{
+  "roles": {
+    "lead": {
+      "agent": "agy",
+      "harness": "agy",
+      "model": null,
+      "prompt": "prompts/lead.md"
+    },
+    "reviewer": {
+      "harness": "codex",
+      "model": null,
+      "prompt": "prompts/reviewer.md",
+      "timeout_sec": 1800,
+      "max_rounds": 2
+    },
+    "implementer": {
+      "harness": "codex",
+      "model": null,
+      "prompt": "prompts/implementer.md",
+      "timeout_sec": 1800
+    },
+    "dispatcher": {
+      "harness": "codex",
+      "model": null,
+      "prompt": null,
+      "timeout_sec": 1800
+    }
+  }
+}

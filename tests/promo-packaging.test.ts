@@ -15,6 +15,7 @@ test("packaging: skill copy loads under a CommonJS project", (t) => {
     ...process.env,
     AGY_ORCH_CONFIG_DIR: path.join(project, "config"),
     AGY_ORCH_STATE_DIR: path.join(project, "state"),
+    AGY_ORCH_BACKEND: "",
   };
   function evalModule(source: string, ...args: string[]) {
     const result = spawnSync(process.execPath, ["--input-type=module", "--eval", source, "--", ...args], {
@@ -39,6 +40,16 @@ test("packaging: skill copy loads under a CommonJS project", (t) => {
   assert.equal(runCli("help").name, "agy-orch");
   const { backends } = runCli("backends");
   assert.ok(backends.some((backend: { name: string }) => backend.name === "codex"));
+  const manifestPath = path.join(project, "skills/agy-orch/config/model.json");
+  const { roles } = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
+    roles: Record<string, { harness: string; prompt: string | null }>;
+  };
+  for (const [role, binding] of Object.entries(roles)) {
+    const settings = runCli("config", "resolve", "--role", role);
+    assert.equal(settings.backend, binding.harness);
+    const expectedPath = binding.prompt && fs.realpathSync(path.resolve(path.dirname(manifestPath), binding.prompt));
+    assert.equal(settings.role_prompt_path, expectedPath, role);
+  }
   const triage = runCli("triage", "--summary", "Adjust button padding", "--files", "styles.css", "--kind", "style");
   assert.equal(triage.decision, "skip_heavy_flow");
 

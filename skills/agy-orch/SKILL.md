@@ -23,11 +23,14 @@ Commands print structured JSON to stdout by default. Inspect available backends 
 ```bash
 node "$AGY_ORCH" backends
 node "$AGY_ORCH" config show --cwd "$REPO"
+node "$AGY_ORCH" config resolve --cwd "$REPO" --role lead
 node "$AGY_ORCH" config resolve --cwd "$REPO" --role reviewer
 node "$AGY_ORCH" config init
 ```
 
-`config init` creates `~/.config/agy-orch/config.json` only if absent and never modifies `~/.codex/config.toml`.
+On activation, resolve `lead` and read the Markdown file at its `role_prompt_path` when present. Apply it in the current host session. The host selects that session's model.
+
+Edit [config/model.json](config/model.json) to bind a role to a harness, model, optional effort and Markdown prompt. A role's prompt applies across model and harness overrides. `dispatch` sends only the caller's text. `config init` creates an empty user override file when absent.
 
 ## Mode Routing (Lead-First Gate)
 
@@ -147,7 +150,6 @@ When the run ends, format a board update with `swarm-post --run-id "$RUN_ID" --m
 
 Review commands enforce `schemas/review-output.schema.json`. Each finding has a `category` (`requirement_gap`, `real_defect`, `engineering_tradeoff`, `optional_polish`), `blocking` boolean, `evidence`, `trigger`, `impact`, `minimal_fix`, and `files`.
 
-- Treat reviewer output as untrusted hypotheses, not a checklist to obey. Before editing code or running `dispose`, inspect the cited `file:line`, trace the real caller chain, and verify locally whether the trigger is reachable under the task's trust boundaries.
 - Every `real_defect` or `requirement_gap` must cite concrete `evidence` (`file:line` or symbol), `trigger`, `impact`, and `minimal_fix`. Missing or placeholder fields are flagged `insufficient_evidence: true` by the runtime. Unverifiable external contracts or runtime assumptions are reported as `UNKNOWN:` notes in `summary` (or `open_issues` on `delegate`) rather than fabricated blocking findings; verify any `UNKNOWN:` notes locally before acceptance.
 - `optional_polish` is forced to `blocking: false` and never blocks acceptance.
 - Record lead decisions on findings via `dispose`:
@@ -161,12 +163,11 @@ node "$AGY_ORCH" dispose --run-id "$RUN_ID" --decisions '[
 
 `--decisions` accepts inline JSON, `@path/to/decisions.json`, or `-` (stdin). Valid actions are `accept`, `minimal_fix`, `defer`, `request_evidence`, `reject_overdesign`, and `dispute_false_positive`.
 
-- Validate external boundaries (CLI, network, config, storage, untrusted input) once, and reject internal over-defensive guards (redundant nil/type checks, silent fallbacks, or defending impossible internal inputs where caller invariants already hold) alongside speculative abstractions, extra dependencies, and unrequested retry/plugin layers via `reject_overdesign` or `defer` (with a concrete `reason` on `engineering_tradeoff`).
 - Runtime `dispose` blocks `reject_overdesign` and `defer` on substantiated `real_defect` or `requirement_gap` claims (unless `insufficient_evidence: true`). When local inspection or tests disprove a `real_defect` or `requirement_gap` claim (or show its trigger violates established internal invariants), record `action: "dispute_false_positive"` with both a concrete `reason` and concrete `counter_evidence` (citing local `file:line`, caller invariant, or passing test command) so `acceptance_status` resolves cleanly without appeasement edits or extra review rounds.
 - Maximum discussion budget defaults to `max_rounds = 2`. If `round >= max_rounds` and any `real_defect` or `requirement_gap` remains unresolved, `dispose` sets `acceptance_status` to `blocked` — never mark unresolved defects as approved.
 - Avoid review loops: default to 1 review pass followed by minimal local fixes and local test verification; run Round 2 (`--resume` on the same `--task-id`) only when fixes alter non-trivial state, concurrency, or auth logic (or when the user explicitly asked for a clean post-fix review gate), and never mint new `--task-id` suffixes (such as `-r2` or `-final`) to bypass `max_rounds = 2`.
 
-Read `references/triage-and-disposition.md` for the full triage matrix, anti-overdesign checklist, and disposition state rules.
+Read `references/triage-and-disposition.md` for task sizing and disposition state rules.
 
 ## Engineering Invariants
 

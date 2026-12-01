@@ -2,46 +2,26 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   BUNDLED_BACKENDS_DIR,
+  MODEL_CONFIG_PATH,
   ensureDir,
   getUserBackendsDir,
   getUserConfigPath,
 } from "./paths.ts";
+import { COMMAND_ROLES, loadSkillRoles, readRolePrompt } from "./model-config.ts";
 import type {
   BackendProfile,
+  CommandKind,
+  ConfiguredRole,
   DiscoveredBackend,
   ProjectConfig,
   ResolvedConfig,
   RoleConfig,
+  RoleField,
+  RoleLayer,
   UserConfig,
 } from "./types.ts";
 
-export const DEFAULT_ROLES: Record<string, RoleConfig> = {
-  lead: {
-    agent: "agy",
-    backend: "agy",
-  },
-  reviewer: {
-    backend: "codex",
-    max_rounds: 2,
-    timeout_sec: 1800,
-  },
-  implementer: {
-    backend: "codex",
-    timeout_sec: 1800,
-  },
-  dispatcher: {
-    backend: "codex",
-    timeout_sec: 1800,
-  },
-};
-
-export const DEFAULT_USER_CONFIG: UserConfig = {
-  roles: DEFAULT_ROLES,
-  defaults: {
-    timeout_sec: 1800,
-    max_rounds: 2,
-  },
-};
+const DEFAULT_LIMITS = { timeout_sec: 1800, max_rounds: 2 };
 
 const ALLOWED_PROJECT_ROLE_KEYS = new Set([
   "agent",
@@ -135,11 +115,13 @@ export function initUserConfig(): {
   status: "created" | "already_exists";
 } {
   const configPath = getUserConfigPath();
-  if (fs.existsSync(configPath)) {
+  ensureDir(path.dirname(configPath));
+  try {
+    fs.writeFileSync(configPath, "{}\n", { flag: "wx" });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
     return { path: configPath, created: false, status: "already_exists" };
   }
-  ensureDir(path.dirname(configPath));
-  fs.writeFileSync(configPath, `${JSON.stringify(DEFAULT_USER_CONFIG, null, 2)}\n`, "utf8");
   return { path: configPath, created: true, status: "created" };
 }
 
@@ -153,7 +135,7 @@ function sanitizeProjectConfig(
   const sanitized: ProjectConfig = {};
   for (const key of Object.keys(raw)) {
     if (key === "roles" && isPlainObject(raw.roles)) {
-      const roles: Record<string, Partial<RoleConfig>> = {};
+      const roles: Record<string, Partial<RoleConfig>> = Object.create(null);
       for (const [roleName, roleVal] of Object.entries(raw.roles)) {
         if (!isPlainObject(roleVal)) continue;
         const cleanRole: Record<string, unknown> = {};
@@ -193,19 +175,30 @@ function sanitizeProjectConfig(
   return { sanitized, ignoredKeys };
 }
 
-function mergeRoleLayer(base: RoleConfig, override: Partial<RoleConfig>): RoleConfig {
-  const prevBackend = base.backend;
-  const nextBackend = override.backend ?? prevBackend;
-  const switchedBackend = Boolean(override.backend && prevBackend && override.backend !== prevBackend);
-  const carried = switchedBackend ? { ...base, model: undefined, effort: undefined } : base;
-  return {
-    ...carried,
-    ...override,
-    backend: nextBackend,
-  };
+function mergeRole(
+  skill: RoleConfig & { backend: string; prompt?: string | null },
+  user: RoleConfig = {},
+  project: RoleConfig = {}
+): ConfiguredRole {
+  let role = { ...skill };
+  const fieldSources: ConfiguredRole["field_sources"] = { backend: "skill" };
+  for (const [source, layer] of [["skill", skill], ["user", user], ["project", project]] as const) {
+    if (layer.backend && layer.backend !== role.backend) {
+      delete role.model;
+      delete role.effort;
+      delete fieldSources.model;
+      delete fieldSources.effort;
+    }
+    role = { ...role, ...layer, backend: layer.backend ?? role.backend };
+    for (const key of ["backend", "model", "effort"] as const) {
+      if (layer[key] != null) fieldSources[key] = source;
+      else if (key !== "backend" && layer[key] === null) delete fieldSources[key];
+    }
+  }
+  return { ...role, prompt: skill.prompt, field_sources: fieldSources };
 }
 
-export function loadMergedConfig(cwd?: string): ResolvedConfig {
+export function loadMergedConfig(cwd?: string, skillRoles = loadSkillRoles()): ResolvedConfig {
   const userConfigPath = getUserConfigPath();
   const userExists = fs.existsSync(userConfigPath);
   const userCfg: UserConfig = userExists ? (readJsonFile(userConfigPath) as UserConfig) : {};
@@ -215,35 +208,34 @@ export function loadMergedConfig(cwd?: string): ResolvedConfig {
   const rawProject = projectExists && projectConfigPath ? readJsonFile(projectConfigPath) : null;
   const { sanitized: projectCfg, ignoredKeys } = sanitizeProjectConfig(rawProject);
 
-  const roles: Record<string, RoleConfig> = {};
+  const roles: Record<string, ConfiguredRole> = Object.create(null);
   const allRoleNames = new Set([
-    ...Object.keys(DEFAULT_ROLES),
+    ...Object.keys(skillRoles),
     ...Object.keys(userCfg.roles ?? {}),
     ...Object.keys(projectCfg.roles ?? {}),
   ]);
 
   for (const roleName of allRoleNames) {
-    const base = DEFAULT_ROLES[roleName] ?? { backend: "codex" };
-    const userRole = userCfg.roles?.[roleName] ?? {};
-    const projRole = projectCfg.roles?.[roleName] ?? {};
-    roles[roleName] = mergeRoleLayer(mergeRoleLayer(base, userRole), projRole);
+    const base = skillRoles[roleName] ?? { backend: skillRoles.reviewer.backend };
+    roles[roleName] = mergeRole(base, userCfg.roles?.[roleName], projectCfg.roles?.[roleName]);
   }
 
   const defaults = {
     timeout_sec:
       projectCfg.defaults?.timeout_sec ??
       userCfg.defaults?.timeout_sec ??
-      DEFAULT_USER_CONFIG.defaults!.timeout_sec!,
+      DEFAULT_LIMITS.timeout_sec,
     max_rounds:
       projectCfg.defaults?.max_rounds ??
       userCfg.defaults?.max_rounds ??
-      DEFAULT_USER_CONFIG.defaults!.max_rounds!,
+      DEFAULT_LIMITS.max_rounds,
   };
 
   return {
     roles,
     defaults,
     sources: {
+      skill_config_path: MODEL_CONFIG_PATH,
       user_config_path: userConfigPath,
       user_config_exists: userExists,
       project_config_path: projectConfigPath,
@@ -255,7 +247,8 @@ export function loadMergedConfig(cwd?: string): ResolvedConfig {
 
 export interface ResolveRunInput {
   cwd?: string;
-  role: string;
+  role?: string;
+  command?: CommandKind;
   backend?: string;
   model?: string;
   effort?: string;
@@ -271,12 +264,18 @@ export interface ResolvedRunSettings {
   timeout_sec: number;
   max_rounds: number;
   backend_profile: DiscoveredBackend | null;
-  config_sources: ResolvedConfig["sources"];
+  role_prompt: ReturnType<typeof readRolePrompt> | null;
+  config_sources: ResolvedConfig["sources"] & {
+    fields: Record<RoleField | "prompt", RoleLayer | "cli" | "env" | "backend_profile" | "harness_default" | "dispatch">;
+  };
 }
 
 export function resolveRunSettings(input: ResolveRunInput): ResolvedRunSettings {
-  const merged = loadMergedConfig(input.cwd);
-  const roleCfg = merged.roles[input.role] ?? DEFAULT_ROLES.reviewer;
+  const skillRoles = loadSkillRoles();
+  const merged = loadMergedConfig(input.cwd, skillRoles);
+  const defaultRole = COMMAND_ROLES[input.command ?? "review-changes"];
+  const role = input.role ?? defaultRole;
+  const roleCfg = merged.roles[role] ?? mergeRole(skillRoles.reviewer);
 
   const envBackend = process.env.AGY_ORCH_BACKEND?.trim() || undefined;
   const envModel = process.env.AGY_ORCH_MODEL?.trim() || undefined;
@@ -287,14 +286,24 @@ export function resolveRunSettings(input: ResolveRunInput): ResolvedRunSettings 
       ? Number(envTimeoutRaw)
       : undefined;
 
-  const roleBackend = roleCfg.backend ?? "codex";
+  const roleBackend = roleCfg.backend;
   const backendName = input.backend ?? envBackend ?? roleBackend;
   const backendRole = backendName === roleBackend ? roleCfg : undefined;
   const backendDiscovered = getBackend(backendName);
   const backendDefaults = backendDiscovered?.profile.defaults;
 
-  const model = input.model ?? envModel ?? backendRole?.model ?? backendDefaults?.model ?? null;
-  const effort = input.effort ?? envEffort ?? backendRole?.effort ?? backendDefaults?.effort ?? null;
+  function select(key: "model" | "effort", envValue: string | undefined) {
+    if (input[key] != null) return { value: input[key], source: "cli" } as const;
+    if (envValue != null) return { value: envValue, source: "env" } as const;
+    if (backendRole?.[key] != null) return { value: backendRole[key], source: backendRole.field_sources[key]! } as const;
+    if (backendDefaults?.[key] != null) return { value: backendDefaults[key], source: "backend_profile" } as const;
+    return { value: null, source: "harness_default" } as const;
+  }
+  const model = select("model", envModel);
+  const effort = select("effort", envEffort);
+  const promptRole = Object.hasOwn(skillRoles, role) ? role : defaultRole;
+  const promptRef = skillRoles[promptRole].prompt;
+  const rolePrompt = input.command !== "dispatch" && promptRef !== null ? readRolePrompt(promptRole, promptRef) : null;
   const timeout_sec =
     input.timeout_sec ??
     envTimeout ??
@@ -304,13 +313,22 @@ export function resolveRunSettings(input: ResolveRunInput): ResolvedRunSettings 
   const max_rounds = input.max_rounds ?? roleCfg.max_rounds ?? merged.defaults.max_rounds;
 
   return {
-    role: input.role,
+    role,
     backend: backendName,
-    model,
-    effort,
+    model: model.value,
+    effort: effort.value,
     timeout_sec,
     max_rounds,
     backend_profile: backendDiscovered,
-    config_sources: merged.sources,
+    role_prompt: rolePrompt,
+    config_sources: {
+      ...merged.sources,
+      fields: {
+        backend: input.backend != null ? "cli" : envBackend ? "env" : roleCfg.field_sources.backend,
+        model: model.source,
+        effort: effort.source,
+        prompt: input.command === "dispatch" ? "dispatch" : "skill",
+      },
+    },
   };
 }

@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { executeBackend, extractSessionIdFromRawEvents } from "./backend-runner.ts";
-import { getBackend, resolveRunSettings } from "./config.ts";
+import { getBackend, resolveRunSettings, type ResolvedRunSettings, type ResolveRunInput } from "./config.ts";
+import { ModelConfigError } from "./model-config.ts";
 import {
   computeWorkspaceFingerprint,
   createIsolatedWorktree,
@@ -259,7 +260,16 @@ interface PreparedRunContext {
   lockAcquired: boolean;
 }
 
-function prepareRun(opts: StartRunOptions):
+function resolveExecutionSettings(input: ResolveRunInput) {
+  try {
+    return resolveRunSettings(input);
+  } catch (err) {
+    if (!(err instanceof ModelConfigError)) throw err;
+    return { ok: false, error: makeErrorResult("invalid_parameter", err.message) } as const;
+  }
+}
+
+function prepareRun(opts: StartRunOptions, settings?: ResolvedRunSettings):
   | { ok: true; ctx: PreparedRunContext }
   | { ok: false; error: ReturnType<typeof makeErrorResult> } {
   const recGuard = checkAntiRecursion();
@@ -332,20 +342,8 @@ function prepareRun(opts: StartRunOptions):
     packet = packetCheck.packet;
   }
 
-  const defaultRole =
-    opts.command === "delegate"
-      ? "implementer"
-      : opts.command === "dispatch"
-        ? "dispatcher"
-        : "reviewer";
-  const resolved = resolveRunSettings({
-    cwd: baseCwd,
-    role: opts.role ?? defaultRole,
-    backend: opts.backend,
-    model: opts.model,
-    effort: opts.effort,
-    timeout_sec: opts.timeout_sec,
-  });
+  const resolved = settings ?? resolveExecutionSettings({ ...opts, cwd: baseCwd });
+  if ("error" in resolved) return resolved;
 
   if (existingTask) {
     const mismatchKind = opts.resume ? "resume_error" : "invalid_parameter";
@@ -535,6 +533,7 @@ function prepareRun(opts: StartRunOptions):
       previousStatus: opts.steer_context.previous_status,
       changedFilesSoFar,
       message: opts.steer_context.message,
+      rolePrompt: resolved.role_prompt?.text ?? null,
     });
   } else {
     prompt = buildExecutionPrompt(
@@ -543,7 +542,8 @@ function prepareRun(opts: StartRunOptions):
       runId,
       taskId,
       depth,
-      Boolean(resumeSessionId)
+      Boolean(resumeSessionId),
+      resolved.role_prompt?.text ?? null
     );
   }
   const promptPath = path.join(runsDir, `${runId}.prompt.txt`);
@@ -597,6 +597,7 @@ function prepareRun(opts: StartRunOptions):
     raw_events_path: path.join(runsDir, `${runId}.events.jsonl`),
     stderr_path: path.join(runsDir, `${runId}.stderr.log`),
     prompt_path: promptPath,
+    role_prompt_path: resolved.role_prompt?.path ?? null,
     last_message_path: path.join(runsDir, `${runId}.${opts.command === "dispatch" ? "last.txt" : "last.json"}`),
   };
 
@@ -866,12 +867,12 @@ async function finishRunContext(ctx: PreparedRunContext): Promise<RunRecord> {
   }
 }
 
-export async function runExecutionCommand(opts: StartRunOptions): Promise<{
+export async function runExecutionCommand(opts: StartRunOptions, settings?: ResolvedRunSettings): Promise<{
   ok: boolean;
   run?: RunRecord;
   error?: ReturnType<typeof makeErrorResult>;
 }> {
-  const prep = prepareRun(opts);
+  const prep = prepareRun(opts, settings);
   if (!prep.ok) {
     return { ok: false, error: prep.error };
   }
@@ -942,17 +943,9 @@ export async function runDetachedWorker(runId: string, awaitReady = false): Prom
     return 0;
   }
   const task = loadTask(run.task_id);
-  const resolved = resolveRunSettings({
-    cwd: run.cwd,
-    role: run.role,
-    backend: run.backend,
-    model: run.model ?? undefined,
-    effort: run.effort ?? undefined,
-    timeout_sec: run.timeout_sec,
-    max_rounds: run.max_rounds,
-  });
+  const backend = getBackend(run.backend);
 
-  if (!task || !resolved.backend_profile) {
+  if (!task || !backend) {
     if (meta.lockAcquired) releaseWriterLock(run.effective_cwd, run.run_id);
     return 1;
   }
@@ -963,7 +956,7 @@ export async function runDetachedWorker(runId: string, awaitReady = false): Prom
     packet: meta.packet,
     prompt: meta.prompt,
     schemaPath: meta.schemaPath,
-    backendDiscovered: resolved.backend_profile,
+    backendDiscovered: backend,
     lockAcquired: meta.lockAcquired,
   });
   return 0;
@@ -1059,7 +1052,8 @@ export async function steerRun(opts: SteerRunOptions): Promise<{
     return { ok: false, error: makeErrorResult(recGuard.failure_kind, recGuard.message) };
   }
 
-  const trimmedMessage = typeof opts.message === "string" ? opts.message.trim() : "";
+  const message = typeof opts.message === "string" ? opts.message : "";
+  const trimmedMessage = message.trim();
   if (!trimmedMessage || STEER_PLACEHOLDER_RE.test(trimmedMessage)) {
     return {
       ok: false,
@@ -1095,6 +1089,18 @@ export async function steerRun(opts: SteerRunOptions): Promise<{
       };
     }
   }
+
+  // Read this turn's role instructions before interrupting a live session.
+  const settings = resolveExecutionSettings({
+    command: prevRun.command,
+    cwd: prevRun.cwd,
+    role: prevRun.role,
+    backend: prevRun.backend,
+    model: opts.model ?? prevRun.model ?? undefined,
+    effort: opts.effort ?? prevRun.effort ?? undefined,
+    timeout_sec: opts.timeout_sec ?? prevRun.timeout_sec,
+  });
+  if ("error" in settings) return settings;
 
   if (prevRun.execution_status === "running") {
     const cancelRes = await cancelRun(prevRun.run_id);
@@ -1144,31 +1150,9 @@ export async function steerRun(opts: SteerRunOptions): Promise<{
     task = loadTask(prevRun.task_id);
   }
 
-  if (prevRun.command === "dispatch") {
-    return runExecutionCommand({
-      command: "dispatch",
-      cwd: prevRun.cwd,
-      task_id: prevRun.task_id,
-      prompt_text: trimmedMessage,
-      write: prevRun.sandbox === "workspace-write",
-      role: prevRun.role,
-      backend: prevRun.backend,
-      model: opts.model ?? prevRun.model ?? undefined,
-      effort: opts.effort ?? prevRun.effort ?? undefined,
-      timeout_sec: opts.timeout_sec ?? prevRun.timeout_sec,
-      resume: true,
-      reuse_worktree_path: prevRun.worktree_path,
-      background: opts.background,
-      steer_context: {
-        previous_run_id: prevRun.run_id,
-        previous_status: prevRun.execution_status,
-        message: trimmedMessage,
-      },
-    });
-  }
-
-  const storedPacket = loadStoredPacketForRun(prevRun.run_id, task);
-  if (!storedPacket) {
+  const dispatch = prevRun.command === "dispatch";
+  const storedPacket = dispatch ? null : loadStoredPacketForRun(prevRun.run_id, task);
+  if (!dispatch && !storedPacket) {
     return {
       ok: false,
       error: makeErrorResult(
@@ -1183,20 +1167,16 @@ export async function steerRun(opts: SteerRunOptions): Promise<{
     cwd: prevRun.cwd,
     task_id: prevRun.task_id,
     packet_inline: storedPacket,
-    role: prevRun.role,
-    backend: prevRun.backend,
-    model: opts.model ?? prevRun.model ?? undefined,
-    effort: opts.effort ?? prevRun.effort ?? undefined,
-    timeout_sec: opts.timeout_sec ?? prevRun.timeout_sec,
+    write: dispatch && prevRun.sandbox === "workspace-write",
     resume: true,
     reuse_worktree_path: prevRun.worktree_path,
     background: opts.background,
     steer_context: {
       previous_run_id: prevRun.run_id,
       previous_status: prevRun.execution_status,
-      message: trimmedMessage,
+      message,
     },
-  });
+  }, settings);
 }
 
 export function disposeRun(

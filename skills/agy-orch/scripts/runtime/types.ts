@@ -92,13 +92,23 @@ export interface UserConfig {
   };
 }
 
+export type RoleLayer = "skill" | "user" | "project";
+export type RoleField = "backend" | "model" | "effort";
+
+export interface ConfiguredRole extends RoleConfig {
+  backend: string;
+  prompt?: string | null;
+  field_sources: { backend: RoleLayer; model?: RoleLayer; effort?: RoleLayer };
+}
+
 export interface ResolvedConfig {
-  roles: Record<string, RoleConfig>;
+  roles: Record<string, ConfiguredRole>;
   defaults: {
     timeout_sec: number;
     max_rounds: number;
   };
   sources: {
+    skill_config_path: string;
     user_config_path: string;
     user_config_exists: boolean;
     project_config_path: string | null;
@@ -269,6 +279,7 @@ export interface RunRecord {
   raw_events_path: string;
   stderr_path: string;
   prompt_path: string;
+  role_prompt_path?: string | null;
   last_message_path: string;
 }
 
@@ -466,6 +477,7 @@ export interface RunViewBase {
   raw_events_path: string;
   stderr_path: string;
   prompt_path: string;
+  role_prompt_path?: string | null;
   last_message_path: string;
   disclosure_level: DisclosureLevel;
   details_omitted: string[];

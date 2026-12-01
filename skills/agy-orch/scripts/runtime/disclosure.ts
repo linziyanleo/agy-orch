@@ -314,6 +314,7 @@ function buildRunViewBase(
     raw_events_path: run.raw_events_path,
     stderr_path: run.stderr_path,
     prompt_path: run.prompt_path,
+    role_prompt_path: run.role_prompt_path,
     last_message_path: run.last_message_path,
     disclosure_level: disclosureLevel,
     details_omitted: detailsOmitted,

@@ -165,7 +165,9 @@ node "$SKILL_DIR/scripts/agy-orch.mjs" result --run-id "$RUN_ID" --full
 
 ## 配置与扩展后端
 
-配置按从高到低生效：命令行参数（`--backend`、`--model`、`--effort`、`--timeout-sec`、`--role`）> 环境变量（`AGY_ORCH_*`）> 项目 `.agy-orch/config.json`（只读 `roles` 和 `defaults`，忽略二进制与命令覆写）> `~/.config/agy-orch/config.json` > 内置后端配置。切换后端时会自动丢弃原后端的 `model` 和 `effort`；要覆盖后端默认超时，直接配角色级 `timeout_sec` 或传 `--timeout-sec`。
+在 [config/model.json](skills/agy-orch/config/model.json) 为每个角色选择 harness、模型、可选的推理强度和 Markdown 提示词文件。调整角色的工作方式时，编辑它引用的 Markdown。运行 `config resolve --role reviewer` 可查看实际生效的配置、各字段来源及提示词路径。
+
+命令行参数优先于环境变量，其次依次取项目 `.agy-orch/config.json`、用户 `~/.config/agy-orch/config.json`、Skill 角色默认值、后端默认值。切换后端时清除从原后端继承的模型和推理强度。提示词跟随角色，透传命令 `dispatch` 始终发送调用方原文。
 
 默认后端为 `codex`，已完成完整端到端实测。仓库里也附带了 `claude-code`、`qodercli`、`pi`、`agy` 的实验性 JSON Profile（`skills/agy-orch/backends/`），可以用 `--backend` 或角色配置随时切换，也可以直接在 `~/.config/agy-orch/backends/<name>.json` 接入任意本机 CLI Agent。
 

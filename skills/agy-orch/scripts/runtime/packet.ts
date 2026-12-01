@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import type { CommandKind, ExecutionStatus, HandoffPacket } from "./types.ts";
 
+type PacketCommand = Exclude<CommandKind, "dispatch">;
+
 export function loadPacketFromSource(source: string): unknown {
   const raw =
     source === "-"
@@ -70,7 +72,7 @@ export function validateHandoffPacket(
 }
 
 export interface SteeringPromptContext {
-  command: CommandKind;
+  command: PacketCommand;
   packet: HandoffPacket;
   runId: string;
   taskId: string;
@@ -79,15 +81,17 @@ export interface SteeringPromptContext {
   previousStatus: ExecutionStatus;
   changedFilesSoFar: string[];
   message: string;
+  rolePrompt: string | null;
 }
 
 function buildGovernanceLines(
-  command: CommandKind,
+  command: PacketCommand,
   packet: HandoffPacket,
   runId: string,
   taskId: string,
   depth: number,
-  isResume: boolean
+  isResume: boolean,
+  rolePrompt: string | null
 ): string[] {
   const lines: string[] = [
     "SYSTEM GOVERNANCE & ANTI-RECURSION RULES:",
@@ -101,15 +105,13 @@ function buildGovernanceLines(
     lines.push(
       "- You are in READ-ONLY review mode. Do NOT modify any files.",
       "- Classify every finding as one of: requirement_gap | real_defect | engineering_tradeoff | optional_polish.",
-      "- ANALYTICAL RIGOR: Trace real caller chains within declared scope, check state-transition invariants before and after mutations, trace error/cancellation/concurrency interleavings for stuck or partial state, and check cross-file contract or permission consistency.",
-      "- Reserve real_defect and requirement_gap strictly for defects or missing requirements reachable through realistic caller or external-input paths within the declared scope and trust boundaries, with concrete evidence (file:line or symbol), trigger condition, user/system impact, and minimal_fix.",
-      "- Validate external boundaries (CLI, network, config, storage, untrusted input) once; do NOT flag missing defensive guards, redundant nil/type checks, silent fallbacks, or hypothetical malformed inputs inside internal module boundaries where caller and type invariants already hold. Do NOT invent speculative abstractions, frameworks, or extra dependencies; omit internal-hardening nitpicks or classify genuine boundary tradeoffs at most as engineering_tradeoff or optional_polish (blocking=false).",
+      "- For real_defect and requirement_gap provide concrete evidence (file:line or symbol), trigger condition, user/system impact, and minimal_fix.",
       "- UNCERTAINTY CONTRACT: Do NOT interpolate or fabricate unverified external contracts, upstream inputs, or runtime configs into real_defect or requirement_gap findings. When an assessment depends on facts not verifiable in the workspace, omit it from blocking findings and record it in summary prefixed with 'UNKNOWN:' stating the missing evidence and conditional impact.",
       "- optional_polish items MUST have blocking=false."
     );
     if (isResume) {
       lines.push(
-        "- RESUME REVIEW SCOPE: Verify whether prior unresolved blockers are resolved and check for regressions introduced by the new changes. Do NOT open new speculative or defensive nitpick rounds on unchanged code or settled design choices."
+        "- RESUME REVIEW SCOPE: Verify whether prior unresolved blockers are resolved and check for regressions introduced by the new changes."
       );
     }
     lines.push("- Respond with JSON matching the provided review output schema.");
@@ -120,7 +122,6 @@ function buildGovernanceLines(
       ...allowed.map((p) => `  * ${p}`),
       "- Do NOT touch files outside scope.allowed_paths.",
       "- Treat test, benchmark, or fixture files outside scope.allowed_paths as locked evaluation contracts: run them to verify behavior, never modify or weaken them.",
-      "- Keep changes minimal and direct; validate external boundaries once and do NOT add unrequested abstractions, extra dependencies, or redundant defensive fallbacks inside trusted internal callers.",
       "- UNCERTAINTY CONTRACT: Do NOT guess unstated requirements or silently mask external boundary errors; if blocked by an unverifiable external contract or missing fixture, record it in open_issues prefixed with 'UNKNOWN:' (and set status=\"blocked\" when acceptance_criteria cannot be satisfied)."
     );
     if (isResume) {
@@ -131,18 +132,20 @@ function buildGovernanceLines(
     lines.push("- Respond with JSON matching the provided delegate output schema.");
   }
 
+  if (rolePrompt !== null) lines.push("", "=== ROLE INSTRUCTIONS (within the scope above) ===", rolePrompt.trimEnd());
   return lines;
 }
 
 export function buildExecutionPrompt(
-  command: CommandKind,
+  command: PacketCommand,
   packet: HandoffPacket,
   runId: string,
   taskId: string,
   depth: number,
-  isResume: boolean
+  isResume: boolean,
+  rolePrompt: string | null
 ): string {
-  const lines = buildGovernanceLines(command, packet, runId, taskId, depth, isResume);
+  const lines = buildGovernanceLines(command, packet, runId, taskId, depth, isResume, rolePrompt);
 
   lines.push(
     "",
@@ -183,7 +186,8 @@ export function buildSteeringPrompt(ctx: SteeringPromptContext): string {
     ctx.runId,
     ctx.taskId,
     ctx.depth,
-    true
+    true,
+    ctx.rolePrompt
   );
 
   lines.push(

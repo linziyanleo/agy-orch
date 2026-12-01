@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const SKILL_ROOT = path.resolve(THIS_DIR, "../..");
+export const MODEL_CONFIG_PATH = path.join(SKILL_ROOT, "config", "model.json");
 export const BUNDLED_BACKENDS_DIR = path.join(SKILL_ROOT, "backends");
 export const BUNDLED_SCHEMAS_DIR = path.join(SKILL_ROOT, "schemas");
 export const CLI_ENTRYPOINT = path.join(SKILL_ROOT, "scripts", "agy-orch.mjs");

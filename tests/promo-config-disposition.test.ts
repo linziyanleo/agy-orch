@@ -4,8 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  DEFAULT_USER_CONFIG,
   getBackend,
+  loadMergedConfig,
   resolveRunSettings,
 } from "../skills/agy-orch/scripts/runtime/config.ts";
 import { disposeRun, runExecutionCommand } from "../skills/agy-orch/scripts/runtime/runner.ts";
@@ -41,10 +41,10 @@ function setup(t: TestContext) {
 
 test("F02: bundled roles and backends leave model and effort to the CLI", (t) => {
   const { cwd } = setup(t);
-  for (const role of Object.values(DEFAULT_USER_CONFIG.roles ?? {})) {
+  for (const role of Object.values(loadMergedConfig(cwd).roles)) {
     assert.deepEqual([role.model ?? null, role.effort ?? null], [null, null]);
   }
-  for (const role of ["lead", "reviewer", "implementer"]) {
+  for (const role of ["lead", "reviewer", "implementer", "dispatcher"]) {
     const settings = resolveRunSettings({ cwd, role });
     assert.deepEqual([settings.model, settings.effort], [null, null]);
     const defaults = settings.backend_profile?.profile.defaults;
@@ -71,6 +71,9 @@ test("F02: an explicit backend override drops model and effort from the configur
 
   const overridden = resolveRunSettings({ ...input, backend: "agy" });
   assert.deepEqual([overridden.backend, overridden.model, overridden.effort], ["agy", null, null]);
+  assert.deepEqual(overridden.role_prompt, sameBackend.role_prompt);
+  assert.deepEqual(sameBackend.config_sources.fields, { backend: "cli", model: "project", effort: "project", prompt: "skill" });
+  assert.equal(overridden.config_sources.fields.model, "harness_default");
 });
 
 test("F02: project config switching backend drops user-level model and effort", (t) => {
@@ -100,6 +103,7 @@ test("F02: an environment backend override uses target defaults and honors expli
   const input = { cwd, role: "reviewer" };
   const overridden = resolveRunSettings(input);
   assert.deepEqual([overridden.backend, overridden.model, overridden.effort], ["pi", "pi-model", "pi-effort"]);
+  assert.deepEqual(overridden.config_sources.fields, { backend: "env", model: "backend_profile", effort: "backend_profile", prompt: "skill" });
 
   process.env.AGY_ORCH_MODEL = "env-model";
   process.env.AGY_ORCH_EFFORT = "env-effort";
@@ -107,6 +111,21 @@ test("F02: an environment backend override uses target defaults and honors expli
   assert.deepEqual([fromEnv.model, fromEnv.effort], ["env-model", "env-effort"]);
   const fromOptions = resolveRunSettings({ ...input, backend: "agy", model: "cli-model", effort: "cli-effort" });
   assert.deepEqual([fromOptions.backend, fromOptions.model, fromOptions.effort], ["agy", "cli-model", "cli-effort"]);
+});
+
+test("legacy roles use the command's role prompt and config overlays cannot replace it", (t) => {
+  const { cwd, configDir } = setup(t);
+  const configPath = path.join(configDir, "config.json");
+  fs.writeFileSync(configPath, JSON.stringify({ roles: { auditor: { backend: "codex", model: "user-model", prompt: "/tmp/user.md" } } }));
+  fs.writeFileSync(path.join(cwd, ".agy-orch/config.json"), JSON.stringify({ roles: { auditor: { prompt: "project.md" } } }));
+  const review = resolveRunSettings({ cwd, role: "auditor", command: "review-changes" });
+  const delegate = resolveRunSettings({ cwd, role: "auditor", command: "delegate" });
+  assert.ok(review.role_prompt?.path.endsWith("/prompts/reviewer.md"));
+  assert.ok(delegate.role_prompt?.path.endsWith("/prompts/implementer.md"));
+  assert.equal(delegate.config_sources.fields.model, "user");
+  assert.ok(review.config_sources.ignored_untrusted_project_keys.includes("roles.auditor.prompt"));
+  assert.equal(resolveRunSettings({ cwd, role: "auditor", command: "dispatch" }).role_prompt, null);
+  assert.equal(resolveRunSettings({ cwd, role: "dispatcher", command: "delegate" }).role_prompt, null);
 });
 
 function mockReviewBackend(configDir: string, name: string, verdict: ReviewOutput["verdict"]) {

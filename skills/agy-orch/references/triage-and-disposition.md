@@ -57,16 +57,9 @@ Invoke selective commands based on risk:
 
 When the user explicitly requests a Codex plan review or code review, invoke `review-plan` or `review-changes` even if the file count is small.
 
-## Anti-Overdesign Checklist
+## Assessing findings
 
-External reviewers running in clean context tend to suggest defensive layers or edge-case guards that were never requested. Verify every finding locally before accepting it: inspect the cited `file:line`, trace real callers in the repository, and confirm whether the trigger actually crosses an external trust boundary. Reject or defer a suggestion when any of these apply:
-
-- Speculative abstraction: introducing a plugin registry, factory, event bus, or generic wrapper for one call site.
-- Unrequested infrastructure: adding retry queues, distributed locks, telemetry pipelines, or caching layers without a demonstrated failure path in `acceptance_criteria`.
-- Internal over-defense: adding redundant nil/type checks, defensive copies, escaping, or silent fallback branches inside internal functions whose callers and types already guarantee the invariant (validate once at external CLI/network/config/storage boundaries; trust internal invariants).
-- Unreachable edge-case inflation: constructing synthetic triggers (such as malformed internal IDs or impossible state combinations) with no reachable entrypoint within declared scope.
-- Scope expansion: refactoring untouched modules or renaming public APIs listed under `non_goals` or `constraints`.
-- Hypothetical defect: claiming a bug under `real_defect` or `requirement_gap` without citing concrete `evidence` (`file:line` or symbol), `trigger`, `impact`, and `minimal_fix`.
+The lead's review criteria are in the file selected by `config resolve --role lead`. The action rules below apply to every role.
 
 ## Disposition Decision Matrix
 

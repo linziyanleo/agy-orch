@@ -5,15 +5,17 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 
-const CLI_PATH = path.resolve("skills/agy-orch/scripts/agy-orch.mjs");
-
-function setupTestEnv() {
+function setupTestEnv(installCopy = false) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orch-e2e-"));
+  const sourceSkill = path.resolve("skills/agy-orch");
+  const skillDir = installCopy ? path.join(root, "installed skill") : sourceSkill;
+  if (installCopy) fs.cpSync(sourceSkill, skillDir, { recursive: true });
   const stateDir = path.join(root, "state");
   const configDir = path.join(root, "config");
   const fakeBinDir = path.join(root, "bin");
   const repoDir = path.join(root, "repo");
   const argvLog = path.join(root, "mock-argv.log");
+  const promptLog = path.join(root, "mock-prompts.jsonl");
 
   fs.mkdirSync(stateDir, { recursive: true });
   fs.mkdirSync(path.join(configDir, "backends"), { recursive: true });
@@ -40,8 +42,7 @@ const { spawn } = require("node:child_process");
 const argv = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(argvLog)}, JSON.stringify(argv) + "\\n", "utf8");
 
-// Consume stdin
-fs.readFileSync(0, "utf8");
+fs.appendFileSync(${JSON.stringify(promptLog)}, JSON.stringify(fs.readFileSync(0, "utf8")) + "\\n", "utf8");
 
 const mode = process.env.MOCK_CODEX_MODE || "review_defect";
 let outPath = null;
@@ -220,10 +221,14 @@ emit({ type: "turn.completed", usage: { input_tokens: 100, output_tokens: 50 } }
 
   function runCli(args: string[], extraEnv: Record<string, string> = {}) {
     try {
-      const stdout = execFileSync(process.execPath, [CLI_PATH, ...args], {
+      const stdout = execFileSync(process.execPath, [path.join(skillDir, "scripts/agy-orch.mjs"), ...args], {
         encoding: "utf8",
+        cwd: installCopy ? repoDir : undefined,
         env: {
           ...process.env,
+          AGY_ORCH_BACKEND: "",
+          AGY_ORCH_MODEL: "",
+          AGY_ORCH_EFFORT: "",
           AGY_ORCH_STATE_DIR: stateDir,
           AGY_ORCH_CONFIG_DIR: configDir,
           ...extraEnv,
@@ -247,10 +252,179 @@ emit({ type: "turn.completed", usage: { input_tokens: 100, output_tokens: 50 } }
     repoDir,
     packetPath,
     argvLog,
+    promptLog,
+    skillDir,
     runCli,
     cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
   };
 }
+
+function lastBackendCall(ctx: ReturnType<typeof setupTestEnv>) {
+  const lastLine = (file: string) => fs.readFileSync(file, "utf8").trimEnd().split("\n").at(-1)!;
+  return {
+    args: JSON.parse(lastLine(ctx.argvLog)) as string[],
+    prompt: JSON.parse(lastLine(ctx.promptLog)) as string,
+  };
+}
+
+test("installed role bindings change model and prompt independently", (t) => {
+  const ctx = setupTestEnv(true);
+  t.after(ctx.cleanup);
+  const modelFile = path.join(ctx.skillDir, "config/model.json");
+  const manifest = JSON.parse(fs.readFileSync(modelFile, "utf8"));
+  const template = path.join(ctx.skillDir, "config/prompts/custom.md");
+  manifest.roles.reviewer.prompt = "prompts/custom.md";
+  manifest.roles.reviewer.model = "mock-A";
+  fs.writeFileSync(modelFile, JSON.stringify(manifest));
+  fs.writeFileSync(template, "First review instruction.\n");
+
+  const reviewArgs = ["review-plan", "--task-id", "same-review", "--packet", ctx.packetPath];
+  function review() {
+    const result = ctx.runCli(reviewArgs);
+    assert.equal(result.code, 0, JSON.stringify(result.data));
+    const call = lastBackendCall(ctx);
+    assert.equal(result.data.role_prompt_path, fs.realpathSync(template));
+    assert.equal(call.prompt, fs.readFileSync(result.data.prompt_path, "utf8"));
+    return { model: call.args[call.args.indexOf("-m") + 1], prompt: call.prompt, path: result.data.prompt_path };
+  }
+  const first = review();
+  assert.equal(first.model, "mock-A");
+  assert.match(first.prompt, /First review instruction/);
+  assert.doesNotMatch(first.prompt, /missing defensive guards/);
+
+  manifest.roles.reviewer.model = "mock-B";
+  fs.writeFileSync(modelFile, JSON.stringify(manifest));
+  const second = review();
+  assert.equal(second.model, "mock-B");
+  const withoutRunId = (prompt: string) => prompt.replace(/run_id=[^,)]+/, "run_id=*");
+  assert.equal(withoutRunId(first.prompt), withoutRunId(second.prompt));
+
+  fs.writeFileSync(template, "Revised review instruction.\n");
+  const third = review();
+  assert.equal(third.model, second.model);
+  assert.match(third.prompt, /Revised review instruction/);
+  assert.doesNotMatch(third.prompt, /First review instruction/);
+  assert.equal(fs.readFileSync(first.path, "utf8"), first.prompt);
+
+  const crossRole = ctx.runCli([...reviewArgs, "--role", "implementer", "--model", "mock-C"]);
+  assert.equal(crossRole.code, 0, JSON.stringify(crossRole.data));
+  const { args, prompt } = lastBackendCall(ctx);
+  assert.equal(args[args.indexOf("-s") + 1], "read-only");
+  assert.equal(args[args.indexOf("-m") + 1], "mock-C");
+  assert.match(prompt, /redundant defensive fallbacks inside trusted internal callers/);
+  assert.doesNotMatch(prompt, /Revised review instruction/);
+});
+
+test("custom role rereads Markdown on resume and snapshots a background steer", async (t) => {
+  const ctx = setupTestEnv(true);
+  t.after(ctx.cleanup);
+  const configDir = path.join(ctx.skillDir, "config");
+  const modelFile = path.join(configDir, "model.json");
+  const manifest = JSON.parse(fs.readFileSync(modelFile, "utf8"));
+  manifest.roles.specialist = { harness: "codex", model: "mock-impl", prompt: "prompts/custom.md" };
+  fs.writeFileSync(modelFile, JSON.stringify(manifest));
+  const template = path.join(configDir, "prompts/custom.md");
+  const env = { MOCK_CODEX_MODE: "delegate_ok", MOCK_THREAD_ID: "role-session" };
+  const args = ["delegate", "--packet", ctx.packetPath, "--task-id", "custom", "--role", "specialist", "--worktree"];
+  fs.writeFileSync(template, "Original role note.");
+  const first = ctx.runCli(args, env);
+  assert.equal(first.code, 0, JSON.stringify(first.data));
+  assert.match(lastBackendCall(ctx).prompt, /Original role note/);
+
+  fs.writeFileSync(template, "Resume role note.");
+  const resumed = ctx.runCli([...args, "--resume"], env);
+  assert.equal(resumed.code, 0, JSON.stringify(resumed.data));
+  assert.equal(resumed.data.resumed_from_session_id, "role-session");
+  assert.match(lastBackendCall(ctx).prompt, /Resume role note/);
+  fs.writeFileSync(template, "Steer role note.");
+  const start = ctx.runCli(["start", "steer", "--task-id", "custom", "--message", "Check the form."], env);
+  assert.equal(start.code, 0, JSON.stringify(start.data));
+  fs.writeFileSync(template, "Future turn only.");
+  const deadline = Date.now() + 10_000;
+  let run = start.data;
+  while (run.execution_status === "running") {
+    assert.ok(Date.now() < deadline, "background steer timed out");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    run = ctx.runCli(["status", "--run-id", run.run_id]).data;
+  }
+  assert.equal(run.execution_status, "completed", JSON.stringify(run));
+  assert.equal(run.role, "specialist");
+  assert.equal(run.worktree_path, first.data.worktree_path);
+  const { prompt } = lastBackendCall(ctx);
+  assert.equal(prompt, fs.readFileSync(run.prompt_path, "utf8"));
+  assert.match(prompt, /Steer role note/);
+  assert.match(prompt, /steering_instruction:\nCheck the form\./);
+  assert.doesNotMatch(prompt, /original_request:|Future turn only|Resume role note/);
+});
+
+test("switching harness through CLI, environment or project retains the role text on argv", (t) => {
+  const ctx = setupTestEnv(true);
+  t.after(ctx.cleanup);
+  const backendDir = path.join(ctx.configDir, "backends");
+  const alternate = JSON.parse(fs.readFileSync(path.join(backendDir, "codex.json"), "utf8"));
+  alternate.name = "alternate";
+  alternate.exec.prompt_mode = "arg";
+  alternate.defaults.model = "alternate-default";
+  fs.writeFileSync(path.join(backendDir, "alternate.json"), JSON.stringify(alternate));
+
+  const userFile = path.join(ctx.configDir, "config.json");
+  const original = JSON.stringify({ roles: { reviewer: { backend: "codex", model: "old-model", effort: "high" } } });
+  fs.writeFileSync(userFile, original);
+  assert.equal(ctx.runCli(["config", "init"]).data.status, "already_exists");
+  assert.equal(fs.readFileSync(userFile, "utf8"), original);
+  for (const layer of ["cli", "env", "project"]) {
+    const flags = layer === "cli" ? ["--backend", "alternate"] : [];
+    const env: Record<string, string> = {};
+    if (layer === "env") env.AGY_ORCH_BACKEND = "alternate";
+    if (layer === "project") {
+      fs.mkdirSync(path.join(ctx.repoDir, ".agy-orch"));
+      fs.writeFileSync(path.join(ctx.repoDir, ".agy-orch/config.json"), JSON.stringify({ roles: { reviewer: { backend: "alternate" } } }));
+    }
+    const run = ctx.runCli(["review-changes", "--packet", ctx.packetPath, ...flags], env);
+    assert.equal(run.code, 0, JSON.stringify(run.data));
+    assert.deepEqual([run.data.backend, run.data.model, run.data.effort], ["alternate", "alternate-default", null]);
+    const { args, prompt } = lastBackendCall(ctx);
+    assert.equal(prompt, "");
+    assert.equal(args[args.indexOf("-m") + 1], "alternate-default");
+    assert.ok(!args.includes("-c"));
+    assert.equal(args.at(-1), fs.readFileSync(run.data.prompt_path, "utf8"));
+    assert.match(args.at(-1)!, /missing defensive guards/);
+  }
+  const modelFile = path.join(ctx.skillDir, "config/model.json");
+  const manifest = JSON.parse(fs.readFileSync(modelFile, "utf8"));
+  manifest.roles.second_reviewer = { harness: "alternate", model: "pinned-alternate", prompt: manifest.roles.reviewer.prompt };
+  fs.writeFileSync(modelFile, JSON.stringify(manifest));
+  const custom = ctx.runCli(["review-plan", "--role", "second_reviewer", "--packet", ctx.packetPath]);
+  assert.equal(custom.code, 0, JSON.stringify(custom.data));
+  assert.deepEqual([custom.data.backend, custom.data.model], ["alternate", "pinned-alternate"]);
+  const { args } = lastBackendCall(ctx);
+  assert.equal(args[args.indexOf("-m") + 1], "pinned-alternate");
+  assert.match(args.at(-1)!, /missing defensive guards/);
+});
+
+test("invalid selected role prompt fails before worktree or lock, while dispatch forwards raw text", (t) => {
+  const ctx = setupTestEnv(true);
+  t.after(ctx.cleanup);
+  const modelFile = path.join(ctx.skillDir, "config/model.json");
+  const manifest = JSON.parse(fs.readFileSync(modelFile, "utf8"));
+  manifest.roles.implementer.prompt = "prompts/missing.md";
+  fs.writeFileSync(modelFile, JSON.stringify(manifest));
+  const args = ["delegate", "--worktree", "--packet", ctx.packetPath];
+  const missing = ctx.runCli(args);
+  assert.equal(missing.data.failure_kind, "invalid_parameter");
+  assert.match(missing.data.failure_message, /roles\.implementer\.prompt.*missing\.md/);
+  fs.symlinkSync(ctx.packetPath, path.join(ctx.skillDir, "config/prompts/missing.md"));
+  const outside = ctx.runCli(args);
+  assert.match(outside.data.failure_message, /outside the installed skill/);
+  assert.deepEqual(fs.readdirSync(ctx.stateDir), []);
+  assert.equal(fs.existsSync(ctx.argvLog), false);
+
+  const raw = "  inspect the form\n\n";
+  const dispatch = ctx.runCli(["dispatch", "--role", "implementer", "--prompt", raw]);
+  assert.equal(dispatch.code, 0, JSON.stringify(dispatch.data));
+  assert.equal(dispatch.data.role_prompt_path, null);
+  assert.equal(lastBackendCall(ctx).prompt, raw);
+});
 
 test("CLI E2E: config init is non-destructive, review-changes + dispose + resume + freshness", () => {
   const ctx = setupTestEnv();
@@ -258,6 +432,7 @@ test("CLI E2E: config init is non-destructive, review-changes + dispose + resume
     const init1 = ctx.runCli(["config", "init"]);
     assert.equal(init1.code, 0);
     assert.equal(init1.data.status, "created");
+    assert.deepEqual(JSON.parse(fs.readFileSync(init1.data.path, "utf8")), {});
 
     const init2 = ctx.runCli(["config", "init"]);
     assert.equal(init2.code, 0);

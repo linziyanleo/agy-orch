@@ -60,6 +60,8 @@ Optional fields:
 - `images` (`string[]`): optional local screenshot or image file paths (absolute or relative to `--cwd`) for multimodal root-cause debugging. Paths are resolved against `--cwd` (before `--worktree` isolation), validated for existence/readability (`invalid_packet` on missing or non-file paths), canonicalized, deduplicated, and forwarded to backends declaring `capabilities.image` (such as Codex `-i` on both initial and `--resume` runs). Passing non-empty `images` to a backend without image support fails fast with `failure_kind: "invalid_parameter"`.
 - `extra_instructions` (`string`): focused checks such as auth guards, race conditions, or test commands.
 
+For full-workflow commands the runtime adds the selected role's Markdown separately from the packet. It reads the template for each new run, including `--resume` and `steer`. Pass a custom `--role` again on ordinary `--resume`; `steer` uses the target run's role. A detached worker receives the text prepared at launch. Inspect `role_prompt_path` for the source and `prompt_path` for the exact text sent on that run. Older runs also retain their rendered `prompt_path`.
+
 ## Literal Specification Authoring and Locked Evaluations
 
 External specialist models (especially GPT/Codex) interpret prompts literally and perform best when the lead acts as a formal specification author:

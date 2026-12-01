@@ -28,7 +28,7 @@ jobs:
           node -e '
             const fs = require("node:fs");
             const path = require("node:path");
-            for (const file of ["plugin.json", "skills/agy-orch/package.json"]) {
+            for (const file of ["plugin.json", "skills/agy-orch/package.json", "skills/agy-orch/config/model.json"]) {
               JSON.parse(fs.readFileSync(file, "utf8"));
             }
             for (const dir of ["skills/agy-orch/backends", "skills/agy-orch/schemas", "skills/agy-orch/evals"]) {

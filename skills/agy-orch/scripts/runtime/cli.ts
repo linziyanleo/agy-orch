@@ -14,6 +14,7 @@ import {
   readStderrTail,
 } from "./disclosure.ts";
 import { canonicalizeCwd } from "./paths.ts";
+import { COMMAND_ROLES, ModelConfigError } from "./model-config.ts";
 import {
   cancelRun,
   disposeRun,
@@ -37,6 +38,10 @@ const VALID_FINDING_CATEGORIES = new Set<FindingCategory>([
 interface ParsedArgs {
   positional: string[];
   flags: Record<string, string | boolean>;
+}
+
+function isCommandKind(value: unknown): value is CommandKind {
+  return typeof value === "string" && Object.hasOwn(COMMAND_ROLES, value);
 }
 
 function parseArgs(argv: string[]): ParsedArgs {
@@ -194,7 +199,7 @@ function usage() {
     version: "0.1.0",
     commands: [
       "backends",
-      "config show | resolve | init",
+      "config show | init | resolve [--role <name>] [--command <review-plan|delegate|review-changes|dispatch>]",
       "triage --summary <text> [--files <csv>] [--kind <style|copy|logic|arch|...>]",
       "dispatch (--prompt <text|-> | --prompt-file <file>) [--write] [--cwd <dir>] [--task-id <id>] [--role <role>] [--backend <name>] [--model <model>] [--effort <effort>] [--timeout-sec <n>] [--resume] [--worktree] [--background] [--full]",
       "review-plan --packet <file|-> [--cwd <dir>] [--task-id <id>] [--role <role>] [--backend <name>] [--model <model>] [--effort <effort>] [--timeout-sec <n>] [--resume] [--background] [--full]",
@@ -227,6 +232,15 @@ async function rejectResultFilterFlags(flags: Record<string, string | boolean>):
 }
 
 export async function main(argv: string[]): Promise<void> {
+  try {
+    return await runCli(argv);
+  } catch (err) {
+    if (!(err instanceof ModelConfigError)) throw err;
+    return printJson({ ok: false, failure_kind: "invalid_parameter", failure_message: err.message }, 1);
+  }
+}
+
+async function runCli(argv: string[]): Promise<void> {
   const { positional, flags } = parseArgs(argv);
   const cmd = positional[0];
 
@@ -281,9 +295,14 @@ export async function main(argv: string[]): Promise<void> {
       return printJson(loadMergedConfig(cwd), 0);
     }
     if (sub === "resolve") {
+      const command = flags.command;
+      if (command !== undefined && !isCommandKind(command)) {
+        return printJson({ ok: false, error: "--command must be review-plan, review-changes, delegate, or dispatch" }, 1);
+      }
       const resolved = resolveRunSettings({
         cwd,
-        role: getStrFlag(flags, "role") ?? "reviewer",
+        role: getStrFlag(flags, "role"),
+        command,
         backend: getStrFlag(flags, "backend"),
         model: getStrFlag(flags, "model"),
         effort: getStrFlag(flags, "effort"),
@@ -295,6 +314,7 @@ export async function main(argv: string[]): Promise<void> {
           backend: resolved.backend,
           model: resolved.model,
           effort: resolved.effort,
+          role_prompt_path: resolved.role_prompt?.path ?? null,
           timeout_sec: resolved.timeout_sec,
           max_rounds: resolved.max_rounds,
           backend_available: resolved.backend_profile?.available ?? false,
@@ -408,13 +428,8 @@ export async function main(argv: string[]): Promise<void> {
     cmd === "review-changes"
   ) {
     await rejectResultFilterFlags(flags);
-    const execCmd = (cmd === "start" ? positional[1] : cmd) as CommandKind | undefined;
-    if (
-      execCmd !== "dispatch" &&
-      execCmd !== "review-plan" &&
-      execCmd !== "delegate" &&
-      execCmd !== "review-changes"
-    ) {
+    const execCmd = cmd === "start" ? positional[1] : cmd;
+    if (!isCommandKind(execCmd)) {
       return printJson(
         { ok: false, error: "start requires <dispatch|review-plan|delegate|review-changes|steer>" },
         1

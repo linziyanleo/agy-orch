@@ -370,7 +370,7 @@ test("dispatch --write acquires writer.lock, supports --worktree resume continui
   assert.equal(contended.data.failure_kind, "writer_lock_held");
 
   // Live steer cancels process group, preserves workspace-write, and forwards steering message verbatim.
-  const steerMsg = "Stop rewriting app.ts and write followup.ts instead.";
+  const steerMsg = "  Stop rewriting app.ts and write followup.ts instead.\n\n";
   const steered = env.runCli(
     ["steer", "--run-id", started.data.run_id, "--message", steerMsg],
     { MOCK_MODE: "write_step2", MOCK_THREAD_ID: "thread-live-1" }

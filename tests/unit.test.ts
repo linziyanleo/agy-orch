@@ -13,6 +13,7 @@ import {
   isPathAllowed,
 } from "../skills/agy-orch/scripts/runtime/fingerprint.ts";
 import { acquireWriterLock, getWriterLockPath } from "../skills/agy-orch/scripts/runtime/lock.ts";
+import { loadSkillRoles, readRolePrompt } from "../skills/agy-orch/scripts/runtime/model-config.ts";
 import {
   buildExecutionPrompt,
   buildSteeringPrompt,
@@ -23,6 +24,12 @@ import { validateReviewOutput, applyDispositions } from "../skills/agy-orch/scri
 import { saveRun } from "../skills/agy-orch/scripts/runtime/store.ts";
 import { triageTask } from "../skills/agy-orch/scripts/runtime/triage.ts";
 import type { RunRecord } from "../skills/agy-orch/scripts/runtime/types.ts";
+
+function rolePrompt(role: string): string {
+  const ref = loadSkillRoles()[role].prompt;
+  assert.ok(ref);
+  return readRolePrompt(role, ref).text;
+}
 
 function makeTempGitRepo(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orch-unit-"));
@@ -383,13 +390,13 @@ test("buildExecutionPrompt enforces trust-boundary review rules, resume scope, a
     relevant_files: ["src/checkout.ts"],
   };
 
-  const initialReview = buildExecutionPrompt("review-changes", basePacket, "run-1", "task-1", 1, false);
+  const initialReview = buildExecutionPrompt("review-changes", basePacket, "run-1", "task-1", 1, false, rolePrompt("reviewer"));
   assert.match(initialReview, /=== TASK HANDOFF PACKET ===/);
   assert.match(initialReview, /reachable through realistic caller or external-input paths within the declared scope and trust boundaries/);
   assert.match(initialReview, /do NOT flag missing defensive guards, redundant nil\/type checks, silent fallbacks/);
   assert.doesNotMatch(initialReview, /RESUME REVIEW SCOPE/);
 
-  const resumedReview = buildExecutionPrompt("review-changes", basePacket, "run-2", "task-1", 1, true);
+  const resumedReview = buildExecutionPrompt("review-changes", basePacket, "run-2", "task-1", 1, true, rolePrompt("reviewer"));
   assert.match(resumedReview, /=== RESUMED TASK CONTEXT ===/);
   assert.match(resumedReview, /RESUME REVIEW SCOPE:/);
 
@@ -399,7 +406,8 @@ test("buildExecutionPrompt enforces trust-boundary review rules, resume scope, a
     "run-3",
     "task-1",
     1,
-    false
+    false,
+    rolePrompt("implementer")
   );
   assert.match(delegatePrompt, /SCOPED DELEGATION/);
   assert.match(delegatePrompt, /\* src\/checkout\.ts/);
@@ -418,22 +426,23 @@ test("buildExecutionPrompt includes literal-spec directives and buildSteeringPro
     scope: { allowed_paths: ["src/checkout.ts"] },
   };
 
-  const reviewPrompt = buildExecutionPrompt("review-changes", basePacket, "run-r1", "task-spec", 1, false);
+  const reviewPrompt = buildExecutionPrompt("review-changes", basePacket, "run-r1", "task-spec", 1, false, rolePrompt("reviewer"));
   assert.match(reviewPrompt, /STOPPING CONDITION:/);
   assert.match(reviewPrompt, /ANALYTICAL RIGOR:/);
   assert.match(reviewPrompt, /UNCERTAINTY CONTRACT:.*UNKNOWN:/);
 
-  const initialDelegate = buildExecutionPrompt("delegate", basePacket, "run-d1", "task-spec", 1, false);
+  const initialDelegate = buildExecutionPrompt("delegate", basePacket, "run-d1", "task-spec", 1, false, rolePrompt("implementer"));
   assert.match(initialDelegate, /STOPPING CONDITION:/);
   assert.match(initialDelegate, /locked evaluation contracts/);
   assert.match(initialDelegate, /UNCERTAINTY CONTRACT:.*UNKNOWN:/);
   assert.doesNotMatch(initialDelegate, /RESUME DELEGATION SCOPE:/);
 
-  const resumedDelegate = buildExecutionPrompt("delegate", basePacket, "run-d2", "task-spec", 1, true);
+  const resumedDelegate = buildExecutionPrompt("delegate", basePacket, "run-d2", "task-spec", 1, true, rolePrompt("implementer"));
   assert.match(resumedDelegate, /RESUME DELEGATION SCOPE:/);
 
   const steeringPrompt = buildSteeringPrompt({
     command: "delegate",
+    rolePrompt: rolePrompt("implementer"),
     packet: basePacket,
     runId: "run-s2",
     taskId: "task-spec",
@@ -606,10 +615,10 @@ test("packet.images validation, prompt rendering, and buildBackendArgs image fla
   assert.equal(validateHandoffPacket({ ...basePacket, images: "not-array" }, "review-changes").ok, false);
   assert.equal(validateHandoffPacket({ ...basePacket, images: ["  "] }, "review-changes").ok, false);
 
-  const withoutImages = buildExecutionPrompt("review-changes", basePacket, "run-1", "task-1", 1, false);
+  const withoutImages = buildExecutionPrompt("review-changes", basePacket, "run-1", "task-1", 1, false, null);
   assert.doesNotMatch(withoutImages, /attached_images:/);
 
-  const withEmptyImages = buildExecutionPrompt("review-changes", { ...basePacket, images: [] }, "run-1", "task-1", 1, false);
+  const withEmptyImages = buildExecutionPrompt("review-changes", { ...basePacket, images: [] }, "run-1", "task-1", 1, false, null);
   assert.doesNotMatch(withEmptyImages, /attached_images:/);
 
   const withImages = buildExecutionPrompt(
@@ -618,7 +627,8 @@ test("packet.images validation, prompt rendering, and buildBackendArgs image fla
     "run-1",
     "task-1",
     1,
-    false
+    false,
+    null
   );
   assert.match(withImages, /attached_images:\n- \/tmp\/a\.png\n- \/tmp\/b\.png/);
 

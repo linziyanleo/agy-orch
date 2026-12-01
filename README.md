@@ -163,7 +163,9 @@ Worktrees are created under `${AGY_ORCH_STATE_DIR:-~/.local/state/agy-orch}/work
 
 ## Configuration and backends
 
-Settings override in order: CLI flags (`--backend`, `--model`, `--effort`, `--timeout-sec`, `--role`) > env vars (`AGY_ORCH_*`) > project `.agy-orch/config.json` (only `roles` and `defaults`; binary/command overrides are ignored) > `~/.config/agy-orch/config.json` > bundled backend profiles. Switching backends drops the previous backend's `model` and `effort`; for timeouts, a role's `timeout_sec` or `--timeout-sec` overrides the backend's built-in timeout.
+Edit [config/model.json](skills/agy-orch/config/model.json) to choose each role's harness, model, optional effort and Markdown prompt. Change the referenced Markdown to adjust role instructions. Run `config resolve --role reviewer` to see the effective values, their sources and the prompt path.
+
+CLI flags override environment variables, project `.agy-orch/config.json`, user `~/.config/agy-orch/config.json`, skill role defaults and backend defaults, in that order. Switching backends drops model and effort inherited from the former backend. The prompt follows the selected role. Passthrough `dispatch` sends the caller's text verbatim.
 
 `codex` is the default backend and has full end-to-end test coverage. Bundled experimental JSON profiles for `claude-code`, `qodercli`, `pi`, and `agy` live in `skills/agy-orch/backends/`, and you can wire up any other agent CLI by dropping a profile into `~/.config/agy-orch/backends/<name>.json` (or selecting it per run with `--backend` or per role in `config.json`).
 
