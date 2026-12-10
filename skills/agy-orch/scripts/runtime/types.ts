@@ -73,6 +73,9 @@ export interface RoleConfig {
   effort?: string;
   max_rounds?: number;
   timeout_sec?: number;
+  description?: string;
+  prompt_text?: string | null;
+  output_schema?: Record<string, unknown> | null;
 }
 
 export interface ProjectConfig {
@@ -225,6 +228,8 @@ export interface DispatchOutput {
   text: string;
 }
 
+export type CustomStructuredOutput = Record<string, unknown>;
+
 export interface FindingDispositionInput {
   finding_id: string;
   action: DispositionAction;
@@ -275,7 +280,7 @@ export interface RunRecord {
   boundary_violations: string[];
   verdict_valid: boolean;
   freshness_status: "fresh" | "stale_by_code_change" | "invalid_boundary" | "not_applicable";
-  parsed_output: ReviewOutput | DelegateOutput | DispatchOutput | null;
+  parsed_output: ReviewOutput | DelegateOutput | DispatchOutput | CustomStructuredOutput | null;
   dispositions: FindingDispositionRecord[];
   started_at: string;
   ended_at: string | null;
@@ -417,6 +422,11 @@ export type StatusOutputSummary =
       kind: "dispatch";
       summary: string;
       text_length: number;
+    }
+  | {
+      kind: "custom";
+      summary: string;
+      keys: string[];
     };
 
 export interface TailEventItem {
@@ -505,7 +515,7 @@ export interface RunSummaryView extends RunViewBase {
   disclosure_level: "summary";
   dispositions_count: number;
   finding_counts?: FindingCounts;
-  parsed_output: ReviewOutputSummary | DelegateOutputSummary | DispatchOutputSummary | null;
+  parsed_output: ReviewOutputSummary | DelegateOutputSummary | DispatchOutputSummary | CustomStructuredOutput | null;
   events_tail?: EventsTailPayload;
   stderr_tail?: StderrTailPayload;
 }

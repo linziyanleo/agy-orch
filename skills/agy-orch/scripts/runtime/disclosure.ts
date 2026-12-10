@@ -1,7 +1,12 @@
 import fs from "node:fs";
-import { getUnresolvedBlockingFindings } from "./schema-validate.ts";
+import {
+  getUnresolvedBlockingFindings,
+  isDelegateOutputShape,
+  isReviewOutputShape,
+} from "./schema-validate.ts";
 import { asObject, asText, compactText, summarizeEvent } from "./swarm.ts";
 import type {
+  CustomStructuredOutput,
   DelegateOutputSummary,
   DispatchOutputSummary,
   EventsTailPayload,
@@ -228,7 +233,7 @@ export function readStderrTail(
 
 function summarizeOutputForStatus(run: RunRecord): StatusOutputSummary | null {
   if (!run.parsed_output) return null;
-  if ("findings" in run.parsed_output) {
+  if (isReviewOutputShape(run.parsed_output)) {
     return {
       kind: "review",
       verdict: run.parsed_output.verdict,
@@ -237,20 +242,29 @@ function summarizeOutputForStatus(run: RunRecord): StatusOutputSummary | null {
       disposition_count: run.dispositions.length,
     };
   }
-  if ("text" in run.parsed_output) {
+  if ("text" in run.parsed_output && typeof run.parsed_output.text === "string") {
     return {
       kind: "dispatch",
       summary: compactText(run.parsed_output.text, 160),
       text_length: run.parsed_output.text.length,
     };
   }
+  if (isDelegateOutputShape(run.parsed_output)) {
+    return {
+      kind: "delegate",
+      status: run.parsed_output.status,
+      summary: run.parsed_output.summary,
+      modified_files_count: run.parsed_output.modified_files.length,
+      tests_run_count: run.parsed_output.tests_run.length,
+      open_issues_count: run.parsed_output.open_issues.length,
+    };
+  }
+  const custom = run.parsed_output as CustomStructuredOutput;
+  const summaryText = typeof custom.summary === "string" ? compactText(custom.summary, 160) : compactText(JSON.stringify(custom), 160);
   return {
-    kind: "delegate",
-    status: run.parsed_output.status,
-    summary: run.parsed_output.summary,
-    modified_files_count: run.parsed_output.modified_files.length,
-    tests_run_count: run.parsed_output.tests_run.length,
-    open_issues_count: run.parsed_output.open_issues.length,
+    kind: "custom",
+    summary: summaryText,
+    keys: Object.keys(custom).slice(0, 12),
   };
 }
 
@@ -336,7 +350,7 @@ function buildStatusNextActions(run: RunRecord): string[] {
   }
   if (run.execution_status === "completed") {
     const actions = [`agy-orch result --run-id ${run.run_id}`];
-    if (run.parsed_output && "findings" in run.parsed_output) {
+    if (isReviewOutputShape(run.parsed_output)) {
       const unresolved = getUnresolvedBlockingFindings(run.parsed_output.findings, run.dispositions);
       if (unresolved.length > 0) {
         actions.push(`agy-orch result --run-id ${run.run_id} --blocking-only`);
@@ -492,7 +506,7 @@ function shellArg(value: string): string {
 
 function buildSummaryNextActions(run: RunRecord, detailsOmitted: string[]): string[] {
   const actions: string[] = [];
-  if (run.parsed_output && "findings" in run.parsed_output) {
+  if (isReviewOutputShape(run.parsed_output)) {
     const unresolved = getUnresolvedBlockingFindings(run.parsed_output.findings, run.dispositions);
     if (unresolved.length > 0) {
       actions.push(`agy-orch result --run-id ${run.run_id} --blocking-only`);
@@ -524,10 +538,15 @@ export function formatResultSummaryView(
   }
 
   let findingCounts: FindingCounts | undefined;
-  let parsedOutputSummary: ReviewOutputSummary | DelegateOutputSummary | DispatchOutputSummary | null = null;
+  let parsedOutputSummary:
+    | ReviewOutputSummary
+    | DelegateOutputSummary
+    | DispatchOutputSummary
+    | CustomStructuredOutput
+    | null = null;
 
   if (run.parsed_output) {
-    if ("findings" in run.parsed_output) {
+    if (isReviewOutputShape(run.parsed_output)) {
       findingCounts = computeFindingCounts(run.parsed_output, run.dispositions);
       parsedOutputSummary = summarizeReviewOutput(run.parsed_output, run.dispositions);
       if (run.parsed_output.findings.length > 0) {
@@ -538,7 +557,7 @@ export function formatResultSummaryView(
           "parsed_output.findings[].minimal_fix"
         );
       }
-    } else if ("text" in run.parsed_output) {
+    } else if ("text" in run.parsed_output && typeof run.parsed_output.text === "string") {
       const rawText = run.parsed_output.text;
       const truncated = rawText.length > DISPATCH_TEXT_CAP;
       parsedOutputSummary = {
@@ -549,7 +568,7 @@ export function formatResultSummaryView(
       if (truncated) {
         detailsOmitted.push("parsed_output.text");
       }
-    } else {
+    } else if (isDelegateOutputShape(run.parsed_output)) {
       const del = run.parsed_output;
       parsedOutputSummary = {
         status: del.status,
@@ -570,6 +589,8 @@ export function formatResultSummaryView(
       if (del.open_issues.length > DELEGATE_LIST_CAP) {
         detailsOmitted.push("parsed_output.open_issues");
       }
+    } else {
+      parsedOutputSummary = run.parsed_output as CustomStructuredOutput;
     }
   }
 
@@ -606,7 +627,7 @@ export function formatResultDetailView(
     stderrTail?: StderrTailPayload;
   }
 ): { ok: true; view: RunDetailView } | { ok: false; error: string } {
-  if (run.command === "delegate" || run.command === "dispatch" || !run.parsed_output || !("findings" in run.parsed_output)) {
+  if (run.command === "delegate" || run.command === "dispatch" || !isReviewOutputShape(run.parsed_output)) {
     return {
       ok: false,
       error: "Finding drill-down filters require a review run with parsed review findings",

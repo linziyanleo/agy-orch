@@ -30,7 +30,7 @@ import {
   ensureDir,
   getRunsDir,
 } from "./paths.ts";
-import { applyDispositions } from "./schema-validate.ts";
+import { applyDispositions, isDelegateOutputShape, isReviewOutputShape } from "./schema-validate.ts";
 import {
   createTaskExclusive,
   loadRun,
@@ -327,6 +327,7 @@ interface PreparedRunContext {
   packet: HandoffPacket | null;
   prompt: string;
   schemaPath: string;
+  customOutputSchema: Record<string, unknown> | null;
   backendDiscovered: NonNullable<ReturnType<typeof resolveRunSettings>["backend_profile"]>;
   lockAcquired: boolean;
 }
@@ -580,15 +581,25 @@ function prepareRun(opts: StartRunOptions, settings?: ResolvedRunSettings):
     lockAcquired = true;
   }
 
-  const schemaPath =
-    opts.command === "dispatch"
-      ? ""
-      : path.join(
+  const runsDir = getRunsDir();
+  ensureDir(runsDir);
+
+  let schemaPath = "";
+  let customOutputSchema: Record<string, unknown> | null = null;
+  if (opts.command !== "dispatch") {
+    if (resolved.output_schema?.source === "user") {
+      customOutputSchema = resolved.output_schema.schema;
+      schemaPath = path.join(runsDir, `${runId}.output-schema.json`);
+      fs.writeFileSync(schemaPath, `${JSON.stringify(customOutputSchema, null, 2)}\n`, "utf8");
+    } else {
+      schemaPath =
+        resolved.output_schema?.path ??
+        path.join(
           BUNDLED_SCHEMAS_DIR,
           opts.command === "delegate" ? "delegate-output.schema.json" : "review-output.schema.json"
         );
-  const runsDir = getRunsDir();
-  ensureDir(runsDir);
+    }
+  }
 
   const preFingerprint = computeWorkspaceFingerprint(effectiveCwd);
   const depth = Number(process.env.AGY_ORCH_DEPTH ?? "0") + 1;
@@ -613,6 +624,7 @@ function prepareRun(opts: StartRunOptions, settings?: ResolvedRunSettings):
       changedFilesSoFar,
       message: opts.steer_context.message,
       rolePrompt: resolved.role_prompt?.text ?? null,
+      customOutputSchema,
     });
   } else {
     prompt = buildExecutionPrompt(
@@ -622,7 +634,8 @@ function prepareRun(opts: StartRunOptions, settings?: ResolvedRunSettings):
       taskId,
       depth,
       Boolean(resumeSessionId),
-      resolved.role_prompt?.text ?? null
+      resolved.role_prompt?.text ?? null,
+      customOutputSchema
     );
   }
   const promptPath = path.join(runsDir, `${runId}.prompt.txt`);
@@ -772,6 +785,7 @@ function prepareRun(opts: StartRunOptions, settings?: ResolvedRunSettings):
       packet: normalizedPacket,
       prompt,
       schemaPath,
+      customOutputSchema,
       backendDiscovered: resolved.backend_profile,
       lockAcquired,
     },
@@ -779,7 +793,7 @@ function prepareRun(opts: StartRunOptions, settings?: ResolvedRunSettings):
 }
 
 async function finishRunContext(ctx: PreparedRunContext): Promise<RunRecord> {
-  const { run, task, packet, prompt, schemaPath, backendDiscovered, lockAcquired } = ctx;
+  const { run, task, packet, prompt, schemaPath, customOutputSchema, backendDiscovered, lockAcquired } = ctx;
   let cancelledByCaller = false;
 
   try {
@@ -793,6 +807,7 @@ async function finishRunContext(ctx: PreparedRunContext): Promise<RunRecord> {
       prompt,
       images: packet?.images,
       schemaPath,
+      customOutputSchema,
       lastMessagePath: run.last_message_path,
       rawEventsPath: run.raw_events_path,
       stderrPath: run.stderr_path,
@@ -921,6 +936,18 @@ async function finishRunContext(ctx: PreparedRunContext): Promise<RunRecord> {
     if (run.command === "dispatch") {
       latestRun.acceptance_status = "approved";
       latestRun.verdict_valid = true;
+    } else if (customOutputSchema) {
+      if (run.command === "delegate" && isDelegateOutputShape(execRes.parsed_output)) {
+        latestRun.acceptance_status = execRes.parsed_output.status === "completed" ? "approved" : "blocked";
+      } else if (isReviewOutputShape(execRes.parsed_output)) {
+        latestRun.acceptance_status = determineReviewAcceptance(execRes.parsed_output);
+      } else {
+        latestRun.acceptance_status = "approved";
+      }
+      latestRun.verdict_valid = true;
+      if (run.command === "review-changes") {
+        latestRun.freshness_status = "fresh";
+      }
     } else if (run.command === "delegate") {
       const delOut = execRes.parsed_output as { status: "completed" | "blocked" };
       latestRun.acceptance_status = delOut.status === "completed" ? "approved" : "blocked";
@@ -967,6 +994,7 @@ export async function runExecutionCommand(opts: StartRunOptions, settings?: Reso
   if (opts.background) {
     const workerMeta = {
       schemaPath: ctx.schemaPath,
+      customOutputSchema: ctx.customOutputSchema,
       packet: ctx.packet,
       prompt: ctx.prompt,
       lockAcquired: ctx.lockAcquired,
@@ -1020,6 +1048,7 @@ export async function runDetachedWorker(runId: string, awaitReady = false): Prom
   if (!fs.existsSync(metaPath)) return 1;
   const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as {
     schemaPath: string;
+    customOutputSchema?: Record<string, unknown> | null;
     packet: HandoffPacket | null;
     prompt: string;
     lockAcquired: boolean;
@@ -1042,6 +1071,7 @@ export async function runDetachedWorker(runId: string, awaitReady = false): Prom
     packet: meta.packet,
     prompt: meta.prompt,
     schemaPath: meta.schemaPath,
+    customOutputSchema: meta.customOutputSchema ?? null,
     backendDiscovered: backend,
     lockAcquired: meta.lockAcquired,
   });

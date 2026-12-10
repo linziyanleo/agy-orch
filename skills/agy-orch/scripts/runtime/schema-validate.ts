@@ -35,6 +35,223 @@ function isConcreteText(value: unknown): value is string {
   return !PLACEHOLDER_RE.test(trimmed);
 }
 
+const VALID_SCHEMA_TYPES = new Set([
+  "object",
+  "array",
+  "string",
+  "number",
+  "integer",
+  "boolean",
+  "null",
+]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function validateJsonSchemaDefinition(
+  schema: unknown,
+  pathLabel = "$",
+  depth = 0
+): { ok: true } | { ok: false; errors: string[] } {
+  const errors: string[] = [];
+  if (depth > 24) {
+    return { ok: false, errors: [`${pathLabel}: JSON Schema nesting exceeds maximum depth`] };
+  }
+  if (!isPlainObject(schema)) {
+    return { ok: false, errors: [`${pathLabel}: must be a JSON object`] };
+  }
+  if (depth === 0) {
+    const serialized = JSON.stringify(schema);
+    if (serialized.length > 131_072) {
+      return { ok: false, errors: ["JSON Schema exceeds 128 KiB limit"] };
+    }
+    const hasKeyword = ["type", "properties", "anyOf", "oneOf", "allOf", "enum", "const", "items", "$schema"].some(
+      (k) => Object.hasOwn(schema, k)
+    );
+    if (!hasKeyword) {
+      errors.push("$: must declare at least one JSON Schema keyword (e.g. type, properties)");
+    }
+  }
+  if (Object.hasOwn(schema, "type")) {
+    const t = schema.type;
+    if (typeof t === "string") {
+      if (!VALID_SCHEMA_TYPES.has(t)) errors.push(`${pathLabel}.type: unsupported type '${t}'`);
+    } else if (Array.isArray(t) && t.length > 0 && t.every((item) => typeof item === "string" && VALID_SCHEMA_TYPES.has(item))) {
+      // valid union type
+    } else {
+      errors.push(`${pathLabel}.type: must be a valid JSON Schema type string or array`);
+    }
+  }
+  if (Object.hasOwn(schema, "required")) {
+    if (!Array.isArray(schema.required) || !schema.required.every((item) => typeof item === "string" && item.length > 0)) {
+      errors.push(`${pathLabel}.required: must be an array of non-empty strings`);
+    }
+  }
+  if (Object.hasOwn(schema, "enum")) {
+    if (!Array.isArray(schema.enum) || schema.enum.length === 0) {
+      errors.push(`${pathLabel}.enum: must be a non-empty array`);
+    }
+  }
+  if (Object.hasOwn(schema, "properties")) {
+    if (!isPlainObject(schema.properties)) {
+      errors.push(`${pathLabel}.properties: must be an object`);
+    } else {
+      for (const [propKey, propSchema] of Object.entries(schema.properties)) {
+        const sub = validateJsonSchemaDefinition(propSchema, `${pathLabel}.properties.${propKey}`, depth + 1);
+        if (!sub.ok) errors.push(...sub.errors);
+      }
+    }
+  }
+  if (Object.hasOwn(schema, "items")) {
+    const sub = validateJsonSchemaDefinition(schema.items, `${pathLabel}.items`, depth + 1);
+    if (!sub.ok) errors.push(...sub.errors);
+  }
+  if (Object.hasOwn(schema, "additionalProperties")) {
+    if (typeof schema.additionalProperties !== "boolean") {
+      const sub = validateJsonSchemaDefinition(schema.additionalProperties, `${pathLabel}.additionalProperties`, depth + 1);
+      if (!sub.ok) errors.push(...sub.errors);
+    }
+  }
+  for (const combiner of ["anyOf", "oneOf", "allOf"] as const) {
+    if (Object.hasOwn(schema, combiner)) {
+      const list = schema[combiner];
+      if (!Array.isArray(list) || list.length === 0) {
+        errors.push(`${pathLabel}.${combiner}: must be a non-empty array`);
+      } else {
+        list.forEach((branch, idx) => {
+          const sub = validateJsonSchemaDefinition(branch, `${pathLabel}.${combiner}[${idx}]`, depth + 1);
+          if (!sub.ok) errors.push(...sub.errors);
+        });
+      }
+    }
+  }
+  return errors.length > 0 ? { ok: false, errors } : { ok: true };
+}
+
+function matchesSchemaType(value: unknown, typeName: string): boolean {
+  switch (typeName) {
+    case "null": return value === null;
+    case "boolean": return typeof value === "boolean";
+    case "string": return typeof value === "string";
+    case "number": return typeof value === "number" && Number.isFinite(value);
+    case "integer": return typeof value === "number" && Number.isInteger(value);
+    case "array": return Array.isArray(value);
+    case "object": return isPlainObject(value);
+    default: return true;
+  }
+}
+
+export function validateValueAgainstJsonSchema(
+  value: unknown,
+  schema: Record<string, unknown>,
+  pathLabel = "$"
+): { ok: true } | { ok: false; errors: string[] } {
+  const errors: string[] = [];
+
+  if (Object.hasOwn(schema, "const")) {
+    if (JSON.stringify(value) !== JSON.stringify(schema.const)) {
+      errors.push(`${pathLabel}: must equal ${JSON.stringify(schema.const)}`);
+    }
+  }
+  if (Array.isArray(schema.enum)) {
+    const encoded = JSON.stringify(value);
+    if (!schema.enum.some((item) => JSON.stringify(item) === encoded)) {
+      errors.push(`${pathLabel}: must be one of ${JSON.stringify(schema.enum)}`);
+    }
+  }
+  if (Object.hasOwn(schema, "type")) {
+    const allowed = Array.isArray(schema.type) ? (schema.type as string[]) : [String(schema.type)];
+    if (!allowed.some((t) => matchesSchemaType(value, t))) {
+      errors.push(`${pathLabel}: expected type ${allowed.join(" | ")}`);
+      return { ok: false, errors };
+    }
+  }
+  if (typeof value === "string") {
+    if (typeof schema.minLength === "number" && value.length < schema.minLength) {
+      errors.push(`${pathLabel}: string length must be >= ${schema.minLength}`);
+    }
+    if (typeof schema.maxLength === "number" && value.length > schema.maxLength) {
+      errors.push(`${pathLabel}: string length must be <= ${schema.maxLength}`);
+    }
+  }
+  if (typeof value === "number") {
+    if (typeof schema.minimum === "number" && value < schema.minimum) {
+      errors.push(`${pathLabel}: value must be >= ${schema.minimum}`);
+    }
+    if (typeof schema.maximum === "number" && value > schema.maximum) {
+      errors.push(`${pathLabel}: value must be <= ${schema.maximum}`);
+    }
+  }
+  if (Array.isArray(value)) {
+    if (typeof schema.minItems === "number" && value.length < schema.minItems) {
+      errors.push(`${pathLabel}: array length must be >= ${schema.minItems}`);
+    }
+    if (typeof schema.maxItems === "number" && value.length > schema.maxItems) {
+      errors.push(`${pathLabel}: array length must be <= ${schema.maxItems}`);
+    }
+    if (isPlainObject(schema.items)) {
+      for (let i = 0; i < value.length; i++) {
+        const sub = validateValueAgainstJsonSchema(value[i], schema.items, `${pathLabel}[${i}]`);
+        if (!sub.ok) errors.push(...sub.errors);
+      }
+    }
+  }
+  if (isPlainObject(value)) {
+    if (Array.isArray(schema.required)) {
+      for (const reqKey of schema.required) {
+        if (typeof reqKey === "string" && !Object.hasOwn(value, reqKey)) {
+          errors.push(`${pathLabel}: missing required property '${reqKey}'`);
+        }
+      }
+    }
+    const props = isPlainObject(schema.properties) ? schema.properties : {};
+    for (const [key, propVal] of Object.entries(value)) {
+      if (Object.hasOwn(props, key) && isPlainObject(props[key])) {
+        const sub = validateValueAgainstJsonSchema(propVal, props[key] as Record<string, unknown>, `${pathLabel}.${key}`);
+        if (!sub.ok) errors.push(...sub.errors);
+      } else if (schema.additionalProperties === false) {
+        errors.push(`${pathLabel}: unexpected property '${key}'`);
+      } else if (isPlainObject(schema.additionalProperties)) {
+        const sub = validateValueAgainstJsonSchema(propVal, schema.additionalProperties, `${pathLabel}.${key}`);
+        if (!sub.ok) errors.push(...sub.errors);
+      }
+    }
+  }
+  if (Array.isArray(schema.allOf)) {
+    for (const branch of schema.allOf) {
+      if (!isPlainObject(branch)) continue;
+      const sub = validateValueAgainstJsonSchema(value, branch, pathLabel);
+      if (!sub.ok) errors.push(...sub.errors);
+    }
+  }
+  if (Array.isArray(schema.anyOf) && schema.anyOf.length > 0) {
+    const matched = schema.anyOf.some((branch) => isPlainObject(branch) && validateValueAgainstJsonSchema(value, branch, pathLabel).ok);
+    if (!matched) errors.push(`${pathLabel}: value does not match any schema in anyOf`);
+  }
+  if (Array.isArray(schema.oneOf) && schema.oneOf.length > 0) {
+    const count = schema.oneOf.filter((branch) => isPlainObject(branch) && validateValueAgainstJsonSchema(value, branch, pathLabel).ok).length;
+    if (count !== 1) errors.push(`${pathLabel}: value must match exactly one schema in oneOf (matched ${count})`);
+  }
+
+  return errors.length > 0 ? { ok: false, errors } : { ok: true };
+}
+
+export function isReviewOutputShape(raw: unknown): raw is ReviewOutput {
+  return isPlainObject(raw) && typeof raw.verdict === "string" && typeof raw.summary === "string" && Array.isArray(raw.findings);
+}
+
+export function isDelegateOutputShape(raw: unknown): raw is DelegateOutput {
+  return (
+    isPlainObject(raw) &&
+    (raw.status === "completed" || raw.status === "blocked") &&
+    typeof raw.summary === "string" &&
+    Array.isArray(raw.modified_files) &&
+    Array.isArray(raw.tests_run) &&
+    Array.isArray(raw.open_issues)
+  );
+}
+
 export function validateReviewOutput(
   raw: unknown
 ): { ok: true; output: ReviewOutput; insufficient_evidence_ids: string[] } | { ok: false; errors: string[] } {
@@ -221,7 +438,7 @@ export function applyDispositions(
   if (run.command === "delegate" || run.command === "dispatch") {
     return { ok: false, errors: ["dispose applies only to review-plan and review-changes runs"] };
   }
-  if (!run.parsed_output || !("findings" in run.parsed_output)) {
+  if (!isReviewOutputShape(run.parsed_output)) {
     return { ok: false, errors: ["run has no parsed review findings to dispose"] };
   }
 

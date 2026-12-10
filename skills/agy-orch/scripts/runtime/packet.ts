@@ -82,6 +82,7 @@ export interface SteeringPromptContext {
   changedFilesSoFar: string[];
   message: string;
   rolePrompt: string | null;
+  customOutputSchema?: Record<string, unknown> | null;
 }
 
 function buildGovernanceLines(
@@ -91,7 +92,8 @@ function buildGovernanceLines(
   taskId: string,
   depth: number,
   isResume: boolean,
-  rolePrompt: string | null
+  rolePrompt: string | null,
+  customOutputSchema?: Record<string, unknown> | null
 ): string[] {
   const lines: string[] = [
     "SYSTEM GOVERNANCE & ANTI-RECURSION RULES:",
@@ -114,7 +116,11 @@ function buildGovernanceLines(
         "- RESUME REVIEW SCOPE: Verify whether prior unresolved blockers are resolved and check for regressions introduced by the new changes."
       );
     }
-    lines.push("- Respond with JSON matching the provided review output schema.");
+    if (customOutputSchema) {
+      lines.push("- Respond with JSON matching the custom output JSON Schema below.");
+    } else {
+      lines.push("- Respond with JSON matching the provided review output schema.");
+    }
   } else {
     const allowed = packet.scope?.allowed_paths ?? [];
     lines.push(
@@ -129,10 +135,17 @@ function buildGovernanceLines(
         "- RESUME DELEGATION SCOPE: Continue from the existing workspace state in this session, satisfy remaining acceptance_criteria or updated instructions directly, and do NOT redo completed work or widen scope."
       );
     }
-    lines.push("- Respond with JSON matching the provided delegate output schema.");
+    if (customOutputSchema) {
+      lines.push("- Respond with JSON matching the custom output JSON Schema below.");
+    } else {
+      lines.push("- Respond with JSON matching the provided delegate output schema.");
+    }
   }
 
   if (rolePrompt !== null) lines.push("", "=== ROLE INSTRUCTIONS (within the scope above) ===", rolePrompt.trimEnd());
+  if (customOutputSchema) {
+    lines.push("", "=== REQUIRED OUTPUT JSON SCHEMA ===", JSON.stringify(customOutputSchema, null, 2));
+  }
   return lines;
 }
 
@@ -143,9 +156,10 @@ export function buildExecutionPrompt(
   taskId: string,
   depth: number,
   isResume: boolean,
-  rolePrompt: string | null
+  rolePrompt: string | null,
+  customOutputSchema?: Record<string, unknown> | null
 ): string {
-  const lines = buildGovernanceLines(command, packet, runId, taskId, depth, isResume, rolePrompt);
+  const lines = buildGovernanceLines(command, packet, runId, taskId, depth, isResume, rolePrompt, customOutputSchema);
 
   lines.push(
     "",
@@ -187,7 +201,8 @@ export function buildSteeringPrompt(ctx: SteeringPromptContext): string {
     ctx.taskId,
     ctx.depth,
     true,
-    ctx.rolePrompt
+    ctx.rolePrompt,
+    ctx.customOutputSchema
   );
 
   lines.push(

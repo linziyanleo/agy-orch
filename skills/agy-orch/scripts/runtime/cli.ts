@@ -315,6 +315,8 @@ async function runCli(argv: string[]): Promise<void> {
           model: resolved.model,
           effort: resolved.effort,
           role_prompt_path: resolved.role_prompt?.path ?? null,
+          ...(resolved.config_sources.fields.prompt === "user" ? { role_prompt_text: resolved.role_prompt?.text ?? null } : {}),
+          ...(resolved.output_schema?.source === "user" ? { output_schema_source: "user" } : {}),
           timeout_sec: resolved.timeout_sec,
           max_rounds: resolved.max_rounds,
           backend_available: resolved.backend_profile?.available ?? false,

@@ -2,10 +2,15 @@ import fs from "node:fs";
 import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { killProcessGroup } from "./lock.ts";
-import { validateDelegateOutput, validateReviewOutput } from "./schema-validate.ts";
+import {
+  validateDelegateOutput,
+  validateReviewOutput,
+  validateValueAgainstJsonSchema,
+} from "./schema-validate.ts";
 import type {
   BackendProfile,
   CommandKind,
+  CustomStructuredOutput,
   DelegateOutput,
   DiscoveredBackend,
   DispatchOutput,
@@ -27,6 +32,7 @@ export interface BackendExecOptions {
   prompt: string;
   images?: string[];
   schemaPath: string;
+  customOutputSchema?: Record<string, unknown> | null;
   lastMessagePath: string;
   rawEventsPath: string;
   stderrPath: string;
@@ -45,7 +51,7 @@ export interface BackendExecResult {
   backend_session_id: string | null;
   failure_kind: FailureKind | null;
   failure_message: string | null;
-  parsed_output: ReviewOutput | DelegateOutput | DispatchOutput | null;
+  parsed_output: ReviewOutput | DelegateOutput | DispatchOutput | CustomStructuredOutput | null;
   insufficient_evidence_ids: string[];
 }
 
@@ -58,6 +64,7 @@ export function buildBackendArgs(opts: {
   prompt: string;
   images?: string[];
   schemaPath: string;
+  customOutputSchema?: Record<string, unknown> | null;
   lastMessagePath: string;
   resumeSessionId: string | null;
 }): string[] {
@@ -573,6 +580,34 @@ export async function executeBackend(opts: BackendExecOptions): Promise<BackendE
       failure_kind: "invalid_output_schema",
       failure_message: `Output is not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
       parsed_output: null,
+      insufficient_evidence_ids: [],
+    };
+  }
+
+  if (opts.customOutputSchema) {
+    const validated = validateValueAgainstJsonSchema(parsedJson, opts.customOutputSchema);
+    if (!validated.ok) {
+      return {
+        ok: false,
+        timed_out: false,
+        exit_code: exitInfo.code,
+        signal: exitInfo.signal,
+        backend_session_id: sessionId,
+        failure_kind: "invalid_output_schema",
+        failure_message: `Output failed custom role schema validation: ${validated.errors.join("; ")}`,
+        parsed_output: null,
+        insufficient_evidence_ids: [],
+      };
+    }
+    return {
+      ok: true,
+      timed_out: false,
+      exit_code: exitInfo.code,
+      signal: exitInfo.signal,
+      backend_session_id: sessionId,
+      failure_kind: null,
+      failure_message: null,
+      parsed_output: parsedJson as CustomStructuredOutput,
       insufficient_evidence_ids: [],
     };
   }

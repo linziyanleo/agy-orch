@@ -2,12 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   BUNDLED_BACKENDS_DIR,
+  BUNDLED_SCHEMAS_DIR,
   MODEL_CONFIG_PATH,
   ensureDir,
   getUserBackendsDir,
   getUserConfigPath,
 } from "./paths.ts";
-import { COMMAND_ROLES, loadSkillRoles, readRolePrompt } from "./model-config.ts";
+import { COMMAND_ROLES, ModelConfigError, loadSkillRoles, readRolePrompt } from "./model-config.ts";
+import { validateJsonSchemaDefinition } from "./schema-validate.ts";
 import type {
   BackendProfile,
   CommandKind,
@@ -195,7 +197,17 @@ function mergeRole(
       else if (key !== "backend" && layer[key] === null) delete fieldSources[key];
     }
   }
-  return { ...role, prompt: skill.prompt, field_sources: fieldSources };
+  const userPromptText = Object.hasOwn(user, "prompt_text") ? user.prompt_text : undefined;
+  const userOutputSchema = Object.hasOwn(user, "output_schema") ? user.output_schema : undefined;
+  const userDescription = typeof user.description === "string" ? user.description : undefined;
+  return {
+    ...role,
+    prompt: skill.prompt,
+    ...(userDescription !== undefined ? { description: userDescription } : {}),
+    ...(userPromptText !== undefined ? { prompt_text: userPromptText } : {}),
+    ...(userOutputSchema !== undefined ? { output_schema: userOutputSchema } : {}),
+    field_sources: fieldSources,
+  };
 }
 
 export function loadMergedConfig(cwd?: string, skillRoles = loadSkillRoles()): ResolvedConfig {
@@ -265,6 +277,10 @@ export interface ResolvedRunSettings {
   max_rounds: number;
   backend_profile: DiscoveredBackend | null;
   role_prompt: ReturnType<typeof readRolePrompt> | null;
+  output_schema:
+    | { source: "user"; schema: Record<string, unknown> }
+    | { source: "skill"; path: string }
+    | null;
   config_sources: ResolvedConfig["sources"] & {
     fields: Record<RoleField | "prompt", RoleLayer | "cli" | "env" | "backend_profile" | "harness_default" | "dispatch">;
   };
@@ -303,7 +319,49 @@ export function resolveRunSettings(input: ResolveRunInput): ResolvedRunSettings 
   const effort = select("effort", envEffort);
   const promptRole = Object.hasOwn(skillRoles, role) ? role : defaultRole;
   const promptRef = skillRoles[promptRole].prompt;
-  const rolePrompt = input.command !== "dispatch" && promptRef !== null ? readRolePrompt(promptRole, promptRef) : null;
+  let rolePrompt: ReturnType<typeof readRolePrompt> | null = null;
+  let promptSource: RoleLayer | "dispatch" = "skill";
+  if (input.command === "dispatch") {
+    rolePrompt = null;
+    promptSource = "dispatch";
+  } else if (Object.hasOwn(roleCfg, "prompt_text") && roleCfg.prompt_text !== undefined) {
+    if (roleCfg.prompt_text === null) {
+      rolePrompt = null;
+      promptSource = "user";
+    } else if (typeof roleCfg.prompt_text === "string" && roleCfg.prompt_text.trim().length > 0) {
+      rolePrompt = {
+        path: `${merged.sources.user_config_path}#roles.${role}.prompt_text`,
+        text: roleCfg.prompt_text,
+      };
+      promptSource = "user";
+    } else {
+      rolePrompt = promptRef !== null ? readRolePrompt(promptRole, promptRef) : null;
+      promptSource = "skill";
+    }
+  } else {
+    rolePrompt = promptRef !== null ? readRolePrompt(promptRole, promptRef) : null;
+    promptSource = "skill";
+  }
+
+  let outputSchema: ResolvedRunSettings["output_schema"] = null;
+  if (input.command !== "dispatch") {
+    if (roleCfg.output_schema !== undefined && roleCfg.output_schema !== null) {
+      const check = validateJsonSchemaDefinition(roleCfg.output_schema);
+      if (!check.ok) {
+        throw new ModelConfigError(`Invalid output_schema for role '${role}': ${check.errors.join("; ")}`);
+      }
+      outputSchema = { source: "user", schema: roleCfg.output_schema };
+    } else {
+      outputSchema = {
+        source: "skill",
+        path: path.join(
+          BUNDLED_SCHEMAS_DIR,
+          input.command === "delegate" ? "delegate-output.schema.json" : "review-output.schema.json"
+        ),
+      };
+    }
+  }
+
   const timeout_sec =
     input.timeout_sec ??
     envTimeout ??
@@ -321,13 +379,14 @@ export function resolveRunSettings(input: ResolveRunInput): ResolvedRunSettings 
     max_rounds,
     backend_profile: backendDiscovered,
     role_prompt: rolePrompt,
+    output_schema: outputSchema,
     config_sources: {
       ...merged.sources,
       fields: {
         backend: input.backend != null ? "cli" : envBackend ? "env" : roleCfg.field_sources.backend,
         model: model.source,
         effort: effort.source,
-        prompt: input.command === "dispatch" ? "dispatch" : "skill",
+        prompt: promptSource,
       },
     },
   };

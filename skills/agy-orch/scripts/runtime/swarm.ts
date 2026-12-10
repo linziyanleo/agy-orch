@@ -1,5 +1,9 @@
 import fs from "node:fs";
-import { getUnresolvedBlockingFindings } from "./schema-validate.ts";
+import {
+  getUnresolvedBlockingFindings,
+  isDelegateOutputShape,
+  isReviewOutputShape,
+} from "./schema-validate.ts";
 import type { RunLiveActivity, RunRecord, SwarmPostPayload } from "./types.ts";
 
 export function asObject(value: unknown): Record<string, unknown> | undefined {
@@ -147,7 +151,7 @@ export function formatSwarmPost(
 
   const output = run.parsed_output;
   if (output) {
-    if ("text" in output) {
+    if ("text" in output && typeof output.text === "string") {
       if (output.text.replace(/\s+/g, " ").trim().length > 160) {
         summaryTruncated = true;
       }
@@ -155,20 +159,28 @@ export function formatSwarmPost(
       if (run.changed_files.length > 0 && !run.boundary_violation) {
         addList("Changed files", run.changed_files);
       }
-    } else {
+    } else if (isReviewOutputShape(output)) {
       if (output.summary.replace(/\s+/g, " ").trim().length > 160) {
         summaryTruncated = true;
       }
       lines.push(compactText(output.summary));
-      if ("findings" in output) {
-        const unresolved = getUnresolvedBlockingFindings(output.findings, run.dispositions);
-        unresolvedCount = unresolved.length;
-        addList("Blocking findings", unresolved.map((finding) => `${finding.id} ${finding.title}`));
-      } else {
-        addList("Modified files", output.modified_files);
-        addList("Tests run", output.tests_run);
-        if (output.open_issues.length) addList("Open issues", output.open_issues);
+      const unresolved = getUnresolvedBlockingFindings(output.findings, run.dispositions);
+      unresolvedCount = unresolved.length;
+      addList("Blocking findings", unresolved.map((finding) => `${finding.id} ${finding.title}`));
+    } else if (isDelegateOutputShape(output)) {
+      if (output.summary.replace(/\s+/g, " ").trim().length > 160) {
+        summaryTruncated = true;
       }
+      lines.push(compactText(output.summary));
+      addList("Modified files", output.modified_files);
+      addList("Tests run", output.tests_run);
+      if (output.open_issues.length) addList("Open issues", output.open_issues);
+    } else {
+      const raw = typeof output.summary === "string" ? output.summary : JSON.stringify(output);
+      if (raw.replace(/\s+/g, " ").trim().length > 160) {
+        summaryTruncated = true;
+      }
+      lines.push(compactText(raw));
     }
   }
 
@@ -196,7 +208,7 @@ export function formatSwarmPost(
   ) {
     lines.push(`Details · agy-orch result --run-id ${run.run_id} --stderr-tail 40`);
   } else if (
-    (output && "findings" in output && output.findings.length > 0) ||
+    (output && isReviewOutputShape(output) && output.findings.length > 0) ||
     summaryTruncated ||
     listTruncated
   ) {
