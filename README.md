@@ -15,7 +15,7 @@
 Call any CLI agent you need from Antigravity to review plans, catch subtle bugs, and run bounded fixes, with a native **Codex Workbench (`Codex工作台`)** Sidecar UI and an Antigravity **Settings → Models** configuration & zero-restart hot-update card. Uses Codex by default.
 
 Antigravity handles UI, product framing, and user decisions well, while bringing in a second agent with a fresh context helps catch state races, permission bugs, and tricky backend logic. `agy-orch` ships as both an Antigravity Skill and a native Sidecar UI Plugin:
-- **Native `Codex工作台` Sidecar (`AUX_PANE` + `SIDEBAR`)**: Watch live `/agy-orch` Skill runs, JSONL event streams, unified diffs, and inline Findings disposition; click **Takeover** (`thread/resume`) to continue any Codex run interactively or start fresh Codex CLI sessions directly in the panel (live `codex app-server` `model/list` + `config/read` defaults, interactive approvals, mid-turn Steer & Interrupt).
+- The native Codex Workbench opens beside an Antigravity conversation or in the sidebar. It shows Skill runs, review findings and pending Codex approvals. Open a task to inspect its events and diff, or continue an eligible Codex session with **Takeover**.
 - **Antigravity Settings → Models card & Zero-Restart Hot-Update**: Configure `reviewer` / `implementer` / `dispatcher` and custom roles (models, prompts, output schemas) and run **Check Update / Hot Update** directly from Antigravity's Settings → Models view or the panel's `⚙ Settings` tab without restarting the host app.
 
 <p align="center">
@@ -31,6 +31,26 @@ Copy and send this prompt to your AI Agent (Antigravity / Claude Code / Codex / 
 > 1. `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs install` (links and enables the Antigravity plugin + `Codex工作台` Sidecar and initializes user config);
 > 2. `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs doctor` and report `plugin.enabled`, `codex.available`, `sidecar.running`, and `cdp.available`;
 > 3. Do not kill or restart Antigravity if running inside an active Antigravity session; let me know I can use **Settings → Models** or **Codex工作台 → ⚙ Settings** anytime for zero-restart hot updates.
+
+## Inside the Codex Workbench
+
+**Needs attention** brings unresolved findings and pending approvals to the top. Select an item to open the review or the conversation that needs a decision. Press `/` to search recent runs by title or ID, or narrow the list by scope and command.
+
+![Wide workbench showing a task queue on the left, execution events in the center and a review finding with evidence and disposition controls on the right](assets/screenshots/workbench-review.png)
+
+The screenshot shows the plugin with test data. In a narrow pane, a task opens on its own. At 900 px the list stays beside the detail view. At 1240 px review findings get a separate column. Filter by unresolved or originally blocking findings, open the cited file, and save one decision at a time. Each finding keeps its own disposition history.
+
+New Codex conversations use defaults from the local app-server. Use Steer to add instructions while a turn is running, or interrupt the turn. Each conversation keeps its own message draft while the panel is open. Before sending a run summary or reply back to the host conversation, select the sections to share, edit the text and preview the message.
+
+### Model picker design sample
+
+The screenshots below show an interactive prototype with an example catalog. Open the [HTML sample](docs/design/model-config-picker.html) locally to try it. The installed panel currently uses its configuration selectors and reads available Codex models from the local app-server.
+
+- **Codex Chat** lets you search by model name or ID, mark favorites and choose a supported reasoning effort. Service tier, sandbox and approval policy are in the same panel. Apply keeps the selection for the sample conversation. Cancel discards the edit.
+- **Reviewer** adds backend selection, inherited defaults and custom model IDs. Changes apply to the example role draft.
+
+<a href="assets/screenshots/model-picker-chat.png"><img src="assets/screenshots/model-picker-chat.png" alt="Chat picker prototype in dark mode with reasoning effort, sandbox and approval choices" width="48%" /></a>
+<a href="assets/screenshots/model-picker-role.png"><img src="assets/screenshots/model-picker-role.png" alt="Reviewer picker prototype in light mode with backend icons, inherited defaults and a custom model option" width="48%" /></a>
 
 ## Why agy-orch works better than a shell wrapper
 

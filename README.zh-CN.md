@@ -17,7 +17,7 @@
 在 Antigravity 里按需调用任意本机 CLI Agent 审方案、查 Bug、改局部代码，并提供原生的 **Codex工作台** 面板与 **系统设置 → 模型配置** 热更新面板（默认接入 Codex）。
 
 Antigravity 擅长界面、需求梳理和与你对齐方向，引入一个干净上下文的外部 Agent 更擅长抓并发竞态、鉴权漏洞和复杂逻辑缺陷。`agy-orch` 既是 Antigravity Skill，也是原生 Sidecar UI 插件：
-- **右侧/侧边栏「Codex工作台」**：实时查看 `/agy-orch` 派出的 Codex 会话、JSONL 事件流、改动 Diff、Findings 在线裁决，支持一键**接管续聊**或在面板内直接发起交互式 Codex 会话（动态读取本机 `codex app-server` 模型列表与默认配置，支持命令/文件审批、运行中 Steer 插话与急停）。
+- 原生「Codex工作台」可以在对话右侧或侧边栏打开，集中显示 Skill 任务、审阅意见和待审批的 Codex 请求。打开任务即可查看执行动态和改动 Diff，有可恢复会话的 Codex 任务可以接管续聊。
 - **系统设置 → 模型配置内嵌卡片**：支持在 Antigravity「系统设置 → 模型配置」及插件 `⚙ 设置` 页直接配置 `reviewer` / `implementer` / `dispatcher` 及自定义角色（模型路由、提示词与输出 Schema），并一键**检查更新与零重启热更新**（无需关闭客户端）。
 
 <p align="center">
@@ -33,6 +33,26 @@ Antigravity 擅长界面、需求梳理和与你对齐方向，引入一个干�
 > 1. `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs install`（自动软链安装 Antigravity 插件与 `Codex工作台` Sidecar、启用插件并初始化用户配置）；
 > 2. `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs doctor` 检查 `plugin.enabled`、`codex.available`、`sidecar.running` 和 `cdp.available`；
 > 3. 如果当前正在 Antigravity 内对话，请勿强杀客户端；向我汇报体检结果，并提示我可以随时在 **「系统设置 → 模型配置」** 或 **「Codex工作台 → ⚙ 设置」** 中点击「检查更新 / 立即热更新」完成零重启升级。
+
+## Codex 工作台怎么用
+
+「需要处理」把未解阻塞和待审批请求放在最前面。点一条就能进入对应的审阅或对话。查历史任务时，按 `/` 搜索任务名或运行编号，也可以按范围和指令筛选。
+
+![宽屏工作台，左侧为任务队列，中间为执行动态，右侧为审阅意见、证据和裁决选项](assets/screenshots/workbench-review.png)
+
+上图为正式插件使用测试数据的画面。在窄侧栏里点开任务会进入详情页。面板宽度达到 900 像素时，列表和详情并排。达到 1240 像素时，审阅意见在右侧独立显示。可以筛选「未解阻塞」或「原始阻塞」，打开证据文件，再逐条保存裁决。每条意见都有自己的裁决记录。
+
+新建 Codex 对话会读取本机 app-server 的默认配置。运行中可以插话补充要求，也可以中止当前轮次。在面板内切换对话，各自的输入草稿会保留。把任务摘要或回复发回主对话前，可以勾选要分享的段落、编辑内容，并预览最终发送的文本。
+
+### 模型选择器交互样稿
+
+下面两张图来自使用示例模型目录的交互样稿。下载 [HTML 样稿](docs/design/model-config-picker.html) 后可以在本地浏览器试用。当前安装版仍使用配置选择器，Codex 模型列表来自本机 app-server。
+
+- **Codex 对话**支持按模型名或 ID 搜索、收藏，以及选择当前模型支持的推理强度。同一面板里可以调整服务档位、沙箱和审批策略。「应用」保留本次示例配置，「取消」放弃修改。
+- **Reviewer 角色**可以通过图标切换后端，选择跟随后端默认值，或填写自定义模型 ID。修改会进入示例角色草稿。
+
+<a href="assets/screenshots/model-picker-chat.png"><img src="assets/screenshots/model-picker-chat.png" alt="深色对话选择器样稿，展示推理强度、沙箱和审批策略" width="48%" /></a>
+<a href="assets/screenshots/model-picker-role.png"><img src="assets/screenshots/model-picker-role.png" alt="浅色 Reviewer 选择器样稿，展示后端图标、跟随默认和自定义模型入口" width="48%" /></a>
 
 ## 为什么比直接写脚本调外部 Agent 好用
 
