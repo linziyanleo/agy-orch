@@ -263,9 +263,18 @@ if (process.argv.includes("--version")) {
 }
 `);
   fs.chmodSync(fake, 0o755);
+  const fakeAgy = path.join(home, "agy.mjs");
+  write(fakeAgy, `#!${process.execPath}
+if (process.argv.includes("--help")) {
+  console.log("  --effort  Reasoning effort (none|low|medium|high|xhigh|max)");
+} else if (process.argv.includes("models")) {
+  process.stdout.write("\\r⠋ Fetching available models...\\rgemini-4-neon-xhigh\\tGemini 4 Neon (XHigh)\\nclaude-opus-5-5-high  Claude Opus 5.5 (High)\\n");
+}
+`);
+  fs.chmodSync(fakeAgy, 0o755);
   write(config, '{"defaults":{"max_rounds":8},"roles":{"reviewer":{"agent":"keep","model":"old-model"},"custom":{"backend":"codex"}},"other":{"kept":true}}\n');
   const panel = createPanelServer({ token: "panel-token", settingsToken: "settings-token", codexBinaryPath: fake,
-    isStandalone: true });
+    agyBinaryPath: fakeAgy, isStandalone: true });
   const port = await panel.listen();
   t.after(() => panel.close());
   const base = `http://127.0.0.1:${port}`;
@@ -284,6 +293,10 @@ if (process.argv.includes("--version")) {
   assert.ok(result.backends.some((b: { name: string }) => b.name === "codex"));
   assert.equal(result.models[0].id, "live-test-model");
   assert.equal(result.defaults.effort, "ultra");
+  assert.equal(result.catalogs.codex.models[0].id, "live-test-model");
+  assert.equal(result.catalogs.agy.available, true);
+  assert.equal(result.catalogs.agy.models[0].id, "gemini-4-neon-xhigh");
+  assert.deepEqual(result.catalogs.agy.efforts, ["none", "low", "medium", "high", "xhigh", "max"]);
 
   assert.equal((await fetch(`${endpoint}?token=panel-token`)).status, 401);
   assert.equal((await fetch(`${base}/api/system/update-status`, { headers: { Origin: origin } })).status, 401);

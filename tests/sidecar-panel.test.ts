@@ -356,8 +356,24 @@ test("sidecar panel: auth, Phase 1 runs/events/diff/dispose, and Phase 2 app-ser
   const paneRes = await fetch(`${base}/pane`);
   assert.equal(paneRes.status, 200);
   const paneHtml = await paneRes.text();
-  assert.match(paneHtml, /Codex工作台/);
+  assert.match(paneHtml, /Codex Workbench/);
+  assert.match(paneHtml, /\/i18n\.js/);
   assert.doesNotMatch(paneHtml, /type="module"/);
+
+  const i18nRes = await fetch(`${base}/i18n.js`);
+  assert.equal(i18nRes.status, 200);
+  const i18nCode = await i18nRes.text();
+  assert.match(i18nCode, /Codex工作台/);
+  assert.match(i18nCode, /Codex Workbench/);
+  const i18nBox: { agyOrchI18n?: { normalizeLang: (s: string) => string | null; t: (l: string, k: string) => string } } = {};
+  new Function("globalThis", i18nCode)(i18nBox);
+  assert.equal(i18nBox.agyOrchI18n?.normalizeLang("zh-CN"), "zh-CN");
+  assert.equal(i18nBox.agyOrchI18n?.normalizeLang("zh-TW"), "zh-CN");
+  assert.equal(i18nBox.agyOrchI18n?.normalizeLang("en-US"), "en");
+  assert.equal(i18nBox.agyOrchI18n?.normalizeLang("ja-JP"), "en");
+  assert.equal(i18nBox.agyOrchI18n?.normalizeLang("fr"), "en");
+  assert.equal(i18nBox.agyOrchI18n?.t("zh-CN", "appTitle"), "Codex工作台");
+  assert.equal(i18nBox.agyOrchI18n?.t("ja", "appTitle"), "Codex Workbench");
 
   const badTokenGet = await fetch(`${base}/api/runs`, { headers: { "X-Sidecar-Token": "wrong-token" } });
   assert.equal(badTokenGet.status, 401);
@@ -368,10 +384,12 @@ test("sidecar panel: auth, Phase 1 runs/events/diff/dispose, and Phase 2 app-ser
   const capRes = await fetch(`${base}/api/capabilities`, { headers: authHeaders });
   assert.equal(capRes.status, 200);
   const capJson = (await capRes.json()) as {
+    uiLang: string;
     models: Array<{ id: string; serviceTiers?: Array<{ id: string }> }>;
     defaults: { model: string; effort: string; sandbox: string; approvalPolicy: string; serviceTier: string };
     options: { sandboxes: unknown[]; approvalPolicies: unknown[] };
   };
+  assert.ok(capJson.uiLang === "zh-CN" || capJson.uiLang === "en");
   assert.equal(capJson.defaults.model, "gpt-6.2-sol");
   assert.equal(capJson.defaults.effort, "ultra");
   assert.equal(capJson.defaults.sandbox, "workspace-write");

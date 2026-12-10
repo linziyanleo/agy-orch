@@ -27,6 +27,7 @@ const BIND_HOST = "127.0.0.1";
 
 const STATIC_ASSETS = {
   "/styles.css": { file: "styles.css", type: "text/css; charset=utf-8" },
+  "/i18n.js": { file: "i18n.js", type: "application/javascript; charset=utf-8" },
   "/app.js": { file: "app.js", type: "application/javascript; charset=utf-8" },
   "/role-form.js": { file: "role-form.js", type: "application/javascript; charset=utf-8" },
 };
@@ -36,7 +37,7 @@ function readWebAsset(filename) {
 }
 
 function getWebAssetVersion() {
-  const parts = ["index.html", "styles.css", "app.js", "role-form.js"].map((name) => {
+  const parts = ["index.html", "styles.css", "i18n.js", "app.js", "role-form.js"].map((name) => {
     try {
       const st = fs.statSync(path.join(WEB_DIR, name));
       return `${name}:${Math.floor(st.mtimeMs)}:${st.size}`;
@@ -130,6 +131,7 @@ export function createPanelServer({
   defaultConversationId = "",
   defaultWorkspace = "",
   codexBinaryPath,
+  agyBinaryPath = "",
   onHotReload = null,
 } = {}) {
   const runStore = new RunStore();
@@ -152,6 +154,7 @@ export function createPanelServer({
     bootId,
     startedAt,
     pluginRoot: PLUGIN_ROOT,
+    agyBinaryPath,
     getAssetVersion: getWebAssetVersion,
     requestHotReload: onHotReload,
   });
@@ -302,8 +305,8 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
     }
 
     // Zero-restart hot-retire when backend files change on disk (matches chuanban-token-analytics)
-    const watchedFiles = ["main.mjs", "api-router.mjs", "run-store.mjs", "codex-rpc.mjs", "codex-supervisor.mjs",
-      "settings-bridge.mjs", "settings-inject.js", "role-settings.mjs", "web/role-form.js", "../../scripts/install.mjs"].map(
+    const watchedFiles = ["main.mjs", "api-router.mjs", "agy-models.mjs", "run-store.mjs", "codex-rpc.mjs", "codex-supervisor.mjs",
+      "settings-bridge.mjs", "settings-inject.js", "role-settings.mjs", "web/i18n.js", "web/role-form.js", "../../scripts/install.mjs"].map(
       (f) => path.join(__dirname, f)
     );
     const readSig = () =>

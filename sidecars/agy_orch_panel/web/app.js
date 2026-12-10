@@ -1,8 +1,37 @@
 /**
- * Codex工作台 (agy-orch Native Sidecar Panel Frontend · Phase 1 + Phase 2 + Hot-Update)
+ * Codex Workbench (agy-orch Native Sidecar Panel Frontend · Phase 1 + Phase 2 + Settings/Hot-Update)
  * Classic IIFE script (compatible with Antigravity plugin:// & SafeContentFrame webviews).
  */
 (() => {
+  const i18n = globalThis.agyOrchI18n || {
+    normalizeLang: (v) => (typeof v === "string" && v.trim().toLowerCase().startsWith("zh") ? "zh-CN" : "en"),
+    detectInitialLang: () => "en",
+    t: (_lang, key) => key,
+    formatRelTime: () => "",
+  };
+
+  let currentLang = i18n.detectInitialLang();
+  const tr = (key, vars) => i18n.t(currentLang, key, vars);
+
+  function syncDocumentLang() {
+    document.documentElement.lang = currentLang;
+    document.title = tr("appTitle");
+  }
+  syncDocumentLang();
+
+  // Compact inline SVG icon set
+  const ICONS = {
+    settings: '<svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+    refresh: '<svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>',
+    close: '<svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>',
+    plus: '<svg class="ic xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+    back: '<svg class="ic xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>',
+    chevronDown: '<svg class="ic xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
+    chevronUp: '<svg class="ic xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg>',
+    cube: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>',
+    chat: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+  };
+
   const showFatalError = (label, err) => {
     const root = document.getElementById("app");
     if (!root) return;
@@ -11,10 +40,10 @@
       <div style="padding:16px;font-family:var(--ao-font,sans-serif)">
         <div class="banner error">
           <div class="banner-body">
-            <strong>Codex工作台 加载异常（${String(label)}）</strong>
-            <pre class="code-pre" style="margin-top:8px">${String(msg).replace(/</g, "&lt;")}</pre>
+            <strong>${esc(tr("loadErrorTitle"))} (${esc(label)})</strong>
+            <pre class="code-pre" style="margin-top:8px">${esc(msg)}</pre>
             <div class="banner-actions">
-              <button type="button" class="btn sm primary" onclick="location.reload()">重新加载</button>
+              <button type="button" class="btn sm primary" onclick="location.reload()">${esc(tr("reloadPage"))}</button>
             </div>
           </div>
         </div>
@@ -24,11 +53,11 @@
 
   window.addEventListener("error", (ev) => {
     if (!document.querySelector(".topbar, .workspace-grid")) {
-      showFatalError("脚本错误", ev.error || ev.message);
+      showFatalError(tr("scriptError"), ev.error || ev.message);
     }
   });
   window.addEventListener("unhandledrejection", (ev) => {
-    console.warn("[Codex工作台] unhandledrejection:", ev.reason);
+    console.warn("[Codex Workbench] unhandledrejection:", ev.reason);
   });
 
   const sidecar = window.sidecar || {
@@ -44,12 +73,12 @@
     },
     ui: {
       toggleAuxPane: () => {},
-      setTabTitle: (t) => { document.title = t || "Codex工作台"; },
+      setTabTitle: (t) => { document.title = t || tr("appTitle"); },
     },
   };
 
   // =========================================================================
-  // Theme Sync with Antigravity Host (official theme-change + Chuanban ag-sidecar-theme)
+  // Theme & Language Sync with Antigravity Host
   // =========================================================================
   function clearPreloadInlineBody() {
     if (!document.body) return;
@@ -88,6 +117,20 @@
     }
   }
 
+  let roleForm = null;
+  let roleFormCtrl = null;
+
+  function applyHostLang(nextRaw) {
+    const next = i18n.normalizeLang(nextRaw);
+    if (!next || next === currentLang) return false;
+    currentLang = next;
+    syncDocumentLang();
+    roleFormCtrl?.setLang?.(currentLang);
+    state.lastTabTitle = undefined;
+    syncHostTabTitle();
+    return true;
+  }
+
   window.addEventListener("message", (ev) => {
     const msg = ev?.data;
     if (!msg || typeof msg !== "object") return;
@@ -111,6 +154,10 @@
       const rawPol = String(body.themeType || body.theme || msg.themeType || "").toLowerCase();
       const explicit = rawPol.includes("dark") ? "dark" : rawPol.includes("light") ? "light" : null;
       requestAnimationFrame(() => syncThemeLuminance(explicit));
+      const langCandidate = body.uiLang || body.lang || body.locale || msg.uiLang || msg.lang;
+      if (langCandidate && applyHostLang(langCandidate)) {
+        render();
+      }
     }
   });
 
@@ -143,17 +190,7 @@
   }
 
   function relTime(iso) {
-    if (!iso) return "";
-    const ms = Date.now() - Date.parse(iso);
-    if (!Number.isFinite(ms)) return "";
-    const s = Math.max(0, Math.floor(ms / 1000));
-    if (s < 5) return "刚刚";
-    if (s < 60) return `${s}s 前`;
-    const m = Math.floor(s / 60);
-    if (m < 60) return `${m}m 前`;
-    const h = Math.floor(m / 60);
-    if (h < 24) return `${h}h 前`;
-    return `${Math.floor(h / 24)}d 前`;
+    return i18n.formatRelTime(currentLang, iso);
   }
 
   function shortPath(p) {
@@ -201,7 +238,10 @@
       if (cbMatch) {
         if (inList) { out.push("</ul>"); inList = false; }
         const { lang, code } = codeBlocks[Number(cbMatch[1])];
-        out.push(`<pre><code class="lang-${esc(lang)}">${esc(code)}</code></pre>`);
+        const encoded = encodeURIComponent(code);
+        out.push(
+          `<div class="code-block-wrap"><div class="code-block-bar"><span>${esc(lang || "code")}</span><button type="button" class="btn xs ghost" data-copy-code="${esc(encoded)}">${esc(tr("copyCode"))}</button></div><pre><code class="lang-${esc(lang)}">${esc(code)}</code></pre></div>`
+        );
         continue;
       }
       if (!line.trim()) {
@@ -230,7 +270,7 @@
 
   function renderDiffHtml(unifiedDiff) {
     if (!unifiedDiff || !unifiedDiff.trim()) {
-      return `<div class="diff-line meta">(无差异内容或当前工作区干净)</div>`;
+      return `<div class="diff-line meta">${esc(tr("noDiffContent"))}</div>`;
     }
     return unifiedDiff
       .split("\n")
@@ -286,7 +326,7 @@
     conversationId: sidecar.conversationId || "",
     workspaceUris: [],
 
-    // Top domain: 'runs' (Phase 1) | 'codex' (Phase 2) | 'settings' (设置与热更新)
+    // Top domain: 'runs' (Phase 1) | 'codex' (Phase 2) | 'settings'
     domain: "runs",
 
     // Capabilities, health & hot-update tracking
@@ -346,7 +386,6 @@
     newThreadModalOpen: false,
     shareModal: null,
   };
-  let roleForm = null;
 
   // =========================================================================
   // Data Fetching & Adaptive Polling
@@ -424,6 +463,7 @@
   async function loadCapabilities() {
     try {
       state.capabilities = await apiJson("/api/capabilities");
+      if (state.capabilities.uiLang) applyHostLang(state.capabilities.uiLang);
       if (!state.initialBootId && state.capabilities.bootId) {
         state.initialBootId = state.capabilities.bootId;
       }
@@ -451,10 +491,10 @@
       if (out.codexAppServer) state.capabilities.codexAppServer = out.codexAppServer;
       syncDraftFromCapabilities(state.capabilities);
       if (forceRefresh) {
-        showToast(`已刷新 ${state.capabilities.models.length} 个可用模型`, "success");
+        showToast(tr("modelsRefreshed", { n: state.capabilities.models.length }), "success");
       }
     } catch (err) {
-      if (forceRefresh) showToast(`刷新模型列表失败: ${err.message}`, "error");
+      if (forceRefresh) showToast(tr("modelsRefreshFailed", { msg: err.message }), "error");
     } finally {
       state.loadingModels = false;
       render();
@@ -466,15 +506,16 @@
     render();
     try {
       state.updateStatus = await apiJson(`/api/system/update-status${fetchRemote ? "?fetch=1" : ""}`);
+      if (state.updateStatus?.uiLang) applyHostLang(state.updateStatus.uiLang);
       if (fetchRemote) {
         const g = state.updateStatus?.git;
-        if (g?.fetchError) showToast(`检查更新失败: ${g.fetchError}`, "error");
-        else if (!g?.remoteName) showToast("当前安装没有 Git 上游", "info");
-        else if (g.hasRemoteUpdate) showToast("检测到上游更新", "success");
-        else showToast("当前已是最新版本", "success");
+        if (g?.fetchError) showToast(tr("checkFailed", { msg: g.fetchError }), "error");
+        else if (!g?.remoteName) showToast(tr("msgNoUpstream"), "info");
+        else if (g.hasRemoteUpdate) showToast(tr("msgUpdateAvailable"), "success");
+        else showToast(tr("msgUpToDate"), "success");
       }
     } catch (err) {
-      showToast(`检查更新失败: ${err.message}`, "error");
+      showToast(tr("checkFailed", { msg: err.message }), "error");
     } finally {
       state.checkingUpdate = false;
       render();
@@ -482,7 +523,7 @@
   }
 
   async function waitForBackendRespawnAndReload(previousBootId) {
-    state.hotUpdateMsg = "Sidecar 正在零重启原地重载，等待新进程就绪…";
+    state.hotUpdateMsg = tr("msgWaitingRespawn");
     render();
     const deadline = Date.now() + 18_000;
     while (Date.now() < deadline) {
@@ -490,7 +531,7 @@
       try {
         const health = await fetch("/api/health", { cache: "no-store" }).then((response) => response.json());
         if (health?.ok && (!previousBootId || health.bootId !== previousBootId)) {
-          state.hotUpdateMsg = "新版本后端已就绪，正在刷新界面…";
+          state.hotUpdateMsg = tr("msgReloadReady");
           render();
           setTimeout(() => location.reload(), 200);
           return;
@@ -501,14 +542,14 @@
     }
     state.hotUpdating = false;
     state.hotUpdateMsg = "";
-    showToast("等待超时，请手动点击刷新或重新打开面板", "error");
+    showToast(tr("msgReloadTimeout"), "error");
     render();
   }
 
   async function handleHotReload({ force = false } = {}) {
     if (state.hotUpdating) return;
     state.hotUpdating = true;
-    state.hotUpdateMsg = "正在触发热重载…";
+    state.hotUpdateMsg = tr("msgReloading");
     render();
     try {
       const out = await apiJson("/api/system/hot-reload", {
@@ -531,20 +572,20 @@
   async function handleHotUpdate({ force = false } = {}) {
     if (state.hotUpdating) return;
     state.hotUpdating = true;
-    state.hotUpdateMsg = "正在检查并拉取最新代码…";
+    state.hotUpdateMsg = tr("msgPullingUpdate");
     render();
     try {
       const out = await apiJson("/api/system/hot-update", {
         method: "POST",
         body: JSON.stringify({ force }),
       });
-      showToast(out.pulled ? "已拉取上游提交" : "当前提交已同步", "success");
+      showToast(out.pulled ? tr("msgPulled") : tr("msgSynced"), "success");
       if (out.restarting) {
         await waitForBackendRespawnAndReload(out.previousBootId || state.initialBootId);
       } else if (out.reloadDeferred) {
         state.hotUpdating = false;
         state.hotUpdateMsg = "";
-        showToast("当前有活跃操作，热重载已推迟", "info");
+        showToast(tr("msgReloadDeferred"), "info");
         await loadUpdateStatus();
       } else {
         location.reload();
@@ -622,15 +663,16 @@
 
   function syncHostTabTitle() {
     const s = state.summary;
-    let next = null;
+    const brand = tr("appTitle");
+    let next = brand;
     if (s.pendingApprovalsCount > 0) {
-      next = `Codex工作台 · ${s.pendingApprovalsCount} 待审批`;
+      next = tr("tabApprovals", { brand, n: s.pendingApprovalsCount });
     } else if (s.runningSkillRunsCount + s.runningCodexTurnsCount > 0) {
-      next = `Codex工作台 · ${s.runningSkillRunsCount + s.runningCodexTurnsCount} 运行中`;
+      next = tr("tabRunning", { brand, n: s.runningSkillRunsCount + s.runningCodexTurnsCount });
     } else if (s.unresolvedBlockingFindingsCount > 0) {
-      next = `Codex工作台 · ${s.unresolvedBlockingFindingsCount} 阻塞待裁`;
+      next = tr("tabBlocking", { brand, n: s.unresolvedBlockingFindingsCount });
     } else if (s.staleReviewsCount > 0 && state.domain === "runs") {
-      next = `Codex工作台 · 审阅已过期`;
+      next = tr("tabStale", { brand });
     }
     if (next !== state.lastTabTitle) {
       state.lastTabTitle = next;
@@ -647,6 +689,7 @@
         workspaceUris: state.workspaceUris.join(","),
       });
       state.summary = await apiJson(`/api/summary?${summaryQs.toString()}`);
+      const langChanged = state.summary.uiLang ? applyHostLang(state.summary.uiLang) : false;
       if (state.initialBootId && state.summary.bootId && state.summary.bootId !== state.initialBootId) {
         location.reload();
         return;
@@ -657,7 +700,7 @@
       syncHostTabTitle();
 
       await Promise.all([refreshRunsList(), refreshThreadsList()]);
-      if (state.domain === "settings" && !state.assetChanged) return;
+      if (state.domain === "settings" && !state.assetChanged && !langChanged) return;
       if (state.domain === "runs" && state.selectedRunId) {
         await refreshSelectedRunDetail();
       } else if (state.domain === "codex" && state.selectedThreadId) {
@@ -723,14 +766,14 @@
   }
 
   async function handleCancelRun(runId) {
-    if (!confirm("确认中止该运行中的外部 Agent 任务并清理进程组？")) return;
+    if (!confirm(tr("confirmCancelRun"))) return;
     try {
       const out = await apiJson(`/api/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST", body: "{}" });
       state.selectedRunDetail = out.run;
-      showToast("已中止任务", "success");
+      showToast(tr("runCancelled"), "success");
       await pollTick();
     } catch (err) {
-      showToast(`中止失败: ${err.message}`, "error");
+      showToast(tr("cancelFailed", { msg: err.message }), "error");
     }
   }
 
@@ -738,17 +781,17 @@
     try {
       const out = await apiJson(`/api/runs/${encodeURIComponent(runId)}/check-freshness`, { method: "POST", body: "{}" });
       state.selectedRunDetail = out.run;
-      showToast(`新鲜度已更新: ${out.run?.freshnessStatus}`, "success");
+      showToast(tr("freshnessUpdated", { status: out.run?.freshnessStatus }), "success");
       await pollTick();
     } catch (err) {
-      showToast(`校验失败: ${err.message}`, "error");
+      showToast(tr("freshnessFailed", { msg: err.message }), "error");
     }
   }
 
   async function handleSaveDisposition(runId, findingId) {
     const draft = state.disposeDrafts.get(findingId);
     if (!draft?.action) {
-      showToast("请先选择裁决动作", "error");
+      showToast(tr("chooseDispositionFirst"), "error");
       return;
     }
     try {
@@ -768,16 +811,16 @@
       });
       state.selectedRunDetail = out.run;
       state.disposeDrafts.delete(findingId);
-      showToast(`已保存 ${findingId} 裁决 (${draft.action})`, "success");
+      showToast(tr("dispositionSaved", { id: findingId, action: draft.action }), "success");
       await pollTick();
     } catch (err) {
-      showToast(`保存裁决失败: ${err.message}`, "error");
+      showToast(tr("dispositionSaveFailed", { msg: err.message }), "error");
     }
   }
 
   async function handleTakeoverRun(runId) {
     try {
-      showToast("正在接管 Codex 会话…");
+      showToast(tr("takingOver"));
       const out = await apiJson("/api/codex/threads/resume-from-run", {
         method: "POST",
         body: JSON.stringify({ runId }),
@@ -785,17 +828,17 @@
       state.selectedThreadId = out.thread.threadId;
       state.selectedThreadDetail = out.thread;
       state.domain = "codex";
-      showToast("已接管续聊，可直接发送消息", "success");
+      showToast(tr("takeoverSuccess"), "success");
       await pollTick();
     } catch (err) {
-      showToast(`接管失败: ${err.message}`, "error");
+      showToast(tr("takeoverFailed", { msg: err.message }), "error");
     }
   }
 
   async function handleCreateThread() {
     const cwd = state.draftConfig.cwd || uriToFsPath(state.workspaceUris[0]) || "";
     if (!cwd) {
-      showToast("请填写工作目录路径 (cwd)", "error");
+      showToast(tr("cwdRequired"), "error");
       return;
     }
     try {
@@ -815,10 +858,10 @@
       state.selectedThreadId = out.thread.threadId;
       state.selectedThreadDetail = out.thread;
       state.domain = "codex";
-      showToast("已创建 Codex 交互会话", "success");
+      showToast(tr("threadCreated"), "success");
       await pollTick();
     } catch (err) {
-      showToast(`创建会话失败: ${err.message}`, "error");
+      showToast(tr("threadCreateFailed", { msg: err.message }), "error");
     }
   }
 
@@ -827,7 +870,7 @@
     if (!text || state.submittingTurn) return;
     const th = state.selectedThreadDetail;
     if (!th) {
-      showToast("请先新建或选择一个 Codex 会话", "error");
+      showToast(tr("selectThreadFirst"), "error");
       return;
     }
     state.submittingTurn = true;
@@ -839,7 +882,7 @@
           body: JSON.stringify({ text }),
         });
         state.composerText = "";
-        showToast("已发送运行中插话 (Steer)", "success");
+        showToast(tr("steerSent"), "success");
       } else {
         const out = await apiJson(`/api/codex/threads/${encodeURIComponent(th.threadId)}/turns`, {
           method: "POST",
@@ -873,10 +916,10 @@
         method: "POST",
         body: "{}",
       });
-      showToast("已发送急停信号 (Interrupt)", "success");
+      showToast(tr("interruptSent"), "success");
       await pollTick();
     } catch (err) {
-      showToast(`急停失败: ${err.message}`, "error");
+      showToast(tr("interruptFailed", { msg: err.message }), "error");
     }
   }
 
@@ -891,10 +934,10 @@
       );
       state.denyDraftApprovalId = null;
       state.denyReasonText = "";
-      showToast(decision === "deny" ? "已拒绝操作" : "已提交审批决策", "success");
+      showToast(decision === "deny" ? tr("approvalDeniedToast") : tr("approvalSubmittedToast"), "success");
       await pollTick();
     } catch (err) {
-      showToast(`审批提交失败: ${err.message}`, "error");
+      showToast(tr("approvalFailedToast", { msg: err.message }), "error");
       await pollTick();
     }
   }
@@ -902,10 +945,10 @@
   async function openShareModalForRun(runId) {
     try {
       const out = await apiJson(`/api/runs/${encodeURIComponent(runId)}/share-preview`);
-      state.shareModal = { title: "发回 Antigravity 主对话（Skill 任务摘要）", markdown: out.markdown, sending: false };
+      state.shareModal = { title: tr("shareRunTitle"), markdown: out.markdown, sending: false };
       render();
     } catch (err) {
-      showToast(`生成回传摘要失败: ${err.message}`, "error");
+      showToast(tr("sharePreviewFailed", { msg: err.message }), "error");
     }
   }
 
@@ -915,10 +958,10 @@
         method: "POST",
         body: JSON.stringify({ turnId, includeDiffStats: true }),
       });
-      state.shareModal = { title: "发回 Antigravity 主对话（Codex 结论）", markdown: out.markdown, sending: false };
+      state.shareModal = { title: tr("shareThreadTitle"), markdown: out.markdown, sending: false };
       render();
     } catch (err) {
-      showToast(`导出摘要失败: ${err.message}`, "error");
+      showToast(tr("exportSummaryFailed", { msg: err.message }), "error");
     }
   }
 
@@ -929,22 +972,22 @@
     try {
       const res = await sidecar.agent.sendMessage(state.shareModal.markdown, state.conversationId || undefined);
       state.shareModal = null;
-      showToast(res?.copied ? "独立模式：已复制到剪贴板" : "已发送到当前 Antigravity 主对话", "success");
+      showToast(res?.copied ? tr("shareCopiedStandalone") : tr("shareSentMain"), "success");
       render();
     } catch (err) {
       state.shareModal.sending = false;
-      showToast(`发送失败: ${err.message}`, "error");
+      showToast(tr("shareFailed", { msg: err.message }), "error");
       render();
     }
   }
 
   async function handleRetryCodex() {
     try {
-      showToast("正在连接 codex app-server…");
+      showToast(tr("connectingCodex"));
       await apiJson("/api/codex/retry", { method: "POST", body: "{}" });
       await loadCapabilities();
       await pollTick();
-      showToast("codex app-server 已就绪", "success");
+      showToast(tr("codexReady"), "success");
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -975,60 +1018,72 @@
     const u = state.updateStatus;
     const cap = state.capabilities;
     const g = u?.git;
+    const updateBadge = g?.hasRemoteUpdate
+      ? `<span class="badge warning pill">${esc(tr("statusUpdateAvailable"))}</span>`
+      : g?.dirty
+        ? `<span class="badge warning pill">${esc(tr("statusLocalDirty"))}</span>`
+        : g?.localHead
+          ? `<span class="badge success pill">${esc(tr("statusUpToDate"))}</span>`
+          : "";
+
     return `
       <div class="detail-head">
         <div class="detail-head-row">
-          <span class="detail-title">设置与零重启热更新</span>
-          <span class="badge mono">v${esc(u?.sidecarVersion || cap?.sidecarVersion || "0.1.0")}</span>
+          <span class="detail-title">${esc(tr("settingsTitle"))}</span>
+          <span class="badge mono pill">v${esc(u?.sidecarVersion || cap?.sidecarVersion || "0.1.0")}</span>
         </div>
       </div>
       <div class="scroll-body">
         ${
           state.hotUpdating
-            ? `<div class="banner primary"><div class="banner-body"><strong class="shimmer-text">${esc(state.hotUpdateMsg || "正在热更新…")}</strong></div></div>`
+            ? `<div class="banner primary"><div class="banner-body"><strong class="shimmer-text">${esc(state.hotUpdateMsg || tr("msgPullingUpdate"))}</strong></div></div>`
             : ""
         }
-        <div class="finding-card">
-          <div class="row-card-top"><span class="row-card-title">角色配置</span></div>
+        <section class="panel-card">
+          <div class="panel-card-head">
+            <span class="panel-card-title">${esc(tr("roleSectionTitle"))}</span>
+          </div>
           <div id="role-form-slot"></div>
-        </div>
-        <div class="finding-card">
-          <div class="row-card-top">
-            <span class="row-card-title">原地热更新（免重启 Antigravity 客户端）</span>
-            ${g?.hasRemoteUpdate ? `<span class="badge warning">检测到上游更新</span>` : ""}
+        </section>
+
+        <section class="panel-card">
+          <div class="panel-card-head">
+            <span class="panel-card-title">${esc(tr("hotUpdateTitle"))}</span>
+            ${updateBadge}
           </div>
-          <div style="font-size:12px;color:var(--ao-fg-muted)">
-            热更新完成后，Antigravity 会重新启动 Sidecar。
-          </div>
-          <div class="dispose-row" style="margin-top:4px">
-            <button type="button" class="btn sm" data-check-update="1" ${state.checkingUpdate || state.hotUpdating ? "disabled" : ""}>${state.checkingUpdate ? "检查中…" : "检查更新"}</button>
-            <button type="button" class="btn sm primary" data-hot-update="1" ${state.hotUpdating ? "disabled" : ""}>立即热更新</button>
-            <button type="button" class="btn sm" data-hot-reload="1" ${state.hotUpdating ? "disabled" : ""}>仅热重载后端与界面</button>
+          <div class="panel-card-desc">${esc(tr("hotUpdateDesc"))}</div>
+          <div class="dispose-row">
+            <button type="button" class="btn sm" data-check-update="1" ${state.checkingUpdate || state.hotUpdating ? "disabled" : ""}>${esc(state.checkingUpdate ? tr("btnChecking") : tr("btnCheckUpdate"))}</button>
+            <button type="button" class="btn sm primary" data-hot-update="1" ${state.hotUpdating ? "disabled" : ""}>${esc(tr("btnHotUpdate"))}</button>
+            <button type="button" class="btn sm" data-hot-reload="1" ${state.hotUpdating ? "disabled" : ""}>${esc(tr("btnHotReload"))}</button>
           </div>
           ${
             g
-              ? `<div class="finding-kv" style="margin-top:4px">
-                  <div class="finding-k">分支 / 提交</div><div class="finding-v mono">${esc(g.branch || "-")} @ ${esc(g.localHead?.slice(0, 12) || "-")}${g.remoteHead ? ` (${esc(g.upstreamRef)} · ${esc(g.remoteHead.slice(0, 12))})` : ""}${g.dirty ? " · 有本地未提交改动" : ""}</div>
-                  <div class="finding-k">插件路径</div><div class="finding-v mono">${esc(g.pluginRoot || "-")}</div>
-                  <div class="finding-k">上次检查</div><div class="finding-v mono">${esc(relTime(g.checkedAt))}</div>
+              ? `<div class="finding-kv">
+                  <div class="finding-k">${esc(tr("kvBranchCommit"))}</div>
+                  <div class="finding-v mono">${esc(g.branch || "-")} @ ${esc(g.localHead?.slice(0, 12) || "-")}${g.remoteHead ? ` (${esc(g.upstreamRef)} · ${esc(g.remoteHead.slice(0, 12))})` : ""}${g.dirty ? ` · ${esc(tr("statusLocalDirty"))}` : ""}</div>
+                  <div class="finding-k">${esc(tr("kvPluginRoot"))}</div><div class="finding-v mono">${esc(g.pluginRoot || "-")}</div>
+                  <div class="finding-k">${esc(tr("kvLastChecked"))}</div><div class="finding-v mono">${esc(relTime(g.checkedAt))}</div>
                 </div>`
               : ""
           }
-        </div>
+        </section>
 
-        <div class="finding-card">
-          <div class="row-card-top"><span class="row-card-title">运行环境状态</span></div>
+        <section class="panel-card">
+          <div class="panel-card-head">
+            <span class="panel-card-title">${esc(tr("runtimeEnvTitle"))}</span>
+          </div>
           <div class="finding-kv">
-            <div class="finding-k">Sidecar PID</div><div class="finding-v mono">${esc(u?.pid || "-")} · bootId ${esc(u?.bootId || cap?.bootId || "-")}</div>
-            <div class="finding-k">状态目录</div><div class="finding-v mono">${esc(u?.stateDir || "~/.local/state/agy-orch")}</div>
-            <div class="finding-k">Codex CLI</div><div class="finding-v mono">${esc(cap?.codexAppServer?.version || "未检测")} (${esc(cap?.codexAppServer?.binaryPath || "未找到")})</div>
-            <div class="finding-k">前端版本</div><div class="finding-v mono">${esc(u?.assetVersion || cap?.assetVersion || "-")}</div>
+            <div class="finding-k">${esc(tr("kvSidecarPid"))}</div><div class="finding-v mono">${esc(u?.pid || "-")} · ${esc(u?.bootId || cap?.bootId || "-")}</div>
+            <div class="finding-k">${esc(tr("kvStateDir"))}</div><div class="finding-v mono">${esc(u?.stateDir || "~/.local/state/agy-orch")}</div>
+            <div class="finding-k">${esc(tr("kvCodexCli"))}</div><div class="finding-v mono">${esc(cap?.codexAppServer?.version || tr("notDetected"))} (${esc(cap?.codexAppServer?.binaryPath || tr("notFound"))})</div>
+            <div class="finding-k">${esc(tr("kvAssetVersion"))}</div><div class="finding-v mono">${esc(u?.assetVersion || cap?.assetVersion || "-")}</div>
           </div>
-          <div class="dispose-row" style="margin-top:4px">
-            <button type="button" class="btn sm" data-retry-codex="1">重连 Codex App-Server</button>
-            <button type="button" class="btn sm ghost" onclick="location.reload()">仅刷新前端界面</button>
+          <div class="dispose-row">
+            <button type="button" class="btn sm" data-retry-codex="1">${esc(tr("btnReconnectCodex"))}</button>
+            <button type="button" class="btn sm ghost" onclick="location.reload()">${esc(tr("btnReloadUi"))}</button>
           </div>
-        </div>
+        </section>
       </div>
     `;
   }
@@ -1051,12 +1106,12 @@
           <span class="badge primary mono">${esc(r.command)}</span>
           <span class="badge mono">${esc(r.backend)}${r.model ? ` · ${esc(r.model)}` : ""}</span>
           ${r.round > 0 ? `<span class="badge mono">R${r.round}/${r.maxRounds}</span>` : ""}
-          ${r.findingCounts?.unresolvedBlocking ? `<span class="badge error">${r.findingCounts.unresolvedBlocking} 阻塞</span>` : ""}
-          ${r.changedFilesCount ? `<span class="badge mono">${r.changedFilesCount} 文件</span>` : ""}
+          ${r.findingCounts?.unresolvedBlocking ? `<span class="badge error">${esc(tr("badgeBlocking", { n: r.findingCounts.unresolvedBlocking }))}</span>` : ""}
+          ${r.changedFilesCount ? `<span class="badge mono">${esc(tr("badgeFiles", { n: r.changedFilesCount }))}</span>` : ""}
           ${r.worktreePath ? `<span class="badge">Worktree</span>` : ""}
-          ${r.freshnessStatus === "stale_by_code_change" ? `<span class="badge warning">已过期</span>` : ""}
-          ${r.boundaryViolation ? `<span class="badge error">越界</span>` : ""}
-          ${r.linkedThreadId ? `<span class="badge success">已接管</span>` : ""}
+          ${r.freshnessStatus === "stale_by_code_change" ? `<span class="badge warning">${esc(tr("badgeStale"))}</span>` : ""}
+          ${r.boundaryViolation ? `<span class="badge error">${esc(tr("badgeOutOfScope"))}</span>` : ""}
+          ${r.linkedThreadId ? `<span class="badge success">${esc(tr("badgeTakenOver"))}</span>` : ""}
         </div>
         ${
           r.executionStatus === "running" && r.liveActivity?.summary
@@ -1078,8 +1133,8 @@
         <div class="row-card-meta">
           <span class="badge mono">${esc(th.model)}</span>
           <span class="badge mono">${esc(th.sandbox)}</span>
-          ${th.pendingApprovalsCount > 0 ? `<span class="badge warning">${th.pendingApprovalsCount} 待审批</span>` : ""}
-          ${th.originRun ? `<span class="badge primary">接管 ${esc(th.originRun.command)}</span>` : ""}
+          ${th.pendingApprovalsCount > 0 ? `<span class="badge warning">${esc(tr("badgePendingApprovals", { n: th.pendingApprovalsCount }))}</span>` : ""}
+          ${th.originRun ? `<span class="badge primary">${esc(tr("badgeTakeoverFrom", { cmd: th.originRun.command }))}</span>` : ""}
         </div>
       </button>
     `;
@@ -1089,8 +1144,10 @@
     if (!run) {
       return `
         <div class="empty-state">
-          <div class="empty-title">暂无选中的 Skill 编排任务</div>
-          <div>在 Antigravity 主对话使用 <code>/agy-orch</code> 派出 Codex 后，运行记录会实时出现在这里。</div>
+          <div class="empty-icon-ring">${ICONS.cube}</div>
+          <div class="empty-title">${esc(tr("noSelectedRunTitle"))}</div>
+          <div class="empty-desc">${esc(tr("noSelectedRunDesc"))}</div>
+          <button type="button" class="btn sm primary" data-domain="codex">${esc(tr("switchToCodex"))}</button>
         </div>
       `;
     }
@@ -1103,7 +1160,7 @@
       banners.push(`
         <div class="banner error">
           <div class="banner-body">
-            <strong>边界违规（verdict_valid = false）</strong>：检测到越界改动：${run.boundaryViolations.map((p) => `<code>${esc(p)}</code>`).join(", ")}
+            <strong>${esc(tr("boundaryViolationTitle"))}</strong>: ${esc(tr("boundaryViolationDesc"))}${run.boundaryViolations.map((p) => `<code>${esc(p)}</code>`).join(", ")}
           </div>
         </div>
       `);
@@ -1112,10 +1169,11 @@
       banners.push(`
         <div class="banner warning">
           <div class="banner-body">
-            <strong>审阅结论已过期（${esc(run.freshnessStatus)}）</strong>：审阅后工作区代码发生了变更。
+            <strong>${esc(tr("staleReviewTitle", { status: run.freshnessStatus }))}</strong>
+            <div style="margin-top:2px;color:var(--ao-fg-2)">${esc(tr("staleReviewDesc"))}</div>
             <div class="banner-actions">
-              <button type="button" class="btn xs" data-check-freshness="${esc(run.runId)}">重新校验新鲜度</button>
-              <button type="button" class="btn xs" data-share-run="${esc(run.runId)}">发回主对话复审</button>
+              <button type="button" class="btn xs" data-check-freshness="${esc(run.runId)}">${esc(tr("recheckFreshness"))}</button>
+              <button type="button" class="btn xs" data-share-run="${esc(run.runId)}">${esc(tr("shareForRereview"))}</button>
             </div>
           </div>
         </div>
@@ -1125,7 +1183,7 @@
       banners.push(`
         <div class="banner error">
           <div class="banner-body">
-            <strong>执行异常（${esc(run.failureKind)}）</strong>：${esc(run.failureMessage || "详见 stderr")}
+            <strong>${esc(tr("execFailureTitle", { kind: run.failureKind }))}</strong>: ${esc(run.failureMessage || tr("seeStderr"))}
           </div>
         </div>
       `);
@@ -1135,7 +1193,7 @@
     if (state.runSubtab === "stream") {
       const items = run.events?.items || [];
       if (items.length === 0) {
-        tabBody = `<div class="empty-state"><div>${run.executionStatus === "running" ? "等待 JSONL 事件输出…" : "无原始事件记录"}</div></div>`;
+        tabBody = `<div class="empty-state"><div>${esc(run.executionStatus === "running" ? tr("waitingEvents") : tr("noEvents"))}</div></div>`;
       } else {
         tabBody = items
           .map((ev) => {
@@ -1169,20 +1227,20 @@
       if (run.stderrTail?.lines?.length) {
         tabBody += `
           <details class="exec-block">
-            <summary><span class="badge warning mono">stderr</span><span>${run.stderrTail.lineCount} 行</span></summary>
+            <summary><span class="badge warning mono">stderr</span><span>${esc(tr("stderrLines", { n: run.stderrTail.lineCount }))}</span></summary>
             <div class="exec-block-body"><pre class="code-pre">${esc(run.stderrTail.lines.join("\n"))}</pre></div>
           </details>
         `;
       }
     } else if (state.runSubtab === "findings") {
       if (findings.length === 0) {
-        tabBody = `<div class="empty-state"><div>当前任务无结构化 Review Findings</div></div>`;
+        tabBody = `<div class="empty-state"><div>${esc(tr("noFindings"))}</div></div>`;
       } else {
         tabBody = `
           <div class="seg-row" style="justify-content:space-between">
-            <span class="badge">总计 ${findings.length} · 阻塞 ${run.findingCounts?.blocking || 0} · 未解阻塞 ${run.findingCounts?.unresolvedBlocking || 0}</span>
-            <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;cursor:pointer">
-              <input type="checkbox" id="chk-blocking-only" ${state.blockingOnly ? "checked" : ""} /> 仅看阻塞
+            <span class="badge">${esc(tr("findingsSummary", { total: findings.length, blocking: run.findingCounts?.blocking || 0, unresolved: run.findingCounts?.unresolvedBlocking || 0 }))}</span>
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;cursor:pointer">
+              <input type="checkbox" id="chk-blocking-only" ${state.blockingOnly ? "checked" : ""} /> ${esc(tr("onlyBlocking"))}
             </label>
           </div>
           ${shownFindings
@@ -1194,7 +1252,7 @@
               };
               const dispBadge = f.disposition
                 ? `<span class="badge ${f.disposition.blockingAfter ? "warning" : "success"}">${esc(f.disposition.action)}</span>`
-                : `<span class="badge warning">待裁决</span>`;
+                : `<span class="badge warning">${esc(tr("pendingDisposition"))}</span>`;
               return `
                 <div class="finding-card ${f.unresolvedBlocking ? "blocking" : ""}">
                   <div class="row-card-top">
@@ -1205,32 +1263,32 @@
                     ${dispBadge}
                   </div>
                   <div class="finding-kv">
-                    <div class="finding-k">证据</div>
+                    <div class="finding-k">${esc(tr("labelEvidence"))}</div>
                     <div class="finding-v">
                       ${esc(f.evidence)}
                       ${f.files?.length ? `<div class="row-card-meta" style="margin-top:4px">${f.files.map((fp) => `<button type="button" class="chip mono" data-open-file="${esc(fp)}" data-open-cwd="${esc(run.effectiveCwd)}">${esc(fp)}</button>`).join("")}</div>` : ""}
                     </div>
-                    <div class="finding-k">触发</div><div class="finding-v">${esc(f.trigger)}</div>
-                    <div class="finding-k">影响</div><div class="finding-v">${esc(f.impact)}</div>
-                    <div class="finding-k">最小修复</div><div class="finding-v">${esc(f.minimalFix)}</div>
+                    <div class="finding-k">${esc(tr("labelTrigger"))}</div><div class="finding-v">${esc(f.trigger)}</div>
+                    <div class="finding-k">${esc(tr("labelImpact"))}</div><div class="finding-v">${esc(f.impact)}</div>
+                    <div class="finding-k">${esc(tr("labelMinimalFix"))}</div><div class="finding-v">${esc(f.minimalFix)}</div>
                   </div>
                   <div class="dispose-bar">
                     <div class="dispose-row">
-                      <select class="field-select" style="max-width:190px" data-dispose-action="${esc(f.id)}">
-                        <option value="">选择裁决动作…</option>
-                        <option value="accept" ${draft.action === "accept" ? "selected" : ""}>accept (采纳)</option>
-                        <option value="minimal_fix" ${draft.action === "minimal_fix" ? "selected" : ""}>minimal_fix (最小修复)</option>
-                        <option value="reject_overdesign" ${draft.action === "reject_overdesign" ? "selected" : ""}>reject_overdesign (驳回过度设计)</option>
-                        <option value="defer" ${draft.action === "defer" ? "selected" : ""}>defer (延后)</option>
-                        <option value="request_evidence" ${draft.action === "request_evidence" ? "selected" : ""}>request_evidence (要求补证)</option>
-                        <option value="dispute_false_positive" ${draft.action === "dispute_false_positive" ? "selected" : ""}>dispute_false_positive (误报异议)</option>
+                      <select class="field-select" style="max-width:200px" data-dispose-action="${esc(f.id)}">
+                        <option value="">${esc(tr("chooseDisposition"))}</option>
+                        <option value="accept" ${draft.action === "accept" ? "selected" : ""}>${esc(tr("dispAccept"))}</option>
+                        <option value="minimal_fix" ${draft.action === "minimal_fix" ? "selected" : ""}>${esc(tr("dispMinimalFix"))}</option>
+                        <option value="reject_overdesign" ${draft.action === "reject_overdesign" ? "selected" : ""}>${esc(tr("dispRejectOverdesign"))}</option>
+                        <option value="defer" ${draft.action === "defer" ? "selected" : ""}>${esc(tr("dispDefer"))}</option>
+                        <option value="request_evidence" ${draft.action === "request_evidence" ? "selected" : ""}>${esc(tr("dispRequestEvidence"))}</option>
+                        <option value="dispute_false_positive" ${draft.action === "dispute_false_positive" ? "selected" : ""}>${esc(tr("dispDisputeFp"))}</option>
                       </select>
-                      <input type="text" class="field-input" style="flex:1;min-width:140px" placeholder="填写裁决理由…" value="${esc(draft.reason)}" data-dispose-reason="${esc(f.id)}" />
-                      <button type="button" class="btn sm primary" data-save-dispose="${esc(f.id)}" data-run-id="${esc(run.runId)}">保存裁决</button>
+                      <input type="text" class="field-input" style="flex:1;min-width:140px" placeholder="${esc(tr("dispositionReasonPlaceholder"))}" value="${esc(draft.reason)}" data-dispose-reason="${esc(f.id)}" />
+                      <button type="button" class="btn sm primary" data-save-dispose="${esc(f.id)}" data-run-id="${esc(run.runId)}">${esc(tr("saveDisposition"))}</button>
                     </div>
                     ${
                       draft.action === "dispute_false_positive"
-                        ? `<input type="text" class="field-input" placeholder="反证（dispute_false_positive 必填）…" value="${esc(draft.counterEvidence)}" data-dispose-counter="${esc(f.id)}" />`
+                        ? `<input type="text" class="field-input" placeholder="${esc(tr("counterEvidencePlaceholder"))}" value="${esc(draft.counterEvidence)}" data-dispose-counter="${esc(f.id)}" />`
                         : ""
                     }
                   </div>
@@ -1243,7 +1301,7 @@
     } else if (state.runSubtab === "diff") {
       const files = run.changedFiles || [];
       if (files.length === 0) {
-        tabBody = `<div class="empty-state"><div>当前任务未检测到工作区文件改动</div></div>`;
+        tabBody = `<div class="empty-state"><div>${esc(tr("noChangedFiles"))}</div></div>`;
       } else {
         tabBody = files
           .map((f) => {
@@ -1257,16 +1315,16 @@
                     <span class="mono truncate">${esc(f.path)}</span>
                     ${f.additions !== null ? `<span class="badge success mono">+${f.additions}</span>` : ""}
                     ${f.deletions !== null ? `<span class="badge error mono">-${f.deletions}</span>` : ""}
-                    ${!f.inScope ? `<span class="badge error">越界</span>` : ""}
+                    ${!f.inScope ? `<span class="badge error">${esc(tr("badgeOutOfScope"))}</span>` : ""}
                   </button>
-                  <button type="button" class="btn xs" data-open-file="${esc(f.path)}" data-open-cwd="${esc(run.effectiveCwd)}">打开</button>
+                  <button type="button" class="btn xs" data-open-file="${esc(f.path)}" data-open-cwd="${esc(run.effectiveCwd)}">${esc(tr("openFile"))}</button>
                 </div>
                 ${
                   isOpen
                     ? `<div class="exec-block-body">
                         ${
                           diffObj?.loading
-                            ? `<div class="shimmer-text">正在加载 Diff…</div>`
+                            ? `<div class="shimmer-text">${esc(tr("loadingDiff"))}</div>`
                             : diffObj?.error
                               ? `<div class="banner error">${esc(diffObj.error)}</div>`
                               : `<div class="diff-box">${renderDiffHtml(diffObj?.unifiedDiff || "")}</div>`
@@ -1289,26 +1347,26 @@
               ? run.parsedOutput.text
               : "";
       tabBody = `
-        <div class="finding-card">
+        <div class="panel-card">
           <div class="finding-kv">
-            <div class="finding-k">Run ID</div><div class="finding-v mono">${esc(run.runId)}</div>
-            <div class="finding-k">Task ID</div><div class="finding-v mono">${esc(run.taskId)}</div>
-            <div class="finding-k">会话归属</div><div class="finding-v mono">${esc(run.conversationId || "(按工作区匹配)")} · ${esc(run.matchSource)}</div>
-            <div class="finding-k">后端配置</div><div class="finding-v mono">${esc(run.backend)} / ${esc(run.model || "default")} / ${esc(run.effort || "default")} / ${esc(run.sandbox)}</div>
-            <div class="finding-k">执行目录</div><div class="finding-v mono">${esc(run.effectiveCwd)}</div>
-            ${run.worktreePath ? `<div class="finding-k">Worktree</div><div class="finding-v mono">${esc(run.worktreePath)}</div>` : ""}
-            <div class="finding-k">Session</div><div class="finding-v mono">${esc(run.backendSessionId || "无")}</div>
-            <div class="finding-k">状态</div><div class="finding-v mono">${esc(run.executionStatus)} / ${esc(run.acceptanceStatus)} / ${esc(run.freshnessStatus)}</div>
+            <div class="finding-k">${esc(tr("kvRunId"))}</div><div class="finding-v mono">${esc(run.runId)}</div>
+            <div class="finding-k">${esc(tr("kvTaskId"))}</div><div class="finding-v mono">${esc(run.taskId)}</div>
+            <div class="finding-k">${esc(tr("kvAttribution"))}</div><div class="finding-v mono">${esc(run.conversationId || tr("matchedByWorkspace"))} · ${esc(run.matchSource)}</div>
+            <div class="finding-k">${esc(tr("kvBackend"))}</div><div class="finding-v mono">${esc(run.backend)} / ${esc(run.model || "default")} / ${esc(run.effort || "default")} / ${esc(run.sandbox)}</div>
+            <div class="finding-k">${esc(tr("kvCwd"))}</div><div class="finding-v mono">${esc(run.effectiveCwd)}</div>
+            ${run.worktreePath ? `<div class="finding-k">${esc(tr("kvWorktree"))}</div><div class="finding-v mono">${esc(run.worktreePath)}</div>` : ""}
+            <div class="finding-k">${esc(tr("kvSession"))}</div><div class="finding-v mono">${esc(run.backendSessionId || tr("none"))}</div>
+            <div class="finding-k">${esc(tr("kvStatus"))}</div><div class="finding-v mono">${esc(run.executionStatus)} / ${esc(run.acceptanceStatus)} / ${esc(run.freshnessStatus)}</div>
           </div>
         </div>
-        ${outSummary ? `<div class="finding-card"><div class="md-body">${renderMarkdown(outSummary)}</div></div>` : ""}
+        ${outSummary ? `<div class="panel-card"><div class="md-body">${renderMarkdown(outSummary)}</div></div>` : ""}
       `;
     }
 
     return `
       <div class="detail-head">
         <div class="detail-head-row">
-          ${state.layout === "aux_pane" ? `<button type="button" class="btn sm ghost" data-back-runs="1">← 列表</button>` : ""}
+          ${state.layout === "aux_pane" ? `<button type="button" class="btn sm ghost" data-back-runs="1">${ICONS.back}${esc(tr("backToList"))}</button>` : ""}
           <span class="dot ${esc(run.executionStatus)}"></span>
           <span class="detail-title" title="${esc(run.goalTitle)}">${esc(run.goalTitle)}</span>
         </div>
@@ -1319,19 +1377,19 @@
           <span class="spacer"></span>
           ${
             run.executionStatus === "running"
-              ? `<button type="button" class="btn sm danger" data-cancel-run="${esc(run.runId)}">中止运行</button>`
+              ? `<button type="button" class="btn sm danger" data-cancel-run="${esc(run.runId)}">${esc(tr("cancelRun"))}</button>`
               : run.linkedThreadId
-                ? `<button type="button" class="btn sm primary" data-select-thread="${esc(run.linkedThreadId)}">打开已接管对话</button>`
-                : `<button type="button" class="btn sm primary" data-takeover-run="${esc(run.runId)}" ${run.canTakeover ? "" : "disabled"} title="${run.canTakeover ? "使用 backend_session_id 在 Phase 2 GUI 中接管续聊" : "仅已结束且携带 session_id 的 Codex 任务可接管"}">接管续聊</button>`
+                ? `<button type="button" class="btn sm primary" data-select-thread="${esc(run.linkedThreadId)}">${esc(tr("openTakenOver"))}</button>`
+                : `<button type="button" class="btn sm primary" data-takeover-run="${esc(run.runId)}" ${run.canTakeover ? "" : "disabled"} title="${esc(run.canTakeover ? tr("takeoverHintReady") : tr("takeoverHintDisabled"))}">${esc(tr("takeoverRun"))}</button>`
           }
-          <button type="button" class="btn sm" data-share-run="${esc(run.runId)}">发回主对话</button>
+          <button type="button" class="btn sm" data-share-run="${esc(run.runId)}">${esc(tr("shareToMain"))}</button>
         </div>
       </div>
       <div class="subtabs" role="tablist">
-        <button type="button" class="subtab ${state.runSubtab === "stream" ? "active" : ""}" data-run-subtab="stream">动态流 <span class="badge mono">${run.events?.totalCount || 0}</span></button>
-        <button type="button" class="subtab ${state.runSubtab === "findings" ? "active" : ""}" data-run-subtab="findings">审阅意见 ${findings.length ? `<span class="badge ${run.findingCounts?.unresolvedBlocking ? "error" : ""} mono">${findings.length}</span>` : ""}</button>
-        <button type="button" class="subtab ${state.runSubtab === "diff" ? "active" : ""}" data-run-subtab="diff">改动 Diff ${run.changedFiles?.length ? `<span class="badge mono">${run.changedFiles.length}</span>` : ""}</button>
-        <button type="button" class="subtab ${state.runSubtab === "overview" ? "active" : ""}" data-run-subtab="overview">概览</button>
+        <button type="button" class="subtab ${state.runSubtab === "stream" ? "active" : ""}" data-run-subtab="stream">${esc(tr("subtabStream"))} <span class="badge mono">${run.events?.totalCount || 0}</span></button>
+        <button type="button" class="subtab ${state.runSubtab === "findings" ? "active" : ""}" data-run-subtab="findings">${esc(tr("subtabFindings"))} ${findings.length ? `<span class="badge ${run.findingCounts?.unresolvedBlocking ? "error" : ""} mono">${findings.length}</span>` : ""}</button>
+        <button type="button" class="subtab ${state.runSubtab === "diff" ? "active" : ""}" data-run-subtab="diff">${esc(tr("subtabDiff"))} ${run.changedFiles?.length ? `<span class="badge mono">${run.changedFiles.length}</span>` : ""}</button>
+        <button type="button" class="subtab ${state.runSubtab === "overview" ? "active" : ""}" data-run-subtab="overview">${esc(tr("subtabOverview"))}</button>
       </div>
       <div class="scroll-body">
         ${banners.join("")}
@@ -1377,8 +1435,8 @@
         ${
           appr.userInputPayload.allowFreeText
             ? `<div class="dispose-row">
-                <input type="${appr.userInputPayload.isSecret ? "password" : "text"}" class="field-input" style="flex:1" placeholder="输入回复…" value="${esc(draftVal)}" data-user-input-box="${esc(appr.approvalId)}" />
-                <button type="button" class="btn sm primary" data-submit-user-input="${esc(appr.approvalId)}" data-thread-id="${esc(appr.threadId)}">提交</button>
+                <input type="${appr.userInputPayload.isSecret ? "password" : "text"}" class="field-input" style="flex:1" placeholder="${esc(tr("approvalInputPlaceholder"))}" value="${esc(draftVal)}" data-user-input-box="${esc(appr.approvalId)}" />
+                <button type="button" class="btn sm primary" data-submit-user-input="${esc(appr.approvalId)}" data-thread-id="${esc(appr.threadId)}">${esc(tr("approvalSubmit"))}</button>
               </div>`
             : ""
         }
@@ -1388,19 +1446,19 @@
     const isDenying = state.denyDraftApprovalId === appr.approvalId;
     const actionsHtml =
       appr.kind === "requestUserInput"
-        ? `<div class="dispose-row"><button type="button" class="btn sm danger" data-appr-act="deny" data-appr-id="${esc(appr.approvalId)}" data-thread-id="${esc(appr.threadId)}">取消并中止</button></div>`
+        ? `<div class="dispose-row"><button type="button" class="btn sm danger" data-appr-act="deny" data-appr-id="${esc(appr.approvalId)}" data-thread-id="${esc(appr.threadId)}">${esc(tr("approvalCancelAbort"))}</button></div>`
         : `
           <div class="dispose-row">
-            <button type="button" class="btn sm primary" data-appr-act="allow" data-appr-id="${esc(appr.approvalId)}" data-thread-id="${esc(appr.threadId)}">允许 (Allow)</button>
-            ${appr.kind !== "permissions" ? `<button type="button" class="btn sm" data-appr-act="allow_session" data-appr-id="${esc(appr.approvalId)}" data-thread-id="${esc(appr.threadId)}">本会话允许</button>` : ""}
-            <button type="button" class="btn sm danger" data-appr-act="deny" data-appr-id="${esc(appr.approvalId)}" data-thread-id="${esc(appr.threadId)}">拒绝 (Deny)</button>
-            <button type="button" class="btn xs ghost" data-toggle-deny-reason="${esc(appr.approvalId)}">附理由拒绝</button>
+            <button type="button" class="btn sm primary" data-appr-act="allow" data-appr-id="${esc(appr.approvalId)}" data-thread-id="${esc(appr.threadId)}">${esc(tr("approvalAllow"))}</button>
+            ${appr.kind !== "permissions" ? `<button type="button" class="btn sm" data-appr-act="allow_session" data-appr-id="${esc(appr.approvalId)}" data-thread-id="${esc(appr.threadId)}">${esc(tr("approvalAllowSession"))}</button>` : ""}
+            <button type="button" class="btn sm danger" data-appr-act="deny" data-appr-id="${esc(appr.approvalId)}" data-thread-id="${esc(appr.threadId)}">${esc(tr("approvalDeny"))}</button>
+            <button type="button" class="btn xs ghost" data-toggle-deny-reason="${esc(appr.approvalId)}">${esc(tr("approvalDenyWithReason"))}</button>
           </div>
           ${
             isDenying
               ? `<div class="dispose-row">
-                  <input type="text" class="field-input" style="flex:1" placeholder="告诉 Codex 为什么拒绝或替代方案…" value="${esc(state.denyReasonText)}" data-deny-reason-input="1" />
-                  <button type="button" class="btn sm danger" data-appr-act="deny_with_reason" data-appr-id="${esc(appr.approvalId)}" data-thread-id="${esc(appr.threadId)}">确认拒绝</button>
+                  <input type="text" class="field-input" style="flex:1" placeholder="${esc(tr("approvalDenyPlaceholder"))}" value="${esc(state.denyReasonText)}" data-deny-reason-input="1" />
+                  <button type="button" class="btn sm danger" data-appr-act="deny_with_reason" data-appr-id="${esc(appr.approvalId)}" data-thread-id="${esc(appr.threadId)}">${esc(tr("approvalConfirmDeny"))}</button>
                 </div>`
               : ""
           }
@@ -1409,7 +1467,7 @@
     return `
       <div class="approval-card ${appr.riskLevel === "high" ? "high" : ""}" id="appr-${esc(appr.approvalId)}">
         <div class="row-card-top">
-          <span class="badge ${appr.riskLevel === "high" ? "error" : "warning"}">待审批 · ${esc(appr.kind)}</span>
+          <span class="badge ${appr.riskLevel === "high" ? "error" : "warning"}">${esc(tr("approvalBadge", { kind: appr.kind }))}</span>
           <span class="row-card-title">${esc(appr.title)}</span>
         </div>
         ${appr.reason ? `<div style="font-size:12px;color:var(--ao-fg-muted)">${esc(appr.reason)}</div>` : ""}
@@ -1424,9 +1482,10 @@
     if (cap && !cap.available) {
       return `
         <div class="empty-state">
-          <div class="empty-title">未检测到 Codex CLI</div>
-          <div>${esc(cap.errorMessage || "请先安装并登录 Codex CLI，Phase 1 Skill 观测不受影响。")}</div>
-          <button type="button" class="btn primary" data-retry-codex="1">重试检测</button>
+          <div class="empty-icon-ring">${ICONS.chat}</div>
+          <div class="empty-title">${esc(tr("codexMissingTitle"))}</div>
+          <div class="empty-desc">${esc(cap.errorMessage || tr("codexMissingDesc"))}</div>
+          <button type="button" class="btn primary" data-retry-codex="1">${esc(tr("retryDetect"))}</button>
         </div>
       `;
     }
@@ -1451,46 +1510,46 @@
       <div class="config-grid">
         <div class="field-group">
           <label class="field-label" style="display:flex;align-items:center;justify-content:space-between">
-            <span>Model (${models.length})</span>
-            <button type="button" class="btn xs ghost" style="padding:0 4px;font-size:10.5px" data-refresh-models="1" ${state.loadingModels ? "disabled" : ""}>${state.loadingModels ? "加载中…" : "↻ 刷新"}</button>
+            <span>${esc(tr("labelModel"))} (${models.length})</span>
+            <button type="button" class="btn xs ghost" style="height:18px;padding:0 4px;font-size:10.5px" data-refresh-models="1" ${state.loadingModels ? "disabled" : ""}>${esc(state.loadingModels ? tr("loading") : tr("refresh"))}</button>
           </label>
-          <select class="field-select" data-cfg-field="model">
+          <select class="field-select mono" data-cfg-field="model">
             ${
               models.length
                 ? models.map((m) => `<option value="${esc(m.id)}" ${m.id === activeModel ? "selected" : ""}>${esc(m.label || m.id)}</option>`).join("")
-                : `<option value="">${state.loadingModels ? "正在获取最新模型列表…" : "点击上方刷新获取模型"}</option>`
+                : `<option value="">${esc(state.loadingModels ? tr("fetchingModels") : tr("clickRefreshModels"))}</option>`
             }
           </select>
         </div>
         <div class="field-group">
-          <label class="field-label">Effort</label>
-          <select class="field-select" data-cfg-field="effort">
+          <label class="field-label">${esc(tr("labelEffort"))}</label>
+          <select class="field-select mono" data-cfg-field="effort">
             ${availableEfforts.map((e) => `<option value="${esc(e)}" ${e === activeEffort ? "selected" : ""}>${esc(e)}</option>`).join("")}
           </select>
         </div>
         ${
           availableTiers.length > 0
             ? `<div class="field-group">
-                <label class="field-label">Service Tier</label>
-                <select class="field-select" data-cfg-field="serviceTier">
+                <label class="field-label">${esc(tr("labelServiceTier"))}</label>
+                <select class="field-select mono" data-cfg-field="serviceTier">
                   ${availableTiers.map((t) => `<option value="${esc(t.id)}" ${t.id === activeTier ? "selected" : ""}>${esc(t.label)}</option>`).join("")}
                 </select>
               </div>`
             : ""
         }
         <div class="field-group">
-          <label class="field-label">Sandbox</label>
-          <select class="field-select" data-cfg-field="sandbox">
+          <label class="field-label">${esc(tr("labelSandbox"))}</label>
+          <select class="field-select mono" data-cfg-field="sandbox">
             ${sandboxes.map((s) => `<option value="${esc(s.id)}" ${s.id === activeSandbox ? "selected" : ""}>${esc(s.label)}</option>`).join("")}
           </select>
         </div>
         <div class="field-group">
-          <label class="field-label">审批策略</label>
-          <select class="field-select" data-cfg-field="approvalPolicy">
+          <label class="field-label">${esc(tr("labelApprovalPolicy"))}</label>
+          <select class="field-select mono" data-cfg-field="approvalPolicy">
             ${approvalPolicies.map((p) => `<option value="${esc(p.id)}" ${p.id === activePolicy ? "selected" : ""}>${esc(p.label)}</option>`).join("")}
           </select>
         </div>
-        ${state.capabilities?.computerUse?.enabled ? `<div class="field-group" id="slot-config-cu"><label class="field-label">Computer Use</label><span class="badge primary">已启用</span></div>` : ""}
+        ${state.capabilities?.computerUse?.enabled ? `<div class="field-group" id="slot-config-cu"><label class="field-label">${esc(tr("labelComputerUse"))}</label><span class="badge primary">${esc(tr("enabled"))}</span></div>` : ""}
       </div>
     `;
 
@@ -1499,18 +1558,18 @@
         ? `
           <div class="detail-head-row">
             <select class="field-select" style="flex:1;min-width:0" data-switch-thread="1">
-              <option value="">选择 Codex 会话 (${state.threads.length})…</option>
+              <option value="">${esc(tr("selectThreadPlaceholder", { n: state.threads.length }))}</option>
               ${state.threads.map((t) => `<option value="${esc(t.threadId)}" ${t.threadId === state.selectedThreadId ? "selected" : ""}>${esc(t.title)} (${esc(t.status)})</option>`).join("")}
             </select>
-            <button type="button" class="btn sm primary" data-open-new-thread="1">+ 新建</button>
+            <button type="button" class="btn sm primary" data-open-new-thread="1">${ICONS.plus}${esc(tr("newChatShort"))}</button>
           </div>
         `
         : `
           <div class="detail-head-row">
             <span class="dot ${esc(th?.status || "idle")}"></span>
-            <span class="detail-title">${esc(th ? th.title : "Codex工作台")}</span>
+            <span class="detail-title">${esc(th ? th.title : tr("appTitle"))}</span>
             ${th ? `<span class="badge mono">${esc(shortPath(th.cwd))}</span>` : ""}
-            <button type="button" class="btn sm primary" data-open-new-thread="1">+ 新建会话</button>
+            <button type="button" class="btn sm primary" data-open-new-thread="1">${ICONS.plus}${esc(tr("newChatShort"))}</button>
           </div>
         `;
 
@@ -1520,8 +1579,8 @@
           <div class="config-bar">
             ${threadSelectorRow}
             <button type="button" class="config-pill-btn" data-toggle-cfg="1">
-              <span class="mono truncate" style="flex:1">${esc(shortPath(th?.cwd || state.draftConfig.cwd || "未选目录"))} · ${esc(activeModel)} · ${esc(activeEffort)} · ${esc(activeSandbox)}</span>
-              <span>${state.configExpanded ? "▴" : "▾"}</span>
+              <span class="mono truncate" style="flex:1">${esc(shortPath(th?.cwd || state.draftConfig.cwd || tr("noDirSelected")))} · ${esc(activeModel || "-")} · ${esc(activeEffort || "-")} · ${esc(activeSandbox)}</span>
+              ${state.configExpanded ? ICONS.chevronUp : ICONS.chevronDown}
             </button>
             ${state.configExpanded ? configGrid : ""}
           </div>
@@ -1537,9 +1596,10 @@
       return `
         ${configSection}
         <div class="empty-state">
-          <div class="empty-title">开始一个 Codex CLI 交互会话</div>
-          <div>支持流式推理、命令/文件改动审批、运行中 Steer 插话、急停，或从 Phase 1 任务一键接管续聊。</div>
-          <button type="button" class="btn primary" data-open-new-thread="1">+ 新建 Codex 会话</button>
+          <div class="empty-icon-ring">${ICONS.chat}</div>
+          <div class="empty-title">${esc(tr("emptyCodexTitle"))}</div>
+          <div class="empty-desc">${esc(tr("emptyCodexDesc"))}</div>
+          <button type="button" class="btn primary" data-open-new-thread="1">${ICONS.plus}${esc(tr("newChat"))}</button>
         </div>
       `;
     }
@@ -1548,8 +1608,8 @@
       th.pendingApprovals?.length > 0
         ? `
           <div class="sticky-approval-bar">
-            <span><strong>等待审批</strong>：${th.pendingApprovals.length} 项待确认</span>
-            <button type="button" class="btn xs primary" data-jump-approval="${esc(th.pendingApprovals[0].approvalId)}">定位审批卡片</button>
+            <span><strong>${esc(tr("stickyApprovalTitle"))}</strong> · ${esc(tr("stickyApprovalDesc", { n: th.pendingApprovals.length }))}</span>
+            <button type="button" class="btn xs primary" data-jump-approval="${esc(th.pendingApprovals[0].approvalId)}">${esc(tr("jumpToApproval"))}</button>
           </div>
         `
         : "";
@@ -1558,10 +1618,10 @@
       ? `
         <div class="banner primary">
           <div class="banner-body">
-            <strong>接管自 Skill 任务</strong>：<span class="mono">${esc(th.originRun.command)}</span> · <span class="mono">${esc(th.originRun.runId)}</span>
+            <strong>${esc(tr("originRunBanner"))}</strong>: <span class="mono">${esc(th.originRun.command)}</span> · <span class="mono">${esc(th.originRun.runId)}</span>
             ${th.originRun.summary ? `<div style="margin-top:3px;color:var(--ao-fg-2)">${esc(th.originRun.summary)}</div>` : ""}
           </div>
-          <button type="button" class="btn xs" data-select-run="${esc(th.originRun.runId)}">查看原任务</button>
+          <button type="button" class="btn xs" data-select-run="${esc(th.originRun.runId)}">${esc(tr("viewOriginRun"))}</button>
         </div>
       `
       : "";
@@ -1571,7 +1631,7 @@
         if (turn.role === "user") {
           return `
             <div class="user-msg">
-              ${turn.isSteer ? `<div style="margin-bottom:4px"><span class="badge primary">Steer · 运行中插话</span></div>` : ""}
+              ${turn.isSteer ? `<div style="margin-bottom:4px"><span class="badge primary">${esc(tr("steerBadge"))}</span></div>` : ""}
               ${esc(turn.userText || "")}
             </div>
           `;
@@ -1582,8 +1642,8 @@
               return `
                 <details class="exec-block" ${b.status === "streaming" ? "open" : ""}>
                   <summary>
-                    <span class="badge">推理</span>
-                    <span class="${b.status === "streaming" ? "shimmer-text" : ""} truncate" style="flex:1">${esc(b.summary || "思考中…")}</span>
+                    <span class="badge">${esc(tr("reasoningLabel"))}</span>
+                    <span class="${b.status === "streaming" ? "shimmer-text" : ""} truncate" style="flex:1">${esc(b.summary || tr("thinking"))}</span>
                     ${b.durationMs ? `<span class="badge mono">${(b.durationMs / 1000).toFixed(1)}s</span>` : ""}
                   </summary>
                   <div class="exec-block-body"><pre class="code-pre">${esc(b.fullText || "")}</pre></div>
@@ -1595,10 +1655,10 @@
                 <details class="exec-block" ${b.status === "running" ? "open" : ""}>
                   <summary>
                     <span class="dot ${b.status === "running" ? "running" : b.status === "failed" ? "error" : "success"}"></span>
-                    <span class="mono truncate" style="flex:1">${esc(b.command || "command")}</span>
+                    <span class="mono truncate" style="flex:1">$ ${esc(b.command || "command")}</span>
                     ${b.exitCode !== null && b.exitCode !== undefined ? `<span class="badge mono ${b.exitCode === 0 ? "success" : "error"}">exit ${b.exitCode}</span>` : ""}
                   </summary>
-                  <div class="exec-block-body"><pre class="code-pre">${esc(b.output || "(无输出)")}</pre></div>
+                  <div class="exec-block-body"><pre class="code-pre">${esc(b.output || tr("noOutput"))}</pre></div>
                 </details>
               `;
             }
@@ -1635,14 +1695,14 @@
 
         return `
           <div class="assistant-turn">
-            ${blocksHtml || (turn.status === "streaming" ? `<div class="shimmer-text">Codex 正在处理…</div>` : "")}
+            ${blocksHtml || (turn.status === "streaming" ? `<div class="shimmer-text">${esc(tr("codexWorking"))}</div>` : "")}
             ${
               turn.status !== "streaming"
                 ? `<div class="turn-footer">
                     <span class="badge mono">${esc(turn.status)}</span>
                     ${turn.durationMs ? `<span class="mono">${(turn.durationMs / 1000).toFixed(1)}s</span>` : ""}
                     <span class="spacer"></span>
-                    <button type="button" class="btn xs ghost" data-share-thread="${esc(th.threadId)}" data-turn-id="${esc(turn.turnId)}">发回主对话</button>
+                    <button type="button" class="btn xs ghost" data-share-thread="${esc(th.threadId)}" data-turn-id="${esc(turn.turnId)}">${esc(tr("shareToMain"))}</button>
                   </div>`
                 : ""
             }
@@ -1660,25 +1720,23 @@
       <div class="chat-scroll" id="chat-scroll">
         <div class="chat-stage-inner">
           ${originBanner}
-          ${turnsHtml || `<div class="empty-state"><div>会话已就绪，输入指令开始与 Codex 协作。</div></div>`}
+          ${turnsHtml || `<div class="empty-state"><div>${esc(tr("threadReadyHint"))}</div></div>`}
           ${approvalsHtml}
         </div>
       </div>
       <div class="composer-wrap">
         <div class="composer-box ${isStreaming ? "streaming" : ""}">
-          <textarea id="composer-input" class="composer-input" rows="2" placeholder="${
-            isStreaming
-              ? "Codex 执行中… 输入内容可实时插话（Steer），无需中断当前轮次"
-              : "向 Codex 提问或下达改动任务…（Enter 发送，Shift+Enter 换行）"
-          }">${esc(state.composerText)}</textarea>
+          <textarea id="composer-input" class="composer-input" rows="2" placeholder="${esc(
+            isStreaming ? tr("composerPlaceholderStreaming") : tr("composerPlaceholderIdle")
+          )}">${esc(state.composerText)}</textarea>
           <div class="composer-foot">
             <span class="badge mono">${esc(shortPath(th.cwd))}${th.worktreePath ? " · WT" : ""}</span>
             <span class="spacer"></span>
             ${
               isStreaming
-                ? `<button type="button" class="btn sm danger" data-interrupt="1">急停</button>
-                   <button type="button" class="btn sm primary" data-send-turn="1" ${state.composerText.trim() && !state.submittingTurn ? "" : "disabled"}>插话 (Steer)</button>`
-                : `<button type="button" class="btn sm primary" data-send-turn="1" ${state.composerText.trim() && !state.submittingTurn ? "" : "disabled"}>发送</button>`
+                ? `<button type="button" class="btn sm danger" data-interrupt="1">${esc(tr("btnStop"))}</button>
+                   <button type="button" class="btn sm primary" data-send-turn="1" ${state.composerText.trim() && !state.submittingTurn ? "" : "disabled"}>${esc(tr("btnSteer"))}</button>`
+                : `<button type="button" class="btn sm primary" data-send-turn="1" ${state.composerText.trim() && !state.submittingTurn ? "" : "disabled"}>${esc(tr("btnSend"))}</button>`
             }
           </div>
         </div>
@@ -1692,15 +1750,15 @@
       const th = state.selectedThreadDetail;
       return `
         <aside class="inspector-pane">
-          <div class="nav-section-head"><span>会话上下文</span></div>
-          <div class="finding-card">
+          <div class="nav-section-head"><span>${esc(tr("inspectorContext"))}</span></div>
+          <div class="panel-card">
             <div class="finding-kv">
-              <div class="finding-k">目录</div><div class="finding-v mono">${esc(th.cwd)}</div>
-              <div class="finding-k">沙箱</div><div class="finding-v mono">${esc(th.sandbox)}</div>
-              <div class="finding-k">审批</div><div class="finding-v mono">${esc(th.approvalPolicy)}</div>
+              <div class="finding-k">${esc(tr("inspectorDir"))}</div><div class="finding-v mono">${esc(th.cwd)}</div>
+              <div class="finding-k">${esc(tr("inspectorSandbox"))}</div><div class="finding-v mono">${esc(th.sandbox)}</div>
+              <div class="finding-k">${esc(tr("inspectorApproval"))}</div><div class="finding-v mono">${esc(th.approvalPolicy)}</div>
             </div>
           </div>
-          <div class="nav-section-head"><span>涉及文件 (${th.touchedFiles?.length || 0})</span></div>
+          <div class="nav-section-head"><span>${esc(tr("inspectorTouchedFiles"))} (${th.touchedFiles?.length || 0})</span></div>
           ${
             th.touchedFiles?.length
               ? th.touchedFiles
@@ -1709,9 +1767,9 @@
                       `<div class="row-card-meta"><span class="badge mono">${esc(f.status)}</span><button type="button" class="chip mono" data-open-file="${esc(f.path)}" data-open-cwd="${esc(th.cwd)}">${esc(f.path)}</button></div>`
                   )
                   .join("")
-              : `<div style="font-size:12px;color:var(--ao-fg-muted)">暂无文件改动</div>`
+              : `<div style="font-size:12px;color:var(--ao-fg-muted)">${esc(tr("inspectorNoFiles"))}</div>`
           }
-          <div class="nav-section-head"><span>审批审计 (${th.approvalHistory?.length || 0})</span></div>
+          <div class="nav-section-head"><span>${esc(tr("inspectorAudit"))} (${th.approvalHistory?.length || 0})</span></div>
           ${
             th.approvalHistory?.length
               ? th.approvalHistory
@@ -1722,7 +1780,7 @@
                       `<div class="finding-card" style="padding:7px 9px"><div class="row-card-meta"><span class="badge ${h.decision === "deny" ? "error" : "success"}">${esc(h.decision)}</span><span class="truncate" style="flex:1;font-size:11.5px">${esc(h.title)}</span></div></div>`
                   )
                   .join("")
-              : `<div style="font-size:12px;color:var(--ao-fg-muted)">暂无审批记录</div>`
+              : `<div style="font-size:12px;color:var(--ao-fg-muted)">${esc(tr("inspectorNoAudit"))}</div>`
           }
         </aside>
       `;
@@ -1749,12 +1807,12 @@
         <div class="modal-backdrop" data-modal-backdrop="1">
           <div class="modal-card">
             <div class="modal-head">
-              <span>新建 Codex 交互会话</span>
-              <button type="button" class="icon-btn" data-close-modal="1" aria-label="关闭">✕</button>
+              <span>${esc(tr("newThreadModalTitle"))}</span>
+              <button type="button" class="icon-btn" data-close-modal="1" aria-label="${esc(tr("closeModalAria"))}">${ICONS.close}</button>
             </div>
             <div class="modal-body">
               <div class="field-group">
-                <label class="field-label">工作目录 (cwd)</label>
+                <label class="field-label">${esc(tr("labelCwd"))}</label>
                 <input type="text" class="field-input mono" id="new-th-cwd" list="workspace-uri-list" value="${esc(defaultCwd)}" placeholder="/abs/path/to/repo" />
                 ${
                   workspacePaths.length > 0
@@ -1764,55 +1822,55 @@
               </div>
               <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
                 <input type="checkbox" id="new-th-wt" ${state.draftConfig.useWorktree ? "checked" : ""} />
-                使用独立 Git Worktree 隔离改动
+                ${esc(tr("useWorktreeLabel"))}
               </label>
               <div class="config-grid">
                 <div class="field-group">
                   <label class="field-label" style="display:flex;align-items:center;justify-content:space-between">
-                    <span>Model (${models.length})</span>
-                    <button type="button" class="btn xs ghost" style="padding:0 4px;font-size:10.5px" data-refresh-models="1" ${state.loadingModels ? "disabled" : ""}>${state.loadingModels ? "加载中…" : "↻ 刷新"}</button>
+                    <span>${esc(tr("labelModel"))} (${models.length})</span>
+                    <button type="button" class="btn xs ghost" style="height:18px;padding:0 4px;font-size:10.5px" data-refresh-models="1" ${state.loadingModels ? "disabled" : ""}>${esc(state.loadingModels ? tr("loading") : tr("refresh"))}</button>
                   </label>
-                  <select class="field-select" id="new-th-model">
+                  <select class="field-select mono" id="new-th-model">
                     ${
                       models.length
                         ? models.map((m) => `<option value="${esc(m.id)}" ${m.id === selectedModel ? "selected" : ""}>${esc(m.label || m.id)}</option>`).join("")
-                        : `<option value="">${state.loadingModels ? "正在拉取 Codex 模型列表…" : "暂无可用模型"}</option>`
+                        : `<option value="">${esc(state.loadingModels ? tr("fetchingModels") : tr("noModelsAvailable"))}</option>`
                     }
                   </select>
                 </div>
                 <div class="field-group">
-                  <label class="field-label">Effort</label>
-                  <select class="field-select" id="new-th-effort">
+                  <label class="field-label">${esc(tr("labelEffort"))}</label>
+                  <select class="field-select mono" id="new-th-effort">
                     ${efforts.map((e) => `<option value="${esc(e)}" ${e === selectedEffort ? "selected" : ""}>${esc(e)}</option>`).join("")}
                   </select>
                 </div>
                 ${
                   tiers.length > 0
                     ? `<div class="field-group">
-                        <label class="field-label">Service Tier</label>
-                        <select class="field-select" id="new-th-tier">
+                        <label class="field-label">${esc(tr("labelServiceTier"))}</label>
+                        <select class="field-select mono" id="new-th-tier">
                           ${tiers.map((t) => `<option value="${esc(t.id)}" ${t.id === selectedTier ? "selected" : ""}>${esc(t.label)}</option>`).join("")}
                         </select>
                       </div>`
                     : ""
                 }
                 <div class="field-group">
-                  <label class="field-label">Sandbox</label>
-                  <select class="field-select" id="new-th-sandbox">
+                  <label class="field-label">${esc(tr("labelSandbox"))}</label>
+                  <select class="field-select mono" id="new-th-sandbox">
                     ${sandboxes.map((s) => `<option value="${esc(s.id)}" ${s.id === selectedSandbox ? "selected" : ""}>${esc(s.label)}</option>`).join("")}
                   </select>
                 </div>
                 <div class="field-group">
-                  <label class="field-label">审批策略</label>
-                  <select class="field-select" id="new-th-policy">
+                  <label class="field-label">${esc(tr("labelApprovalPolicy"))}</label>
+                  <select class="field-select mono" id="new-th-policy">
                     ${approvalPolicies.map((p) => `<option value="${esc(p.id)}" ${p.id === selectedPolicy ? "selected" : ""}>${esc(p.label)}</option>`).join("")}
                   </select>
                 </div>
               </div>
             </div>
             <div class="modal-foot">
-              <button type="button" class="btn" data-close-modal="1">取消</button>
-              <button type="button" class="btn primary" data-confirm-new-thread="1">创建会话</button>
+              <button type="button" class="btn" data-close-modal="1">${esc(tr("btnCancel"))}</button>
+              <button type="button" class="btn primary" data-confirm-new-thread="1">${esc(tr("btnCreateThread"))}</button>
             </div>
           </div>
         </div>
@@ -1825,15 +1883,15 @@
           <div class="modal-card">
             <div class="modal-head">
               <span>${esc(state.shareModal.title)}</span>
-              <button type="button" class="icon-btn" data-close-modal="1" aria-label="关闭">✕</button>
+              <button type="button" class="icon-btn" data-close-modal="1" aria-label="${esc(tr("closeModalAria"))}">${ICONS.close}</button>
             </div>
             <div class="modal-body">
-              <div style="font-size:12px;color:var(--ao-fg-muted)">确认或编辑后将通过宿主 Agent API 发回当前 Antigravity 主对话：</div>
+              <div style="font-size:12px;color:var(--ao-fg-muted)">${esc(tr("shareModalDesc"))}</div>
               <textarea id="share-md-input" class="field-input mono" rows="10" style="resize:vertical">${esc(state.shareModal.markdown)}</textarea>
             </div>
             <div class="modal-foot">
-              <button type="button" class="btn" data-close-modal="1">取消</button>
-              <button type="button" class="btn primary" data-confirm-share="1" ${state.shareModal.sending ? "disabled" : ""}>${state.shareModal.sending ? "发送中…" : "发送到主对话"}</button>
+              <button type="button" class="btn" data-close-modal="1">${esc(tr("btnCancel"))}</button>
+              <button type="button" class="btn primary" data-confirm-share="1" ${state.shareModal.sending ? "disabled" : ""}>${esc(state.shareModal.sending ? tr("btnSending") : tr("btnSendToMain"))}</button>
             </div>
           </div>
         </div>
@@ -1854,21 +1912,21 @@
       root.setAttribute("data-layout", state.layout);
 
       const assetBanner = state.assetChanged
-        ? `<div class="sticky-approval-bar"><span>检测到界面代码已更新</span><button type="button" class="btn xs primary" onclick="location.reload()">点击热刷新</button></div>`
+        ? `<div class="sticky-approval-bar"><span>${esc(tr("assetUpdatedBanner"))}</span><button type="button" class="btn xs primary" onclick="location.reload()">${esc(tr("clickHotRefresh"))}</button></div>`
         : "";
 
       const runFiltersHtml = `
         <div class="filter-bar">
           <div class="seg-row">
-            <button type="button" class="chip ${state.runScope === "conversation" ? "active" : ""}" data-run-scope="conversation">当前对话</button>
-            <button type="button" class="chip ${state.runScope === "workspace" ? "active" : ""}" data-run-scope="workspace">当前工作区</button>
-            <button type="button" class="chip ${state.runScope === "all" ? "active" : ""}" data-run-scope="all">全部</button>
+            <button type="button" class="chip ${state.runScope === "conversation" ? "active" : ""}" data-run-scope="conversation">${esc(tr("scopeConversation"))}</button>
+            <button type="button" class="chip ${state.runScope === "workspace" ? "active" : ""}" data-run-scope="workspace">${esc(tr("scopeWorkspace"))}</button>
+            <button type="button" class="chip ${state.runScope === "all" ? "active" : ""}" data-run-scope="all">${esc(tr("scopeAll"))}</button>
           </div>
           <div class="seg-row">
             ${["all", "review-changes", "review-plan", "delegate", "dispatch"]
               .map(
                 (cmd) =>
-                  `<button type="button" class="chip ${state.runCommandFilter === cmd ? "active" : ""}" data-run-cmd="${cmd}">${cmd === "all" ? "全部指令" : cmd}</button>`
+                  `<button type="button" class="chip ${state.runCommandFilter === cmd ? "active" : ""}" data-run-cmd="${cmd}">${esc(cmd === "all" ? tr("cmdAll") : cmd)}</button>`
               )
               .join("")}
           </div>
@@ -1888,29 +1946,29 @@
           <div class="workspace-grid">
             <aside class="side-nav">
               <div class="side-nav-head">
-                <span class="brand-title">Codex工作台</span>
+                <span class="brand-title">${esc(tr("appTitle"))}</span>
                 <span class="spacer"></span>
-                <button type="button" class="btn xs primary" data-open-new-thread="1">+ 新对话</button>
-                <button type="button" class="icon-btn" data-open-settings="1" title="设置与热更新">⚙</button>
-                <button type="button" class="icon-btn" data-manual-refresh="1" title="刷新">↻</button>
+                <button type="button" class="btn xs primary" data-open-new-thread="1">${ICONS.plus}${esc(tr("newChatShort"))}</button>
+                <button type="button" class="icon-btn ${state.domain === "settings" ? "active" : ""}" data-open-settings="1" title="${esc(tr("settingsTooltip"))}" aria-label="${esc(tr("settingsTooltip"))}">${ICONS.settings}</button>
+                <button type="button" class="icon-btn" data-manual-refresh="1" title="${esc(tr("refreshTooltip"))}" aria-label="${esc(tr("refreshTooltip"))}">${ICONS.refresh}</button>
               </div>
               ${runFiltersHtml}
               <div class="side-nav-scroll">
                 <div class="nav-section-head">
-                  <span>Skill 编排任务 (${state.runs.length})</span>
+                  <span>${esc(tr("sectionRuns"))} (${state.runs.length})</span>
                 </div>
                 ${
                   state.runs.length
                     ? state.runs.map((r) => renderRunCard(r, state.domain === "runs" && state.selectedRunId === r.runId)).join("")
-                    : `<div style="font-size:12px;color:var(--ao-fg-muted);padding:6px">暂无匹配的任务记录</div>`
+                    : `<div style="font-size:12px;color:var(--ao-fg-muted);padding:6px">${esc(tr("emptyRunsSidebar"))}</div>`
                 }
                 <div class="nav-section-head" style="margin-top:6px">
-                  <span>Codex 交互会话 (${state.threads.length})</span>
+                  <span>${esc(tr("sectionThreads"))} (${state.threads.length})</span>
                 </div>
                 ${
                   state.threads.length
                     ? state.threads.map((t) => renderThreadCard(t, state.domain === "codex" && state.selectedThreadId === t.threadId)).join("")
-                    : `<div style="font-size:12px;color:var(--ao-fg-muted);padding:6px">点击「+ 新对话」或在任务详情中「接管续聊」</div>`
+                    : `<div style="font-size:12px;color:var(--ao-fg-muted);padding:6px">${esc(tr("emptyThreadsSidebar"))}</div>`
                 }
               </div>
             </aside>
@@ -1933,7 +1991,12 @@
                     ${
                       state.runs.length
                         ? state.runs.map((r) => renderRunCard(r, false)).join("")
-                        : `<div class="empty-state"><div class="empty-title">暂无 Skill 派出任务</div><div>在主对话调用 <code>/agy-orch</code> 后将自动在此展示，或切换到「Codex 对话」直接交互。</div></div>`
+                        : `<div class="empty-state">
+                            <div class="empty-icon-ring">${ICONS.cube}</div>
+                            <div class="empty-title">${esc(tr("emptyRunsListTitle"))}</div>
+                            <div class="empty-desc">${esc(tr("emptyRunsListDesc"))}</div>
+                            <button type="button" class="btn sm primary" data-domain="codex">${esc(tr("switchToCodex"))}</button>
+                          </div>`
                     }
                   </div>
                 `;
@@ -1943,16 +2006,16 @@
           <header class="topbar">
             <div class="domain-seg" role="tablist">
               <button type="button" class="domain-btn ${state.domain === "runs" ? "active" : ""}" data-domain="runs">
-                任务观测
+                ${esc(tr("domainRuns"))}
                 ${state.summary.runningSkillRunsCount > 0 ? `<span class="badge success mono">${state.summary.runningSkillRunsCount}</span>` : ""}
               </button>
               <button type="button" class="domain-btn ${state.domain === "codex" ? "active" : ""}" data-domain="codex">
-                Codex 对话
+                ${esc(tr("domainCodex"))}
                 ${state.summary.pendingApprovalsCount > 0 ? `<span class="badge warning mono">${state.summary.pendingApprovalsCount}</span>` : ""}
               </button>
             </div>
-            <button type="button" class="icon-btn ${state.domain === "settings" ? "active" : ""}" data-open-settings="1" title="设置与热更新">⚙</button>
-            <button type="button" class="icon-btn" data-manual-refresh="1" title="刷新">↻</button>
+            <button type="button" class="icon-btn ${state.domain === "settings" ? "active" : ""}" data-open-settings="1" title="${esc(tr("settingsTooltip"))}" aria-label="${esc(tr("settingsTooltip"))}">${ICONS.settings}</button>
+            <button type="button" class="icon-btn" data-manual-refresh="1" title="${esc(tr("refreshTooltip"))}" aria-label="${esc(tr("refreshTooltip"))}">${ICONS.refresh}</button>
           </header>
           <main class="main-stage">${bodyHtml}</main>
           ${renderModals()}
@@ -1963,11 +2026,17 @@
       if (roleSlot) {
         if (!roleForm) {
           roleForm = document.createElement("div");
-          globalThis.agyOrchRoleForm.mountRoleForm(roleForm, apiJson, { showLimits: true });
+          roleFormCtrl = globalThis.agyOrchRoleForm.mountRoleForm(roleForm, apiJson, {
+            showLimits: true,
+            lang: currentLang,
+          });
+        } else {
+          roleFormCtrl?.setLang?.(currentLang);
         }
         roleSlot.append(roleForm);
       } else {
         roleForm = null;
+        roleFormCtrl = null;
       }
 
       if (preserveComposer) {
@@ -1980,7 +2049,7 @@
         }
       }
     } catch (err) {
-      showFatalError("渲染异常", err);
+      showFatalError(tr("renderError"), err);
     }
   }
 
@@ -1988,7 +2057,6 @@
   // Event Delegation
   // =========================================================================
   document.addEventListener("click", (e) => {
-    // Clicking directly on the dark backdrop outside .modal-card closes the modal
     if (e.target && e.target.dataset && e.target.dataset.modalBackdrop) {
       state.newThreadModalOpen = false;
       state.shareModal = null;
@@ -1996,9 +2064,20 @@
       return;
     }
 
-    const target = e.target.closest("[data-domain],[data-open-settings],[data-check-update],[data-hot-update],[data-hot-reload],[data-refresh-models],[data-manual-refresh],[data-run-scope],[data-run-cmd],[data-select-run],[data-back-runs],[data-run-subtab],[data-cancel-run],[data-check-freshness],[data-save-dispose],[data-takeover-run],[data-share-run],[data-toggle-diff],[data-open-file],[data-select-thread],[data-open-new-thread],[data-confirm-new-thread],[data-close-modal],[data-toggle-cfg],[data-send-turn],[data-interrupt],[data-appr-act],[data-toggle-deny-reason],[data-approve-option],[data-submit-user-input],[data-jump-approval],[data-share-thread],[data-confirm-share],[data-retry-codex]");
+    const target = e.target.closest("[data-copy-code],[data-domain],[data-open-settings],[data-check-update],[data-hot-update],[data-hot-reload],[data-refresh-models],[data-manual-refresh],[data-run-scope],[data-run-cmd],[data-select-run],[data-back-runs],[data-run-subtab],[data-cancel-run],[data-check-freshness],[data-save-dispose],[data-takeover-run],[data-share-run],[data-toggle-diff],[data-open-file],[data-select-thread],[data-open-new-thread],[data-confirm-new-thread],[data-close-modal],[data-toggle-cfg],[data-send-turn],[data-interrupt],[data-appr-act],[data-toggle-deny-reason],[data-approve-option],[data-submit-user-input],[data-jump-approval],[data-share-thread],[data-confirm-share],[data-retry-codex]");
     if (!target) return;
 
+    if (target.dataset.copyCode) {
+      try {
+        const text = decodeURIComponent(target.dataset.copyCode);
+        if (navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(text).then(() => showToast(tr("copied"), "success")).catch(() => {});
+        }
+      } catch {
+        // ignore
+      }
+      return;
+    }
     if (target.dataset.refreshModels) {
       refreshCodexModels({ forceRefresh: true });
       return;
@@ -2339,7 +2418,7 @@
       await loadCapabilities();
       await pollTick();
     } catch (err) {
-      showFatalError("初始化失败", err);
+      showFatalError("boot", err);
     }
   })();
 })();

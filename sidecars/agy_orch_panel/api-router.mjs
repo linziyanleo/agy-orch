@@ -3,11 +3,15 @@
  */
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { promisify } from "node:util";
 
 import { inspectGitUpdateStatus, pullUpdate } from "../../scripts/install.mjs";
 import { discoverBackends, loadMergedConfig } from "../../skills/agy-orch/scripts/runtime/config.ts";
 import { getStateDir, getUserConfigPath } from "../../skills/agy-orch/scripts/runtime/paths.ts";
+import { getAgyModelCatalog } from "./agy-models.mjs";
 import { saveRoleSettings } from "./role-settings.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -85,13 +89,76 @@ function isSettingsOrigin(origin) {
     /^http:\/\/127\.0\.0\.1(?::\d{1,5})?$/.test(origin));
 }
 
-async function getRoleSettings(codexSupervisor) {
-  await Promise.race([
-    codexSupervisor.ensureModelsLoaded(),
-    new Promise((resolve) => setTimeout(resolve, 3500).unref()),
+function normalizeUiLang(raw) {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim().toLowerCase();
+  if (!s) return null;
+  return s.startsWith("zh") ? "zh-CN" : "en";
+}
+
+function readJsonQuiet(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, "");
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function resolveHostUiLang() {
+  const home = os.homedir();
+  // 1. Check Chuanban Antigravity theme-patch language setting if installed
+  const patchCandidates = [
+    path.join(home, ".gemini", "antigravity-insiders", "theme-patch", "user", "config.json"),
+    path.join(home, ".gemini", "antigravity", "theme-patch", "user", "config.json"),
+  ];
+  for (const cfgPath of patchCandidates) {
+    const raw = readJsonQuiet(cfgPath);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    if (raw.modules && typeof raw.modules === "object" && raw.modules.i18n === false) {
+      return "en";
+    }
+    const explicit = normalizeUiLang(raw.uiLang);
+    if (explicit) return explicit;
+    if (raw.modules && typeof raw.modules === "object" && raw.modules.i18n === true) {
+      return "zh-CN";
+    }
+  }
+  // 2. Check native Antigravity argv.json locale (macOS / Linux / Windows)
+  const argvCandidates = [
+    path.join(home, "Library", "Application Support", "Antigravity - Insiders", "User", "argv.json"),
+    path.join(home, "Library", "Application Support", "Antigravity", "User", "argv.json"),
+    path.join(home, ".config", "Antigravity - Insiders", "User", "argv.json"),
+    path.join(home, ".config", "Antigravity", "User", "argv.json"),
+  ];
+  for (const argvPath of argvCandidates) {
+    const raw = readJsonQuiet(argvPath);
+    const loc = normalizeUiLang(raw?.locale);
+    if (loc) return loc;
+  }
+  // 3. Fallback to OS locale: Chinese -> zh-CN, everything else -> en
+  const envLocale = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || "";
+  return normalizeUiLang(envLocale) || "en";
+}
+
+async function getRoleSettings(codexSupervisor, { agyBinaryPath = "", forceRefresh = false } = {}) {
+  const [, agyCatalog] = await Promise.all([
+    Promise.race([
+      codexSupervisor.ensureModelsLoaded({ forceRefresh }),
+      new Promise((resolve) => setTimeout(resolve, 3500).unref()),
+    ]),
+    Promise.race([
+      getAgyModelCatalog({ binaryPath: agyBinaryPath, forceRefresh }).catch(() => null),
+      new Promise((resolve) => setTimeout(() => resolve(null), 5000).unref()),
+    ]),
   ]);
   const { roles } = loadMergedConfig();
+  const codexModels = codexSupervisor.getModels();
+  const codexDefaults = codexSupervisor.getDefaults();
+  const agyData = agyCatalog || { available: false, models: [], efforts: [], defaults: {}, error: null };
   return {
+    uiLang: resolveHostUiLang(),
     roles: Object.fromEntries(Object.entries(roles).map(([role, settings]) => [role, {
       backend: settings.backend,
       model: settings.model,
@@ -101,8 +168,21 @@ async function getRoleSettings(codexSupervisor) {
     }])),
     backends: discoverBackends().map(({ name, display_name, active, available, capabilities, profile }) =>
       ({ name, display_name, active, available, capabilities, defaults: profile.defaults ?? {} })),
-    models: codexSupervisor.getModels(),
-    defaults: codexSupervisor.getDefaults(),
+    models: codexModels,
+    defaults: codexDefaults,
+    catalogs: {
+      codex: {
+        models: codexModels,
+        defaults: codexDefaults,
+      },
+      agy: {
+        available: Boolean(agyData.available),
+        models: agyData.models || [],
+        efforts: agyData.efforts || [],
+        defaults: agyData.defaults || {},
+        error: agyData.error || null,
+      },
+    },
     userConfigPath: getUserConfigPath(),
   };
 }
@@ -118,6 +198,7 @@ export function createApiHandler({
   bootId = "",
   startedAt = new Date().toISOString(),
   pluginRoot = "",
+  agyBinaryPath = "",
   getAssetVersion = () => "",
   requestHotReload = null,
 }) {
@@ -191,12 +272,13 @@ export function createApiHandler({
 
     try {
       if (pathname === "/api/config/roles" && method === "GET") {
-        sendJson(res, 200, await getRoleSettings(codexSupervisor));
+        const forceRefresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+        sendJson(res, 200, await getRoleSettings(codexSupervisor, { agyBinaryPath, forceRefresh }));
         return true;
       }
       if (pathname === "/api/config/roles" && method === "POST") {
         saveRoleSettings(await readJsonBody(req), codexSupervisor.getModels(), codexSupervisor.getDefaults());
-        sendJson(res, 200, await getRoleSettings(codexSupervisor));
+        sendJson(res, 200, await getRoleSettings(codexSupervisor, { agyBinaryPath }));
         return true;
       }
       // --- Official Sidecar SDK Agent API bridges (async, non-blocking) ---
@@ -241,6 +323,7 @@ export function createApiHandler({
       if (pathname === "/api/health" && method === "GET") {
         sendJson(res, 200, {
           ok: true,
+          uiLang: resolveHostUiLang(),
           sidecarVersion,
           bootId,
           startedAt,
@@ -260,6 +343,7 @@ export function createApiHandler({
         const fetchRemote = url.searchParams.get("fetch") === "1" || url.searchParams.get("fetch") === "true";
         const git = await inspectGitUpdateStatus(pluginRoot, { fetchRemote });
         sendJson(res, 200, {
+          uiLang: resolveHostUiLang(),
           sidecarVersion,
           bootId,
           startedAt,
@@ -345,6 +429,7 @@ export function createApiHandler({
         }
         const defaults = codexSupervisor.getDefaults();
         sendJson(res, 200, {
+          uiLang: resolveHostUiLang(),
           sidecarVersion,
           bootId,
           assetVersion: getAssetVersion(),
@@ -411,6 +496,7 @@ export function createApiHandler({
             cursor: `${runSummary.runsCursor}:${codexSupervisor.cursor}`,
             bootId,
             assetVersion: getAssetVersion(),
+            uiLang: resolveHostUiLang(),
           };
         };
 
