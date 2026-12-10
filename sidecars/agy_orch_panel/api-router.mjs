@@ -9,10 +9,10 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { inspectGitUpdateStatus, pullUpdate } from "../../scripts/install.mjs";
-import { discoverBackends, loadMergedConfig } from "../../skills/agy-orch/scripts/runtime/config.ts";
+import { discoverBackends } from "../../skills/agy-orch/scripts/runtime/config.ts";
 import { getStateDir, getUserConfigPath } from "../../skills/agy-orch/scripts/runtime/paths.ts";
 import { getAgyModelCatalog } from "./agy-models.mjs";
-import { saveRoleSettings } from "./role-settings.mjs";
+import { buildRolesView, saveRoleSettings } from "./role-settings.mjs";
 
 const execFileAsync = promisify(execFile);
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -153,19 +153,14 @@ async function getRoleSettings(codexSupervisor, { agyBinaryPath = "", forceRefre
       new Promise((resolve) => setTimeout(() => resolve(null), 5000).unref()),
     ]),
   ]);
-  const { roles } = loadMergedConfig();
+  const { roles, schemaTemplates } = buildRolesView();
   const codexModels = codexSupervisor.getModels();
   const codexDefaults = codexSupervisor.getDefaults();
   const agyData = agyCatalog || { available: false, models: [], efforts: [], defaults: {}, error: null };
   return {
     uiLang: resolveHostUiLang(),
-    roles: Object.fromEntries(Object.entries(roles).map(([role, settings]) => [role, {
-      backend: settings.backend,
-      model: settings.model,
-      effort: settings.effort,
-      max_rounds: settings.max_rounds,
-      timeout_sec: settings.timeout_sec,
-    }])),
+    roles,
+    schemaTemplates,
     backends: discoverBackends().map(({ name, display_name, active, available, capabilities, profile }) =>
       ({ name, display_name, active, available, capabilities, defaults: profile.defaults ?? {} })),
     models: codexModels,

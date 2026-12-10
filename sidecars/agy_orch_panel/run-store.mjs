@@ -744,14 +744,14 @@ export class RunStore {
 
     let parsedOutput = null;
     if (run.parsed_output) {
-      if ("findings" in run.parsed_output) {
+      if ("findings" in run.parsed_output && Array.isArray(run.parsed_output.findings)) {
         parsedOutput = {
           kind: "review",
           verdict: run.parsed_output.verdict,
           summary: run.parsed_output.summary,
           findings: buildReviewFindingsVM(run),
         };
-      } else if ("modified_files" in run.parsed_output) {
+      } else if ("modified_files" in run.parsed_output && Array.isArray(run.parsed_output.modified_files)) {
         parsedOutput = {
           kind: "delegate",
           status: run.parsed_output.status,
@@ -760,10 +760,15 @@ export class RunStore {
           testsRun: run.parsed_output.tests_run || [],
           openIssues: run.parsed_output.open_issues || [],
         };
-      } else if ("text" in run.parsed_output) {
+      } else if ("text" in run.parsed_output && typeof run.parsed_output.text === "string") {
         parsedOutput = {
           kind: "dispatch",
           text: run.parsed_output.text,
+        };
+      } else {
+        parsedOutput = {
+          kind: "custom",
+          data: run.parsed_output,
         };
       }
     }
