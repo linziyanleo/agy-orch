@@ -75,12 +75,12 @@ export function CodexSidebar({
         <GlassButton
           size="sm"
           material="tinted"
-          className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
-          icon={<HugeiconsIcon icon={Add01Icon} />}
-          iconPosition="start"
+          aria-label={tr("newChatShort")}
+          title={tr("newChatShort")}
+          className="w-8 bg-[#007AFF] !px-0 text-white dark:bg-[#0A84FF]"
           onClick={onOpenNewThread}
         >
-          {tr("newChatShort")}
+          <HugeiconsIcon icon={Add01Icon} />
         </GlassButton>
       </div>
 
@@ -294,28 +294,17 @@ export function CodexPane({
             </GlassButton>
           </div>
         ) : (
-          <>
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              <StatusDot status={th?.status || "idle"} />
-              <span className="truncate text-[14px] font-semibold tracking-[-0.015em] text-[var(--foreground)]">
-                {th ? th.title : tr("domainCodex")}
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <StatusDot status={th?.status || "idle"} />
+            <span className="truncate text-[14px] font-semibold tracking-[-0.015em] text-[var(--foreground)]">
+              {th ? th.title : tr("domainCodex")}
+            </span>
+            {th && (
+              <span className="hidden rounded-full border border-[var(--border)] bg-[var(--muted)] px-2 py-0.5 font-mono text-[11px] text-[var(--muted-foreground)] sm:inline-block">
+                {shortPath(th.cwd)}
               </span>
-              {th && (
-                <span className="hidden rounded-full border border-[var(--border)] bg-[var(--muted)] px-2 py-0.5 font-mono text-[11px] text-[var(--muted-foreground)] sm:inline-block">
-                  {shortPath(th.cwd)}
-                </span>
-              )}
-            </div>
-            <GlassButton
-              size="sm"
-              aria-label={tr("newChatShort")}
-              title={tr("newChatShort")}
-              className="w-8 !px-0"
-              onClick={onOpenNewThread}
-            >
-              <HugeiconsIcon icon={Add01Icon} />
-            </GlassButton>
-          </>
+            )}
+          </div>
         )}
       </div>
 

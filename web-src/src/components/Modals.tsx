@@ -114,12 +114,13 @@ export function NewThreadDialog({
               </span>
               <button
                 type="button"
+                aria-label={tr("refresh")}
+                title={tr("refresh")}
                 disabled={loadingModels}
                 onClick={() => void onRefreshModels()}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] opacity-75 hover:bg-current/8 hover:opacity-100"
+                className="grid size-7 cursor-pointer place-items-center rounded-full opacity-75 transition-colors hover:bg-current/8 hover:opacity-100 disabled:opacity-40"
               >
                 <HugeiconsIcon icon={Refresh01Icon} className="size-3.5" />
-                <span>{tr("refresh")}</span>
               </button>
             </div>
 

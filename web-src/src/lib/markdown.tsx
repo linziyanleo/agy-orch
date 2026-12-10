@@ -1,5 +1,35 @@
-import { Fragment, type ReactNode } from "react";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { Copy01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
+import { Fragment, useState, type ReactNode } from "react";
 import { toast } from "@/components/liquid-glass/glass-toast";
+
+function CopyCodeButton({ code, copyLabel, copiedLabel }: { code: string; copyLabel: string; copiedLabel: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      aria-label={copied ? copiedLabel : copyLabel}
+      title={copied ? copiedLabel : copyLabel}
+      onClick={() => {
+        if (navigator.clipboard?.writeText) {
+          navigator.clipboard
+            .writeText(code)
+            .then(() => {
+              setCopied(true);
+              toast.success(copiedLabel);
+              window.setTimeout(() => setCopied(false), 1500);
+            })
+            .catch(() => {});
+        }
+      }}
+      className={`grid size-6 cursor-pointer place-items-center rounded-md transition-colors hover:bg-[var(--hover)] ${
+        copied ? "text-[var(--kind-new)]" : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+      }`}
+    >
+      <HugeiconsIcon icon={copied ? Tick02Icon : Copy01Icon} className="size-3.5" />
+    </button>
+  );
+}
 
 function renderInline(text: string): ReactNode[] {
   const parts: ReactNode[] = [];
@@ -78,20 +108,7 @@ export function MarkdownView({
         >
           <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-1 font-mono text-[11px] text-[var(--muted-foreground)]">
             <span>{lang || "code"}</span>
-            <button
-              type="button"
-              onClick={() => {
-                if (navigator.clipboard?.writeText) {
-                  navigator.clipboard
-                    .writeText(code)
-                    .then(() => toast.success(copiedLabel))
-                    .catch(() => {});
-                }
-              }}
-              className="cursor-pointer rounded-md px-2 py-0.5 font-sans text-[11px] font-medium text-[var(--muted-foreground)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
-            >
-              {copyLabel}
-            </button>
+            <CopyCodeButton code={code} copyLabel={copyLabel} copiedLabel={copiedLabel} />
           </div>
           <pre className="m-0 overflow-x-auto p-3 font-mono text-[11.5px] leading-relaxed">
             <code>{code}</code>

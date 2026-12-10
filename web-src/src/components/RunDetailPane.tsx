@@ -119,8 +119,14 @@ export function RunDetailPane({
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
         {isNarrow && (
-          <GlassButton size="sm" icon={<HugeiconsIcon icon={ArrowLeft02Icon} />} iconPosition="start" onClick={onBackToList}>
-            {tr("backToList")}
+          <GlassButton
+            size="sm"
+            aria-label={tr("backToList")}
+            title={tr("backToList")}
+            className="w-8 !px-0"
+            onClick={onBackToList}
+          >
+            <HugeiconsIcon icon={ArrowLeft02Icon} />
           </GlassButton>
         )}
         <div className="shimmer-text text-[13px]">{syncError || tr("runLoading")}</div>
@@ -235,11 +241,12 @@ export function RunDetailPane({
           {isNarrow && (
             <GlassButton
               size="sm"
-              icon={<HugeiconsIcon icon={ArrowLeft02Icon} />}
-              iconPosition="start"
+              aria-label={tr("backToList")}
+              title={tr("backToList")}
+              className="w-8 !px-0"
               onClick={onBackToList}
             >
-              {tr("backToList")}
+              <HugeiconsIcon icon={ArrowLeft02Icon} />
             </GlassButton>
           )}
           <HugeiconsIcon icon={Task01Icon} className="size-4 shrink-0 text-[var(--primary)]" />

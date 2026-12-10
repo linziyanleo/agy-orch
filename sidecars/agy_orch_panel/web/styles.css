@@ -2654,10 +2654,6 @@
     font-family: var(--font-mono);
   }
 
-  .font-sans {
-    font-family: var(--font-sans);
-  }
-
   .text-base {
     font-size: var(--text-base);
     line-height: var(--tw-leading, var(--text-base--line-height));

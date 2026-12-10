@@ -2,6 +2,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import {
   Add01Icon,
   ArrowLeft02Icon,
+  Cancel01Icon,
   ChevronDownIcon,
   ChevronRightIcon,
   Delete02Icon,
@@ -445,11 +446,12 @@ export function RoleSettingsPanel({
         {editingRole ? (
           <GlassButton
             size="sm"
-            icon={<HugeiconsIcon icon={ArrowLeft02Icon} />}
-            iconPosition="start"
+            aria-label={tr("backRoles")}
+            title={tr("backRoles")}
+            className="w-8 !px-0"
             onClick={() => setEditingRole(false)}
           >
-            {tr("backRoles")}
+            <HugeiconsIcon icon={ArrowLeft02Icon} />
           </GlassButton>
         ) : (
           <span className="text-[12.5px] font-semibold text-[var(--muted-foreground)]">
@@ -458,15 +460,17 @@ export function RoleSettingsPanel({
         )}
         <GlassButton
           size="sm"
+          material="tinted"
+          aria-label={tr("btnAddRole")}
+          title={tr("btnAddRole")}
           disabled={saving}
-          icon={<HugeiconsIcon icon={Add01Icon} />}
-          iconPosition="start"
+          className="w-8 bg-[#007AFF] !px-0 text-white dark:bg-[#0A84FF]"
           onClick={() => {
             setAddFormOpen((v) => !v);
             setAddError("");
           }}
         >
-          {tr("btnAddRole")}
+          <HugeiconsIcon icon={Add01Icon} />
         </GlassButton>
       </div>
 
@@ -477,10 +481,12 @@ export function RoleSettingsPanel({
             <strong className="text-[13.5px] font-semibold">{tr("newRoleTitle")}</strong>
             <button
               type="button"
+              aria-label={tr("btnCancel")}
+              title={tr("btnCancel")}
               onClick={() => setAddFormOpen(false)}
-              className="cursor-pointer rounded-lg px-2 py-1 text-[12px] text-[var(--muted-foreground)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+              className="grid size-7 cursor-pointer place-items-center rounded-full text-[var(--muted-foreground)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
             >
-              {tr("btnCancel")}
+              <HugeiconsIcon icon={Cancel01Icon} className="size-4" />
             </button>
           </div>
 
@@ -654,13 +660,13 @@ export function RoleSettingsPanel({
                 <GlassButton
                   size="sm"
                   material="tinted"
+                  aria-label={tr("btnDeleteRole")}
+                  title={tr("btnDeleteRole")}
                   disabled={saving}
-                  className="bg-rose-600 text-white"
-                  icon={<HugeiconsIcon icon={Delete02Icon} />}
-                  iconPosition="start"
+                  className="w-8 bg-rose-600 !px-0 text-white"
                   onClick={() => void handleDeleteRole(selectedRoleId)}
                 >
-                  {tr("btnDeleteRole")}
+                  <HugeiconsIcon icon={Delete02Icon} />
                 </GlassButton>
               )}
             </div>
