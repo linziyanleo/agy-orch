@@ -248,11 +248,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 
 .side-nav-scroll {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 10px 8px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.side-nav-scroll > * {
+  flex-shrink: 0;
 }
 
 .nav-section-head {
@@ -280,6 +284,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .inspector-pane {
   width: 328px;
   flex-shrink: 0;
+  min-height: 0;
   border-left: 1px solid var(--ao-border);
   display: flex;
   flex-direction: column;
@@ -287,6 +292,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   overflow-y: auto;
   padding: 12px;
   gap: 10px;
+}
+.inspector-pane > * {
+  flex-shrink: 0;
 }
 
 /* Buttons */
@@ -485,6 +493,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   flex-direction: column;
   gap: 9px;
 }
+.scroll-body > * {
+  flex-shrink: 0;
+}
 
 .row-card {
   position: relative;
@@ -666,6 +677,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 
 /* Collapsible Event / Execution Blocks */
 .exec-block {
+  flex-shrink: 0;
   border: 1px solid var(--ao-border);
   border-radius: var(--r-lg);
   background: var(--ao-card);
@@ -867,6 +879,9 @@ textarea.field-input {
   flex-direction: column;
   gap: 14px;
 }
+.chat-scroll > * {
+  flex-shrink: 0;
+}
 
 .chat-stage-inner {
   width: 100%;
@@ -1007,7 +1022,7 @@ textarea.field-input {
 
 /* Empty State */
 .empty-state {
-  flex: 1;
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1067,6 +1082,7 @@ textarea.field-input {
   box-shadow: var(--ao-shadow-lg);
 }
 .modal-head {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1076,13 +1092,19 @@ textarea.field-input {
   font-size: 13.5px;
 }
 .modal-body {
+  flex: 1;
+  min-height: 0;
   padding: 14px 15px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
+.modal-body > * {
+  flex-shrink: 0;
+}
 .modal-foot {
+  flex-shrink: 0;
   padding: 11px 15px;
   border-top: 1px solid var(--ao-line);
   display: flex;

@@ -554,3 +554,12 @@ test("runtime: conversation_id attribution reads ANTIGRAVITY_CONVERSATION_ID and
   assert.notEqual(conflict.status, 0);
   assert.match(conflict.stdout, /conflicts with ANTIGRAVITY_CONVERSATION_ID/);
 });
+
+test("sidecar panel CSS: flex-column scroll containers and .exec-block prevent item shrink collapse", () => {
+  const css = fs.readFileSync(path.resolve("sidecars/agy_orch_panel/web/styles.css"), "utf8");
+  assert.match(css, /\.exec-block\s*\{[^}]*flex-shrink:\s*0;/s);
+  for (const selector of [".scroll-body", ".side-nav-scroll", ".inspector-pane", ".chat-scroll", ".modal-body"]) {
+    const escaped = selector.replace(".", "\\.");
+    assert.match(css, new RegExp(`${escaped}\\s*>\\s*\\*\\s*\\{[^}]*flex-shrink:\\s*0;`, "s"));
+  }
+});
