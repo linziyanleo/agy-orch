@@ -10,7 +10,7 @@ import {
   StarIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { GlassButton, GlassTabs } from "@/components/liquid-glass";
 import {
   GlassDialog,
@@ -96,9 +96,12 @@ export function ModelPickerDialog({
   const [extraPane, setExtraPane] = useState<"" | "tier" | "access">("");
   const [refreshing, setRefreshing] = useState(false);
   const [stars, setStars] = useState<Set<string>>(() => loadFavorites());
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!justOpened) return;
     setDraft({ ...value });
     const initialFilter = value.backend || catalogs[0]?.name || "codex";
     setFilter(initialFilter);
