@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>工作台 · 模型配置</title>
+<style>
+:root{color-scheme:light dark;--fg:var(--foreground,light-dark(#22232c,#ececf3));--surface:var(--popover,light-dark(#fffefd,#23232c));--soft:var(--secondary,light-dark(#f4f3f6,#30303d));--muted-ink:var(--muted-foreground,light-dark(#656470,#b1aebb));--line:var(--border,light-dark(#dedce3,#45434f));--ink:light-dark(#5744b0,#c3b6ff);--wash:light-dark(#efebff,#39324f);--mark:light-dark(#6652c4,#ab9aff);--font:var(--font-sans,"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);--mono:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,monospace)}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 var(--font);color:var(--fg)}
+button,input{font:inherit;color:inherit}
+button{border:0;background:transparent;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+button:focus-visible,input:focus-visible{outline:2px solid var(--mark);outline-offset:2px}
+svg{display:block;flex:none;width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
+[hidden]{display:none!important}
+main{max-width:560px;margin:0 auto;padding-block:8px 14px;min-width:0}
+.context{display:flex;gap:3px;align-items:center;margin-bottom:10px;color:var(--muted-ink)}
+.context button,.textbtn{display:inline-flex;gap:6px;align-items:center;padding:5px 8px;border-radius:6px;font-size:12px}
+.context [aria-pressed=true]{color:var(--fg);background:var(--soft);font-weight:600}
+.context small{margin-left:auto;font-size:11px}
+.trigger{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;border:1px solid var(--line);border-radius:10px;padding:8px 12px;text-align:left;background:var(--surface)}
+.trigger strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:580}
+.trigger .effort{font-size:12px;color:var(--muted-ink);border-left:1px solid var(--line);padding-left:9px}
+.trigger .chev{margin-left:auto}.trigger[aria-expanded=true] .chev{transform:rotate(180deg)}
+.sheet{margin-top:7px;border:1px solid var(--line);border-radius:14px;box-shadow:0 6px 20px #21163814;background:var(--surface);overflow:hidden}
+.search{display:flex;align-items:center;gap:9px;margin:0 16px;height:46px;color:var(--muted-ink);border-bottom:1px solid var(--line)}
+.search input{width:0;flex:1;min-width:0;outline:none;border:0;background:none;color:var(--fg)}
+.search:focus-within{border-color:var(--mark)}
+kbd{font:11px var(--mono);border:1px solid var(--line);border-radius:4px;padding:2px 4px;color:var(--muted-ink)}
+.iconbtn{display:inline-grid;width:30px;height:30px;place-items:center;padding:0;border-radius:6px;color:var(--muted-ink)}
+.iconbtn:hover,.textbtn:hover{background:var(--soft)}
+.backends{display:flex;align-items:center;gap:5px;padding:8px 14px;border-bottom:1px solid var(--line);overflow-x:auto}
+.backends button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:34px;height:30px;padding:0 7px;border-radius:6px;white-space:nowrap}
+.backends button b{display:none;font-size:12px;font-weight:600}
+.backends [aria-pressed=true]{background:var(--wash);color:var(--ink)}
+.backends [aria-pressed=true] b{display:inline}
+.divider{width:1px;height:16px;background:var(--line);margin:0 3px}
+.brand{width:20px;height:20px}.brand.agy{color:#4389c4}.brand.claude{color:#ca785b}.brand.pi{color:#6263bf}.brand.qoder{color:#359475}
+.models{padding:6px 8px;max-height:218px;overflow-y:auto;scrollbar-width:thin}
+.item{display:grid;grid-template-columns:minmax(0,1fr) 30px;gap:2px;align-items:center;padding:1px 5px;border-radius:7px;min-height:37px}
+.item:hover,.item:focus-within{background:var(--soft)}
+.item.chosen{background:var(--wash)}
+.pick{display:grid;grid-template-columns:22px minmax(0,1fr) 18px;align-items:center;gap:8px;min-height:35px;width:100%;padding:4px 5px;text-align:left}
+.pick span{overflow-wrap:anywhere}.pick .check{color:var(--ink)}
+.fav[aria-pressed=false]{opacity:0}.item:is(:hover,:focus-within) .fav,.fav[aria-pressed=true]{opacity:1}
+.fav[aria-pressed=true] svg{fill:currentColor;stroke-width:1.3;width:15px;color:var(--mark)}
+.custom{padding:8px 8px 5px;color:var(--ink)}
+.empty{margin:16px;color:var(--muted-ink);font-size:13px}
+.config{padding:11px 16px 14px;border-top:1px solid var(--line);display:grid;gap:10px}
+.caption{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--muted-ink);min-width:0}
+.caption code{font:11px var(--mono);overflow-wrap:anywhere}.caption .route{margin-left:auto;white-space:nowrap}
+legend{font-size:12px;padding:0;color:var(--muted-ink);margin-bottom:5px}
+fieldset{border:0;padding:0;margin:0;min-width:0}
+.rail{display:flex;flex-wrap:wrap;gap:2px;padding:3px;border:1px solid var(--line);background:var(--soft);border-radius:8px}
+.rail label{flex:1 1 auto;position:relative;text-align:center;min-width:38px;padding:4px 6px;font-size:12px;color:var(--muted-ink);border-radius:5px;cursor:pointer;white-space:nowrap}
+.rail input{position:absolute;opacity:0;inset:0;width:100%;height:100%;margin:0;cursor:pointer}
+.rail label:has(:checked){background:var(--surface);color:var(--ink);box-shadow:0 0 0 1px var(--line),0 1px 3px #22153016;font-weight:650}
+.rail label:has(:focus-visible){outline:2px solid var(--mark)}
+.actions{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:8px 12px;border-top:1px solid var(--line)}
+.actions .textbtn{font-weight:500}
+.actions .push{margin-left:auto}
+.primary{background:var(--ink);color:var(--surface);border-radius:6px;font-weight:600;font-size:12px;min-height:30px;padding:0 12px}
+.options{padding:10px 16px 12px;border-top:1px solid var(--line);display:grid;gap:8px}
+.free-text{display:grid;gap:5px;font-size:12px;color:var(--muted-ink)}
+.free-text input{min-width:0;width:100%;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:7px 9px;color:var(--fg)}
+.status{font-size:12px;color:var(--muted-ink);margin:6px 2px;min-height:1em}
+@media(pointer:coarse){.fav[aria-pressed=false]{opacity:.55}.item,.pick,.iconbtn,.textbtn,.backends button{min-height:38px}}
+@media(max-width:380px){.search{margin-inline:10px}.config,.options{padding-inline:10px}.backends{gap:2px;padding-inline:7px}.actions{padding:7px;gap:2px}.actions .textbtn{padding:5px}.context small{font-size:10px}}
+</style></head>
+<body><main>
+<nav class="context" aria-label="预览入口"><button data-context="chat" aria-pressed="true"></button><button data-context="role" aria-pressed="false"></button><small>交互样稿 · 示例目录</small></nav>
+<button type="button" class="trigger" aria-label="打开模型配置" aria-controls="sheet" aria-expanded="true" id="trigger"></button>
+<section class="sheet" id="sheet" aria-label="模型配置">
+<label class="search"><span data-icon="search"></span><input id="search" type="search" placeholder="搜索模型名称或 ID…" aria-label="搜索模型" autocomplete="off"><kbd>Esc</kbd></label>
+<nav class="backends" id="backends" aria-label="模型范围"></nav>
+<div class="models" id="models" role="group" aria-label="可选模型"></div>
+<div class="config" id="config"></div>
+<div class="options" id="options" hidden></div>
+<footer class="actions" id="actions"></footer>
+</section><div class="status" id="status" role="status"></div>
+</main><script>
+(function pickerDemo(){
+  const $ = s => document.querySelector(s);
+  const html = value => String(value ?? "").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
+  const paths = {
+    chat:"M3 4h14v10H8l-4 3v-3H3z",role:"M4 15V4h8l4 4v2M11 4v4h4M11 14l2 2 4-5",
+    layers:"m10 2 7 4-7 4-7-4zM3 10l7 4 7-4M3 14l7 4 7-4",check:"m4 10 4 4 8-9",chev:"m5 8 5 5 5-5",
+    search:"M14 8.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0zm-1.5 4L17 17",star:"m10 2 2.5 5.1 5.6.8-4 4 1 5.6-5.1-2.7-5.1 2.7 1-5.6-4-4 5.6-.8z",
+    bolt:"M11 2 4 11h5l-1 7 8-10h-6z",shield:"m10 2 7 3v5c0 4-3.3 6.6-7 8-3.7-1.4-7-4-7-8V5z",plus:"M10 4v12M4 10h12",
+    cmd:"M4 6l4 4-4 4m6 1h6",inherit:"M15 5h-6a4 4 0 0 0-4 4v5m-3-3 3 3 3-3",route:"M5 4v12m1-8h6a3 3 0 0 0 3-3",
+    agy:"M2 16C7.7 15.4 7.1 3 10 3c2.3 0 3.9 10.8 8 13-4.7-.4-6.6-5.5-8.1-7.1-1.7 2.1-3.6 7-7.9 7.1z",pi:"M3 3h14v14H3zm4 9V7h5v4H7m7-4v6",
+    qoder:"M16 15.5A7 7 0 1 0 13 17m-3-6 6 6",claude:"M10 2v16M2 10h16M4 4l12 12M16 4 4 16M6 2.8l8 14.4M17.2 6l-14.4 8",
+    codex:"M5 3.5h10A2.5 2.5 0 0 1 17.5 6v8a2.5 2.5 0 0 1-2.5 2.5H5A2.5 2.5 0 0 1 2.5 14V6A2.5 2.5 0 0 1 5 3.5zM5.6 7.4 8.2 10l-2.6 2.6m4.7.1h3.5"
+  };
+  const brands = {codex:"Codex",agy:"Antigravity","claude-code":"Claude Code",qodercli:"Qoder",pi:"Pi"};
+  function icon(name,cls="") {
+    const key=({"claude-code":"claude",qodercli:"qoder"})[name]||name;
+    return `<svg class="${html(cls)} ${html(key)}" viewBox="0 0 20 20" aria-hidden="true"><path d="${paths[key]||paths.cmd}"/></svg>`;
+  }
+  const effortName={low:"Low",medium:"Medium",high:"High",xhigh:"Extra high",max:"Max",ultra:"Ultra"};
+  const tierName={default:"标准",priority:"优先",ultrafast:"极速"};
+  const sandboxName={"read-only":"只读","workspace-write":"工作区可写","danger-full-access":"完全访问"};
+  const policyName={"on-request":"按需审批",untrusted:"不受信任时审批",never:"从不审批"};
+  const catalog={
+    codex:[
+      {id:"gpt-6.2-sol",label:"GPT-6.2-Sol",efforts:["low","medium","high","xhigh","ultra"],defaultEffort:"high",tiers:["default","priority","ultrafast"]},
+      {id:"gpt-6.2-astra",label:"GPT-6.2-Astra",efforts:["low","medium","high","xhigh","ultra"],defaultEffort:"xhigh",tiers:["default","priority"]},
+      {id:"gpt-6.1-terra",label:"GPT-6.1-Terra",efforts:["low","medium","high"],defaultEffort:"medium",tiers:["default"]},
+      {id:"gpt-6-luna",label:"GPT-6-Luna",efforts:["low","medium","high"],defaultEffort:"medium",tiers:["default"]},
+    ],
+    agy:[{id:"gemini-4-neon",label:"Gemini 4 Neon",efforts:["low","high"],defaultEffort:"high"}],
+    "claude-code":[],qodercli:[],pi:[]
+  };
+  const initial = {
+    chat:{backend:"codex",model:"gpt-6.2-sol",effort:"ultra",tier:"default",sandbox:"workspace-write",policy:"on-request"},
+    role:{backend:"codex",model:"gpt-6.2-sol",effort:"xhigh"}
+  };
+  const saved=structuredClone(initial);
+  let favorites=new Set(["codex:gpt-6.2-sol"]);
+  try {const v=JSON.parse(localStorage.getItem("agy-model-picker-preview-stars"));if(Array.isArray(v)) favorites=new Set(v);} catch {}
+  let context="chat",draft={...saved.chat},filter="codex",subpane="",opened=true,custom=false;
+  const active=()=>draft.model
+    ? catalog[draft.backend].find(m=>m.id===draft.model)
+    : !custom ? catalog[draft.backend][0] : undefined;
+  const modelLabel=c=>catalog[c.backend].find(m=>m.id===c.model)?.label || c.model || "跟随后端默认";
+  const key=(b,m)=>b+":"+m;
+  const changed=()=>JSON.stringify(saved[context])!==JSON.stringify(draft);
+  const valid=()=>!custom || draft.model.trim().length>0;
+  function drawTrigger(){
+    const c=saved[context];
+    $("#trigger").innerHTML=icon(c.backend,"brand")+`<strong>${html(modelLabel(c))}</strong><span class="effort">${html(effortName[c.effort]||c.effort||"默认")}</span>`+icon("chev","chev");
+    $("#trigger").setAttribute("aria-expanded",String(opened));
+    for(const el of document.querySelectorAll("[data-context]")){
+      const chat=el.dataset.context==="chat";
+      el.innerHTML=icon(chat?"chat":"role")+(chat?"Codex 对话":"Reviewer 角色");
+      el.setAttribute("aria-pressed",String(el.dataset.context===context));
+    }
+  }
+  function drawBackends(){
+    const choices=[["star","收藏"],...(context==="chat"?[["codex","Codex"]]:Object.entries(brands))];
+    $("#backends").innerHTML=choices.map(([id,label],i)=>`${i===1?'<span class="divider"></span>':""}<button type="button" data-filter="${id}" title="${html(label)}" aria-label="${html(label)}" aria-pressed="${id===filter}">${icon(id,"brand")}<b>${html(label)}</b></button>`).join("");
+  }
+  function drawModels(){
+    const query=$("#search").value.trim().toLowerCase();
+    const allowed=context==="role"?Object.keys(brands):["codex"];
+    const buckets=filter==="star"?allowed:[filter];
+    let list=[];
+    for(const b of buckets) {
+      const models=[...catalog[b]];
+      if(context==="role" && filter!=="star") models.unshift({id:"",label:"跟随后端默认"});
+      if(saved[context].backend===b && saved[context].model && !models.some(m=>m.id===saved[context].model))models.push({id:saved[context].model,label:saved[context].model});
+      for(const m of models) {
+        if(filter==="star"&&!favorites.has(key(b,m.id)))continue;
+        if(![m.label,m.id,brands[b]].some(v=>v.toLowerCase().includes(query)))continue;
+        list.push({b,...m});
+      }
+    }
+    $("#models").innerHTML=list.map(m=>{
+      const chosen=!custom && m.b===draft.backend && m.id===draft.model;
+      const fav=favorites.has(key(m.b,m.id));
+      return `<div class="item ${chosen?"chosen":""}"><button class="pick" data-backend="${m.b}" data-model="${html(m.id)}" aria-pressed="${chosen}">${icon(m.id?m.b:"inherit","brand")}<span>${html(m.label)}</span>${chosen?icon("check","check"):""}</button>${m.id?`<button class="iconbtn fav" data-fav="${html(key(m.b,m.id))}" aria-label="${fav?"取消收藏":"收藏"} ${html(m.label)}" aria-pressed="${fav}" title="${fav?"取消收藏":"收藏"}">${icon("star")}</button>`:""}</div>`;
+    }).join("");
+    if(!list.length) $("#models").innerHTML=`<p class="empty">${query?"没有匹配的模型":filter==="star"?"收藏的模型会出现在这里":"此后端没有返回模型目录"}</p>`;
+    if(context==="role"&&filter!=="star") $("#models").insertAdjacentHTML("beforeend",`<button class="textbtn custom" data-custom>${icon("plus")}自定义模型 ID</button>`);
+  }
+  function rail(name,title,items,value,labels) {
+    return `<fieldset><legend>${html(title)}</legend><div class="rail">${items.map(k=>`<label><input type="radio" name="${name}" value="${html(k)}" ${k===value?"checked":""}>${html(labels[k]||k||"默认")}</label>`).join("")}</div></fieldset>`;
+  }
+  function drawConfig(){
+    const m=active(),role=context==="role";
+    const efforts=m?.efforts||[];
+    const supported=role?["",...efforts]:efforts;
+    let fields=`<div class="caption">${icon("route")}<code>${html(draft.model||(custom?"自定义模型":"跟随后端默认"))}</code><span class="route">${html(brands[draft.backend])}</span></div>`;
+    if(custom) fields+='<label class="free-text">模型 ID<input id="custom-id" autocomplete="off" placeholder="输入后端接受的模型 ID" value="'+html(draft.model)+'"></label>';
+    if(efforts.length) fields+=rail("effort","推理强度",supported,draft.effort,effortName);
+    else if(role) fields+='<label class="free-text">推理强度<input id="custom-effort" placeholder="跟随后端默认" value="'+html(draft.effort)+'"></label>';
+    $("#config").innerHTML=fields;
+    drawOptions();
+  }
+  function drawOptions(){
+    let pane="";
+    if(context==="chat" && subpane==="access") pane=rail("sandbox","沙箱模式",Object.keys(sandboxName),draft.sandbox,sandboxName)+rail("policy","审批策略",Object.keys(policyName),draft.policy,policyName);
+    if(context==="chat" && subpane==="tier") pane=rail("tier","服务档位",active()?.tiers||["default"],draft.tier,tierName);
+    $("#options").innerHTML=pane;$("#options").hidden=!pane;
+    $("#actions").innerHTML=(context==="chat"?`<button class="textbtn" data-pane="tier" aria-expanded="${subpane==="tier"}" aria-label="服务档位：${tierName[draft.tier]}">${icon("bolt")}${tierName[draft.tier]}</button><button class="textbtn" data-pane="access" aria-expanded="${subpane==="access"}" aria-label="沙箱与审批：${sandboxName[draft.sandbox]}，${policyName[draft.policy]}">${icon("shield")}${sandboxName[draft.sandbox]}${icon("chev")}</button>`:"")+`<button class="textbtn push" data-cancel>取消</button><button class="primary" data-apply ${!changed()||!valid()?"disabled":""}>${context==="role"?"应用到角色":"应用"}</button>`;
+  }
+  function render(){drawTrigger();$("#sheet").hidden=!opened;if(opened){drawBackends();drawModels();drawConfig();}}
+  function reopen(){
+    draft={...saved[context]};filter=draft.backend;subpane="";custom=Boolean(draft.model&&!active());opened=true;$("#search").value="";$("#status").textContent="";render();$("#search").focus({preventScroll:true});
+  }
+  function close(apply){
+    if(apply && (!changed()||!valid())) return;
+    if(apply){draft.model=draft.model.trim();saved[context]={...draft};}
+    opened=false;render();$("#trigger").focus({preventScroll:true});
+    $("#status").textContent=apply ? context==="chat"?"已应用到示例对话":"已应用到 Reviewer 示例草稿" : "";
+  }
+  function pick(backend,model,manual=false){
+    const oldEffort=draft.effort;
+    draft.backend=backend;draft.model=model;custom=manual;
+    const m=active();
+    draft.effort=m?.efforts?.includes(oldEffort)?oldEffort:context==="role"?"":m?.defaultEffort||"";
+    if(context==="chat")draft.tier=m?.tiers?.includes(draft.tier)?draft.tier:"default";
+    subpane="";drawModels();drawConfig();
+    if(manual)$("#custom-id").focus();
+    else Array.from(document.querySelectorAll(".pick")).find(b=>b.dataset.backend===backend&&b.dataset.model===model)?.focus({preventScroll:true});
+  }
+  document.addEventListener("click",event=>{
+    const b=event.target.closest("button");if(!b)return;
+    if(b.dataset.context){context=b.dataset.context;reopen();return;}
+    if(b.id==="trigger"){opened?close(false):reopen();return;}
+    if(b.hasAttribute("data-cancel")){close(false);return;}
+    if(b.hasAttribute("data-apply")){close(true);return;}
+    if(b.dataset.filter){filter=b.dataset.filter;$("#search").value="";drawBackends();drawModels();$("#models").scrollTop=0;document.querySelector(`[data-filter="${filter}"]`).focus();return;}
+    if(b.hasAttribute("data-model")){pick(b.dataset.backend,b.dataset.model);return;}
+    if(b.hasAttribute("data-custom")){pick(filter,$("#search").value.trim(),true);return;}
+    if(b.dataset.fav){const f=b.dataset.fav;if(favorites.has(f))favorites.delete(f);else favorites.add(f);try{localStorage.setItem("agy-model-picker-preview-stars",JSON.stringify([...favorites]));}catch{}drawModels();const restore=[...document.querySelectorAll("[data-fav]")].find(el=>el.dataset.fav===f);(restore||$("#search")).focus({preventScroll:true});return;}
+    if(b.dataset.pane){subpane=subpane===b.dataset.pane?"":b.dataset.pane;drawOptions();$("#options input:checked")?.focus({preventScroll:true});if(!subpane)document.querySelector(`[data-pane="${b.dataset.pane}"]`).focus();return;}
+  });
+  document.addEventListener("change",event=>{
+    const el=event.target;if(el.matches(".rail input")){draft[el.name]=el.value;drawOptions();document.querySelector(`.rail input[name="${el.name}"]:checked`)?.focus({preventScroll:true});}
+  });
+  document.addEventListener("input",event=>{
+    if(event.target.id==="search"){drawModels();$("#models").scrollTop=0;return;}
+    if(event.target.id==="custom-id"||event.target.id==="custom-effort"){
+      draft[event.target.id==="custom-id"?"model":"effort"]=event.target.value;
+      $(".caption code").textContent=draft.model||"自定义模型";drawOptions();
+    }
+  });
+  document.addEventListener("keydown",event=>{
+    if(!opened||event.isComposing)return;
+    if(event.key==="Escape"){event.preventDefault();close(false);return;}
+    const list=[...document.querySelectorAll(".pick")],idx=list.indexOf(event.target);
+    if(event.target.id==="search"||idx!==-1){
+      if(event.key==="Enter"&&!event.ctrlKey&&!event.metaKey&&list.length){event.preventDefault();list[idx<0?0:idx].click();return;}
+      if(list.length&&(["ArrowDown","ArrowUp"].includes(event.key)||(idx!==-1&&["Home","End"].includes(event.key)))){
+        event.preventDefault();list[event.key==="Home"?0:event.key==="End"?list.length-1:event.key==="ArrowDown"?(idx+1)%list.length:(idx<=0?list.length-1:idx-1)].focus();return;
+      }
+    }
+    if((event.ctrlKey||event.metaKey)&&event.key==="Enter"){event.preventDefault();close(true);}
+  });
+  document.querySelector("[data-icon=search]").innerHTML=icon("search");
+  render();
+})();
+</script></body></html>
