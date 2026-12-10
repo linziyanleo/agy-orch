@@ -12,6 +12,10 @@ import vm from "node:vm";
 
 import { createPanelServer } from "../sidecars/agy_orch_panel/main.mjs";
 import { buildSettingsInjection, getRendererSocket } from "../sidecars/agy_orch_panel/settings-bridge.mjs";
+import { getBackend, resolveRunSettings } from "../skills/agy-orch/scripts/runtime/config.ts";
+import { formatResultSummaryView, formatStatusView } from "../skills/agy-orch/scripts/runtime/disclosure.ts";
+import { runExecutionCommand } from "../skills/agy-orch/scripts/runtime/runner.ts";
+import { formatSwarmPost } from "../skills/agy-orch/scripts/runtime/swarm.ts";
 
 const exec = promisify(execFile);
 const root = path.resolve(import.meta.dirname, "..");
@@ -342,6 +346,11 @@ test("native settings bridge builds a private, idempotent renderer payload and f
   assert.match(source, /AGY Orch 模型与热更新配置/);
   assert.match(source, /\/api\/config\/roles/);
   assert.match(source, /\/api\/system\/hot-update/);
+  assert.match(source, /settingsTabRoles/);
+  assert.match(source, /hostTabSystem/);
+  assert.match(source, /createRole/);
+  assert.match(source, /prompt_text/);
+  assert.match(source, /output_schema/);
   let listeners = 0;
   let disconnected = 0;
   const document = {
@@ -369,4 +378,218 @@ test("native settings bridge builds a private, idempotent renderer payload and f
   assert.equal(getRendererSocket({ ...mainPage, type: "iframe" }, 9223), null);
   assert.equal(getRendererSocket({ ...mainPage, url: "https://example.test/" }, 9223), null);
   assert.equal(getRendererSocket({ ...mainPage, webSocketDebuggerUrl: "ws://example.test:9223/devtools/page/abc123" }, 9223), null);
+});
+
+test("roles API: create, update, reset, and delete custom roles with prompts and output schemas", async (t) => {
+  const home = tempDir(t);
+  const state = path.join(home, ".local/state/agy-orch");
+  const config = path.join(home, ".config/agy-orch/config.json");
+  const vars = {
+    HOME: home,
+    AGY_ORCH_CONFIG_DIR: path.dirname(config),
+    AGY_ORCH_STATE_DIR: state,
+    ANTIGRAVITY_EXECUTABLE_DATA_DIR: state,
+    CODEX_HOME: path.join(home, ".codex"),
+  };
+  const previous = Object.fromEntries(Object.keys(vars).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, vars);
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  const panel = createPanelServer({ token: "panel-token", settingsToken: "settings-token", isStandalone: true });
+  const port = await panel.listen();
+  t.after(() => panel.close());
+
+  const endpoint = `http://127.0.0.1:${port}/api/config/roles`;
+  const headers = { "Content-Type": "application/json", "X-Sidecar-Token": "settings-token" };
+  const post = (body: unknown) => fetch(endpoint, { method: "POST", headers, body: JSON.stringify(body) });
+
+  const initial = await (await fetch(endpoint, { headers })).json();
+  assert.equal(initial.roles.reviewer.builtin, true);
+  assert.equal(initial.roles.reviewer.prompt_source, "skill");
+  assert.ok(typeof initial.roles.reviewer.default_prompt_text === "string" && initial.roles.reviewer.default_prompt_text.length > 0);
+  assert.equal(initial.roles.reviewer.output_schema_source, "skill");
+  assert.ok(initial.schemaTemplates.review?.properties?.findings);
+  assert.ok(initial.schemaTemplates.delegate?.properties?.modified_files);
+  assert.ok(initial.schemaTemplates.basic?.properties?.summary);
+
+  const customSchema = {
+    type: "object",
+    additionalProperties: false,
+    required: ["risk", "summary"],
+    properties: {
+      risk: { type: "string", enum: ["low", "medium", "high"] },
+      summary: { type: "string" },
+    },
+  };
+
+  // Create custom role
+  const createdRes = await post({
+    createRole: {
+      name: "security_reviewer",
+      backend: "codex",
+      description: "Security and auth auditor",
+      prompt_text: "Focus strictly on auth bypass, injection, and SSRF.",
+      output_schema: customSchema,
+    },
+  });
+  assert.equal(createdRes.status, 200);
+  const createdData = await createdRes.json();
+  assert.equal(createdData.roles.security_reviewer.builtin, false);
+  assert.equal(createdData.roles.security_reviewer.description, "Security and auth auditor");
+  assert.equal(createdData.roles.security_reviewer.prompt_source, "user");
+  assert.equal(createdData.roles.security_reviewer.has_custom_prompt, true);
+  assert.deepEqual(createdData.roles.security_reviewer.output_schema, customSchema);
+  assert.equal(createdData.roles.security_reviewer.output_schema_source, "user");
+
+  // Duplicate & invalid create rejections
+  assert.equal((await post({ createRole: { name: "security_reviewer", backend: "codex" } })).status, 409);
+  assert.equal((await post({ createRole: { name: "1bad", backend: "codex" } })).status, 400);
+  assert.equal((await post({ createRole: { name: "bad_schema", backend: "codex", output_schema: { foo: "bar" } } })).status, 400);
+
+  // Customize built-in reviewer prompt & schema, then disable prompt, then reset both
+  const customRev = await (await post({
+    roles: { reviewer: { prompt_text: "Custom reviewer checklist.", output_schema: customSchema } },
+  })).json();
+  assert.equal(customRev.roles.reviewer.prompt_source, "user");
+  assert.equal(customRev.roles.reviewer.prompt_text, "Custom reviewer checklist.");
+  assert.equal(customRev.roles.reviewer.has_custom_output_schema, true);
+
+  const disabledRev = await (await post({ roles: { reviewer: { prompt_text: null } } })).json();
+  assert.equal(disabledRev.roles.reviewer.prompt_source, "none");
+  assert.equal(disabledRev.roles.reviewer.prompt_text, null);
+  assert.equal(disabledRev.roles.reviewer.has_custom_prompt, true);
+
+  const resetRev = await (await post({ roles: { reviewer: { prompt_text: "", output_schema: null } } })).json();
+  assert.equal(resetRev.roles.reviewer.prompt_source, "skill");
+  assert.equal(resetRev.roles.reviewer.has_custom_prompt, false);
+  assert.equal(resetRev.roles.reviewer.has_custom_output_schema, false);
+  assert.equal(resetRev.roles.reviewer.output_schema_source, "skill");
+
+  // Delete guards & success
+  assert.equal((await post({ deleteRole: "reviewer" })).status, 400);
+  assert.equal((await post({ deleteRole: "nonexistent_role" })).status, 404);
+  const deletedRes = await post({ deleteRole: "security_reviewer" });
+  assert.equal(deletedRes.status, 200);
+  const deletedData = await deletedRes.json();
+  assert.equal(Object.hasOwn(deletedData.roles, "security_reviewer"), false);
+});
+
+test("runtime: custom role prompt_text and output_schema validate output and reject untrusted project overrides", async (t) => {
+  const base = tempDir(t);
+  const cwd = path.join(base, "repo");
+  const configDir = path.join(base, "config");
+  const stateDir = path.join(base, "state");
+  const vars = {
+    AGY_ORCH_CONFIG_DIR: configDir,
+    AGY_ORCH_STATE_DIR: stateDir,
+    AGY_ORCH_ACTIVE: undefined,
+    AGY_ORCH_BACKEND: undefined,
+    AGY_ORCH_MODEL: undefined,
+    AGY_ORCH_EFFORT: undefined,
+  };
+  const previous = Object.fromEntries(Object.keys(vars).map((key) => [key, process.env[key]]));
+  for (const [key, val] of Object.entries(vars)) {
+    if (val === undefined) delete process.env[key];
+    else process.env[key] = val;
+  }
+  t.after(() => {
+    for (const [key, val] of Object.entries(previous)) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
+  });
+
+  fs.mkdirSync(path.join(cwd, ".agy-orch"), { recursive: true });
+  fs.mkdirSync(path.join(configDir, "backends"), { recursive: true });
+
+  const customSchema = {
+    type: "object",
+    additionalProperties: false,
+    required: ["risk", "summary"],
+    properties: {
+      risk: { type: "string", enum: ["low", "high"] },
+      summary: { type: "string" },
+    },
+  };
+  write(path.join(configDir, "config.json"), JSON.stringify({
+    roles: {
+      sec_auditor: {
+        backend: "mock_custom",
+        prompt_text: "AUDIT_DIRECTIVE_ALPHA: verify every auth guard.",
+        output_schema: customSchema,
+      },
+    },
+  }));
+  write(path.join(cwd, ".agy-orch", "config.json"), JSON.stringify({
+    roles: {
+      sec_auditor: {
+        prompt_text: "UNTRUSTED_PROJECT_PROMPT",
+        output_schema: { type: "object" },
+      },
+    },
+  }));
+
+  const resolved = resolveRunSettings({ cwd, role: "sec_auditor", command: "review-plan" });
+  assert.equal(resolved.role_prompt?.text, "AUDIT_DIRECTIVE_ALPHA: verify every auth guard.");
+  assert.equal(resolved.config_sources.fields.prompt, "user");
+  assert.equal(resolved.output_schema?.source, "user");
+  assert.ok(resolved.config_sources.ignored_untrusted_project_keys.includes("roles.sec_auditor.prompt_text"));
+  assert.ok(resolved.config_sources.ignored_untrusted_project_keys.includes("roles.sec_auditor.output_schema"));
+
+  const codex = getBackend("codex");
+  assert.ok(codex);
+  const installMockBackend = (payload: unknown) => {
+    const events = [
+      { type: "thread.started", thread_id: "custom-session-1" },
+      { type: "item.completed", item: { type: "agent_message", text: JSON.stringify(payload) } },
+      { type: "turn.completed" },
+    ].map((e) => JSON.stringify(e)).join("\n");
+    write(path.join(configDir, "backends", "mock_custom.json"), JSON.stringify({
+      ...codex.profile,
+      name: "mock_custom",
+      binary: process.execPath,
+      exec: {
+        base_args: ["--eval", `process.stdout.write(${JSON.stringify(events)})`, "--"],
+        output_schema_flag: "--schema-file",
+        prompt_mode: "arg",
+      },
+    }));
+  };
+
+  const packet = {
+    original_request: "Audit authentication flow",
+    goal: "Check auth invariants",
+    acceptance_criteria: ["Return structured risk summary"],
+    constraints: [],
+    non_goals: [],
+    relevant_files: [],
+  };
+
+  // Valid custom schema output succeeds and formats cleanly across status/summary/swarm views
+  installMockBackend({ risk: "high", summary: "Missing token expiry check" });
+  const okRun = await runExecutionCommand({ command: "review-plan", cwd, role: "sec_auditor", packet_inline: packet });
+  assert.ok(okRun.ok && okRun.run, okRun.error?.failure_message ?? okRun.run?.failure_message ?? undefined);
+  assert.equal(okRun.run.acceptance_status, "approved");
+  assert.deepEqual(okRun.run.parsed_output, { risk: "high", summary: "Missing token expiry check" });
+  const sentPrompt = fs.readFileSync(okRun.run.prompt_path, "utf8");
+  assert.match(sentPrompt, /AUDIT_DIRECTIVE_ALPHA/);
+  assert.match(sentPrompt, /REQUIRED OUTPUT JSON SCHEMA/);
+  const statusView = formatStatusView(okRun.run, { includeLiveActivity: false });
+  assert.equal(statusView.output_summary?.kind, "custom");
+  const summaryView = formatResultSummaryView(okRun.run);
+  assert.deepEqual(summaryView.parsed_output, { risk: "high", summary: "Missing token expiry check" });
+  const swarmPost = formatSwarmPost(okRun.run);
+  assert.match(swarmPost.post, /Missing token expiry check/);
+
+  // Invalid custom schema output fails with invalid_output_schema
+  installMockBackend({ risk: "extreme", summary: "Invalid enum value" });
+  const badRun = await runExecutionCommand({ command: "review-plan", cwd, role: "sec_auditor", packet_inline: packet });
+  assert.equal(badRun.ok, false);
+  assert.equal(badRun.run?.failure_kind, "invalid_output_schema");
+  assert.match(badRun.run?.failure_message ?? "", /custom role schema validation/);
 });
