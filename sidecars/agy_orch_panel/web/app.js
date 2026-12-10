@@ -597,7 +597,6 @@
     threads: [],
     selectedThreadId: null,
     selectedThreadDetail: null,
-    configExpanded: false,
     draftConfig: {
       cwd: "",
       useWorktree: false,
@@ -646,19 +645,6 @@
         { id: "never", label: "never" },
       ]
     );
-  }
-
-  function getModelEfforts(modelId) {
-    const models = state.capabilities?.models || [];
-    const found = models.find((m) => m.id === modelId);
-    if (found?.efforts?.length) return found.efforts;
-    return ["low", "medium", "high", "xhigh"];
-  }
-
-  function getModelServiceTiers(modelId) {
-    const models = state.capabilities?.models || [];
-    const found = models.find((m) => m.id === modelId);
-    return Array.isArray(found?.serviceTiers) ? found.serviceTiers : [];
   }
 
   function syncDraftFromCapabilities(cap) {
@@ -1793,6 +1779,33 @@
     `;
   }
 
+  function mountChatPicker(slot, creating) {
+    const threadId = creating ? null : state.selectedThreadId;
+    const thread = threadId ? state.selectedThreadDetail : null;
+    const overrides = threadId ? state.threadOverrides.get(threadId) : null;
+    const defaults = state.draftConfig;
+    const model = overrides?.model || thread?.model || defaults.model;
+    const catalog = () => [{name:"codex", label:"Codex", models:state.capabilities?.models || []}];
+    const choice = catalog()[0].models.find(item => item.id === model);
+    const value = {
+      backend: "codex", model,
+      effort: overrides?.effort || thread?.effort || defaults.effort || choice?.defaultEffort || "",
+      serviceTier: overrides?.serviceTier || thread?.serviceTier || defaults.serviceTier || "default",
+      sandbox: overrides?.sandbox || thread?.sandbox || defaults.sandbox || "read-only",
+      approvalPolicy: overrides?.approvalPolicy || thread?.approvalPolicy || defaults.approvalPolicy || "on-request",
+    };
+    globalThis.agyOrchModelPicker.mount(slot, {
+      tr, value, catalogs:catalog, sandboxes:getSandboxOptions(), policies:getApprovalPolicyOptions(),
+      disabled: Boolean(threadId && !thread) || (state.loadingModels && !catalog()[0].models.length),
+      refresh: () => refreshCodexModels({forceRefresh:true}),
+      onApply({backend, ...config}) {
+        if (threadId) state.threadOverrides.set(threadId, config);
+        else Object.assign(state.draftConfig, config);
+      },
+      onClose: render,
+    });
+  }
+
   function renderCodexPane() {
     const cap = state.capabilities?.codexAppServer;
     if (cap && !cap.available) {
@@ -1807,67 +1820,9 @@
     }
 
     const th = state.selectedThreadDetail && {...state.selectedThreadDetail,...state.threadOverrides.get(state.selectedThreadId)};
-    const models = state.capabilities?.models || [];
-    const sandboxes = getSandboxOptions();
-    const approvalPolicies = getApprovalPolicyOptions();
-    const activeModel = th?.model || state.draftConfig.model || models[0]?.id || "";
-    const availableEfforts = getModelEfforts(activeModel);
-    const activeEffort =
-      (th?.effort && availableEfforts.includes(th.effort) ? th.effort : null) ||
-      (state.draftConfig.effort && availableEfforts.includes(state.draftConfig.effort) ? state.draftConfig.effort : null) ||
-      availableEfforts[0];
-    const availableTiers = getModelServiceTiers(activeModel);
-    const activeTier = th?.serviceTier || state.draftConfig.serviceTier || "default";
-    const activeSandbox = th?.sandbox || state.draftConfig.sandbox || sandboxes[0]?.id || "read-only";
-    const activePolicy = th?.approvalPolicy || state.draftConfig.approvalPolicy || approvalPolicies[0]?.id || "on-request";
+    const activeSandbox = th?.sandbox || state.draftConfig.sandbox || "read-only";
+    const activePolicy = th?.approvalPolicy || state.draftConfig.approvalPolicy || "on-request";
     const isStreaming = th?.status === "running" || th?.status === "waiting_approval";
-
-    const configGrid = `
-      <div class="config-grid">
-        <div class="field-group">
-          <label class="field-label" style="display:flex;align-items:center;justify-content:space-between">
-            <span>${esc(tr("labelModel"))} (${models.length})</span>
-            <button type="button" class="btn xs ghost" style="height:18px;padding:0 4px;font-size:10.5px" data-refresh-models="1" ${state.loadingModels ? "disabled" : ""}>${esc(state.loadingModels ? tr("loading") : tr("refresh"))}</button>
-          </label>
-          <select class="field-select mono" data-cfg-field="model">
-            ${
-              models.length
-                ? models.map((m) => `<option value="${esc(m.id)}" ${m.id === activeModel ? "selected" : ""}>${esc(m.label || m.id)}</option>`).join("")
-                : `<option value="">${esc(state.loadingModels ? tr("fetchingModels") : tr("clickRefreshModels"))}</option>`
-            }
-          </select>
-        </div>
-        <div class="field-group">
-          <label class="field-label">${esc(tr("labelEffort"))}</label>
-          <select class="field-select mono" data-cfg-field="effort">
-            ${availableEfforts.map((e) => `<option value="${esc(e)}" ${e === activeEffort ? "selected" : ""}>${esc(e)}</option>`).join("")}
-          </select>
-        </div>
-        ${
-          availableTiers.length > 0
-            ? `<div class="field-group">
-                <label class="field-label">${esc(tr("labelServiceTier"))}</label>
-                <select class="field-select mono" data-cfg-field="serviceTier">
-                  ${availableTiers.map((t) => `<option value="${esc(t.id)}" ${t.id === activeTier ? "selected" : ""}>${esc(t.label)}</option>`).join("")}
-                </select>
-              </div>`
-            : ""
-        }
-        <div class="field-group">
-          <label class="field-label">${esc(tr("labelSandbox"))}</label>
-          <select class="field-select mono" data-cfg-field="sandbox">
-            ${sandboxes.map((s) => `<option value="${esc(s.id)}" ${s.id === activeSandbox ? "selected" : ""}>${esc(s.label)}</option>`).join("")}
-          </select>
-        </div>
-        <div class="field-group">
-          <label class="field-label">${esc(tr("labelApprovalPolicy"))}</label>
-          <select class="field-select mono" data-cfg-field="approvalPolicy">
-            ${approvalPolicies.map((p) => `<option value="${esc(p.id)}" ${p.id === activePolicy ? "selected" : ""}>${esc(p.label)}</option>`).join("")}
-          </select>
-        </div>
-        ${state.capabilities?.computerUse?.enabled ? `<div class="field-group" id="slot-config-cu"><label class="field-label">${esc(tr("labelComputerUse"))}</label><span class="badge primary">${esc(tr("enabled"))}</span></div>` : ""}
-      </div>
-    `;
 
     const threadSelectorRow =
       state.layout === "aux_pane"
@@ -1891,8 +1846,8 @@
 
     const configSection = `<div class="config-bar">${threadSelectorRow}
       <div class="wb-meta chat-context">${icon("folder")}<span title="${esc(th?.cwd || state.draftConfig.cwd)}">${esc(shortPath(th?.cwd || state.draftConfig.cwd || tr("noDirSelected")))}</span>${icon("shield")}<span>${esc(tr({"read-only":"ctxReadonly","workspace-write":"ctxWrite","danger-full-access":"fullAccess"}[activeSandbox] || activeSandbox))} · ${esc(activePolicy)}</span></div>
-      <button class="config-pill-btn" aria-expanded="${state.configExpanded}" data-toggle-cfg="1">${icon("sliders")}<span>${esc(activeModel || tr("labelModel"))} · ${esc(activeEffort || "—")}</span>${icon("down")}</button>
-      ${state.configExpanded ? configGrid : ""}</div>`;
+      <div id="chat-model-picker"></div>
+      ${state.capabilities?.computerUse?.enabled ? `<span class="badge primary">${esc(tr("labelComputerUse"))} · ${esc(tr("enabled"))}</span>` : ""}</div>`;
 
     if (!th && state.selectedThreadId) return `${configSection}<div class="wb-empty">${esc(state.syncError || tr("threadLoading"))}</div>`;
     if (!th) {
@@ -2099,16 +2054,6 @@
     if (state.newThreadModalOpen) {
       const workspacePaths = state.workspaceUris.map(uriToFsPath).filter(Boolean);
       const defaultCwd = state.draftConfig.cwd || workspacePaths[0] || "";
-      const models = state.capabilities?.models || [];
-      const sandboxes = getSandboxOptions();
-      const approvalPolicies = getApprovalPolicyOptions();
-      const selectedModel = state.draftConfig.model || models[0]?.id || "";
-      const efforts = getModelEfforts(selectedModel);
-      const selectedEffort = efforts.includes(state.draftConfig.effort) ? state.draftConfig.effort : efforts[0];
-      const tiers = getModelServiceTiers(selectedModel);
-      const selectedTier = state.draftConfig.serviceTier || "default";
-      const selectedSandbox = state.draftConfig.sandbox || sandboxes[0]?.id || "read-only";
-      const selectedPolicy = state.draftConfig.approvalPolicy || approvalPolicies[0]?.id || "on-request";
       html += `
         <div class="modal-backdrop" data-modal-backdrop="1">
           <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="wb-dialog-title">
@@ -2130,49 +2075,7 @@
                 <input type="checkbox" id="new-th-wt" ${state.draftConfig.useWorktree ? "checked" : ""} />
                 ${esc(tr("useWorktreeLabel"))}
               </label>
-              <div class="config-grid">
-                <div class="field-group">
-                  <label class="field-label" style="display:flex;align-items:center;justify-content:space-between">
-                    <span>${esc(tr("labelModel"))} (${models.length})</span>
-                    <button type="button" class="btn xs ghost" style="height:18px;padding:0 4px;font-size:10.5px" data-refresh-models="1" ${state.loadingModels ? "disabled" : ""}>${esc(state.loadingModels ? tr("loading") : tr("refresh"))}</button>
-                  </label>
-                  <select class="field-select mono" id="new-th-model">
-                    ${
-                      models.length
-                        ? models.map((m) => `<option value="${esc(m.id)}" ${m.id === selectedModel ? "selected" : ""}>${esc(m.label || m.id)}</option>`).join("")
-                        : `<option value="">${esc(state.loadingModels ? tr("fetchingModels") : tr("noModelsAvailable"))}</option>`
-                    }
-                  </select>
-                </div>
-                <div class="field-group">
-                  <label class="field-label">${esc(tr("labelEffort"))}</label>
-                  <select class="field-select mono" id="new-th-effort">
-                    ${efforts.map((e) => `<option value="${esc(e)}" ${e === selectedEffort ? "selected" : ""}>${esc(e)}</option>`).join("")}
-                  </select>
-                </div>
-                ${
-                  tiers.length > 0
-                    ? `<div class="field-group">
-                        <label class="field-label">${esc(tr("labelServiceTier"))}</label>
-                        <select class="field-select mono" id="new-th-tier">
-                          ${tiers.map((t) => `<option value="${esc(t.id)}" ${t.id === selectedTier ? "selected" : ""}>${esc(t.label)}</option>`).join("")}
-                        </select>
-                      </div>`
-                    : ""
-                }
-                <div class="field-group">
-                  <label class="field-label">${esc(tr("labelSandbox"))}</label>
-                  <select class="field-select mono" id="new-th-sandbox">
-                    ${sandboxes.map((s) => `<option value="${esc(s.id)}" ${s.id === selectedSandbox ? "selected" : ""}>${esc(s.label)}</option>`).join("")}
-                  </select>
-                </div>
-                <div class="field-group">
-                  <label class="field-label">${esc(tr("labelApprovalPolicy"))}</label>
-                  <select class="field-select mono" id="new-th-policy">
-                    ${approvalPolicies.map((p) => `<option value="${esc(p.id)}" ${p.id === selectedPolicy ? "selected" : ""}>${esc(p.label)}</option>`).join("")}
-                  </select>
-                </div>
-              </div>
+              <div id="new-model-picker"></div>
             </div>
             <div class="modal-foot">
               <button type="button" class="btn" data-close-modal="1">${esc(tr("btnCancel"))}</button>
@@ -2314,28 +2217,14 @@
   }
 
   function enhanceSelectors(root) {
-    for (const select of root.querySelectorAll("select.field-select")) {
+    for (const select of root.querySelectorAll("select[data-switch-thread]")) {
       if (!select.options.length) continue;
-      const field = select.dataset.cfgField || select.id.replace(/^new-th-/, "");
-      const glyph =
-        {
-          model: "server",
-          effort: "spark",
-          sandbox: "shield",
-          approvalPolicy: "shield",
-          policy: "shield",
-          tier: "layers",
-          serviceTier: "layers",
-        }[field] || "chat";
-      const name = select.id || (select.dataset.switchThread ? "session" : `cfg-${field}`);
-      const label =
-        select.getAttribute("aria-label") ||
-        select.closest(".field-group")?.querySelector("label span,label")?.textContent.trim() ||
-        field;
+      const name = "session";
+      const label = select.getAttribute("aria-label");
       const choices = [...select.options].map((o) => ({ value: o.value, label: o.textContent, disabled: o.disabled }));
       select.id = name;
       select.hidden = true;
-      select.insertAdjacentHTML("afterend", views.picker(`select-${name}`, label, glyph, select.value, choices));
+      select.insertAdjacentHTML("afterend", views.picker(`select-${name}`, label, "chat", select.value, choices));
       select.nextElementSibling.querySelector("button").disabled = select.disabled;
     }
   }
@@ -2357,6 +2246,7 @@
   }
 
   function render() {
+    if (globalThis.agyOrchModelPicker.isOpen) return;
     try {
       const root = document.getElementById("app");
       if (!root) return;
@@ -2386,6 +2276,10 @@
         <main class="main-stage">${stage}</main>${renderInspector()}</div>${renderModals()}`;
 
       enhanceSelectors(root);
+      for (const id of ["chat-model-picker", "new-model-picker"]) {
+        const slot = root.querySelector("#" + id);
+        if (slot) mountChatPicker(slot, id === "new-model-picker");
+      }
       const roleSlot = root.querySelector("#role-form-slot");
       if (roleSlot) {
         if (!roleForm) {
@@ -2438,7 +2332,7 @@
       return;
     }
 
-    const target = e.target.closest("[data-copy-code],[data-domain],[data-open-settings],[data-settings-tab],[data-check-update],[data-hot-update],[data-hot-reload],[data-refresh-models],[data-manual-refresh],[data-run-scope],[data-run-cmd],[data-select-run],[data-back-runs],[data-run-subtab],[data-cancel-run],[data-check-freshness],[data-save-dispose],[data-takeover-run],[data-share-run],[data-toggle-diff],[data-open-file],[data-select-thread],[data-open-new-thread],[data-confirm-new-thread],[data-close-modal],[data-toggle-cfg],[data-send-turn],[data-interrupt],[data-appr-act],[data-toggle-deny-reason],[data-approve-option],[data-submit-user-input],[data-jump-approval],[data-share-thread],[data-confirm-share],[data-retry-codex]");
+    const target = e.target.closest("[data-copy-code],[data-domain],[data-open-settings],[data-settings-tab],[data-check-update],[data-hot-update],[data-hot-reload],[data-manual-refresh],[data-run-scope],[data-run-cmd],[data-select-run],[data-back-runs],[data-run-subtab],[data-cancel-run],[data-check-freshness],[data-save-dispose],[data-takeover-run],[data-share-run],[data-toggle-diff],[data-open-file],[data-select-thread],[data-open-new-thread],[data-confirm-new-thread],[data-close-modal],[data-send-turn],[data-interrupt],[data-appr-act],[data-toggle-deny-reason],[data-approve-option],[data-submit-user-input],[data-jump-approval],[data-share-thread],[data-confirm-share],[data-retry-codex]");
     if (!target) return;
 
     if (target.dataset.copyCode) {
@@ -2450,10 +2344,6 @@
       } catch {
         // ignore
       }
-      return;
-    }
-    if (target.dataset.refreshModels) {
-      refreshCodexModels({ forceRefresh: true });
       return;
     }
     if (target.dataset.openSettings) {
@@ -2561,29 +2451,14 @@
     if (target.dataset.confirmNewThread) {
       const cwdEl = document.getElementById("new-th-cwd");
       const wtEl = document.getElementById("new-th-wt");
-      const modelEl = document.getElementById("new-th-model");
-      const effortEl = document.getElementById("new-th-effort");
-      const tierEl = document.getElementById("new-th-tier");
-      const sbEl = document.getElementById("new-th-sandbox");
-      const polEl = document.getElementById("new-th-policy");
       if (cwdEl) state.draftConfig.cwd = cwdEl.value.trim();
       if (wtEl) state.draftConfig.useWorktree = wtEl.checked;
-      if (modelEl && modelEl.value) state.draftConfig.model = modelEl.value;
-      if (effortEl && effortEl.value) state.draftConfig.effort = effortEl.value;
-      if (tierEl && tierEl.value) state.draftConfig.serviceTier = tierEl.value;
-      if (sbEl && sbEl.value) state.draftConfig.sandbox = sbEl.value;
-      if (polEl && polEl.value) state.draftConfig.approvalPolicy = polEl.value;
       handleCreateThread();
       return;
     }
     if (target.dataset.closeModal) {
       state.newThreadModalOpen = false;
       state.shareModal = null;
-      render();
-      return;
-    }
-    if (target.dataset.toggleCfg) {
-      state.configExpanded = !state.configExpanded;
       render();
       return;
     }
@@ -2655,45 +2530,8 @@
       render();
       return;
     }
-    if (el.id === "new-th-model") {
-      state.draftConfig.model = el.value;
-      const efforts = getModelEfforts(el.value);
-      if (!efforts.includes(state.draftConfig.effort)) {
-        const m = (state.capabilities?.models || []).find((x) => x.id === el.value);
-        state.draftConfig.effort = m?.defaultEffort && efforts.includes(m.defaultEffort) ? m.defaultEffort : efforts[0];
-      }
-      render();
-      return;
-    }
-    if (el.id === "new-th-effort") {
-      state.draftConfig.effort = el.value;
-      return;
-    }
-    if (el.id === "new-th-tier") {
-      state.draftConfig.serviceTier = el.value;
-      return;
-    }
-    if (el.id === "new-th-sandbox") {
-      state.draftConfig.sandbox = el.value;
-      return;
-    }
-    if (el.id === "new-th-policy") {
-      state.draftConfig.approvalPolicy = el.value;
-      return;
-    }
     if (el.id === "new-th-wt") {
       state.draftConfig.useWorktree = el.checked;
-      return;
-    }
-    if (el.dataset?.cfgField) {
-      const overrides = state.threadOverrides.get(state.selectedThreadId) || {};
-      overrides[el.dataset.cfgField] = el.value;
-      state.threadOverrides.set(state.selectedThreadId, overrides);
-      if (el.dataset.cfgField === "model") {
-        const efforts=getModelEfforts(el.value);
-        if(!efforts.includes(overrides.effort || state.selectedThreadDetail?.effort)) overrides.effort=efforts[0];
-      }
-      render();
       return;
     }
     if (el.dataset?.switchThread) {

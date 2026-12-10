@@ -5,10 +5,11 @@ const WORLD_NAME = "agy-orch-host-settings";
 
 export function buildSettingsInjection({ port, token, bootId }) {
   const i18n = fs.readFileSync(new URL("./web/i18n.js", import.meta.url), "utf8");
+  const picker = fs.readFileSync(new URL("./web/model-picker.js", import.meta.url), "utf8");
   const form = fs.readFileSync(new URL("./web/role-form.js", import.meta.url), "utf8");
   const inject = fs.readFileSync(new URL("./settings-inject.js", import.meta.url), "utf8").trim();
   const options = JSON.stringify({ baseUrl: `http://127.0.0.1:${port}`, token, bootId });
-  return `${i18n}\n;${form}\n;${inject}(${options});`;
+  return `${i18n}\n;${picker}\n;${form}\n;${inject}(${options});`;
 }
 
 function isRendererUrl(raw) {

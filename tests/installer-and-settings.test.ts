@@ -367,6 +367,7 @@ test("native settings bridge builds a private, idempotent renderer payload and f
     },
   });
   assert.equal(script.runInContext(context), true);
+  assert.equal(typeof context.agyOrchModelPicker.mount, "function");
   assert.equal(script.runInContext(context), true);
   assert.equal(listeners, 1);
   assert.equal(new vm.Script(buildSettingsInjection({ ...options, bootId: "boot-two" })).runInContext(context), true);

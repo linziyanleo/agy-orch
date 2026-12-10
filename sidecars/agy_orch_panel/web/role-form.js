@@ -9,7 +9,6 @@
     implementer: { nameKey: "roleImplementerName", hintKey: "roleImplementerHint", order: 1 },
     dispatcher: { nameKey: "roleDispatcherName", hintKey: "roleDispatcherHint", order: 2 },
   };
-  const CUSTOM_SENTINEL = "__agy_custom__";
   const ROLE_NAME_RE = /^[a-z][a-z0-9_-]{0,47}$/i;
   const VALID_SCHEMA_TYPES = new Set(["object", "array", "string", "number", "integer", "boolean", "null"]);
 
@@ -120,7 +119,6 @@
       promptMode,
       promptText,
       schemaText,
-      customModelMode: false,
     };
   }
 
@@ -929,158 +927,24 @@
       el(routingSub, "span", { className: "section-subtitle", text: tr("roleSectionTitle") });
       const grid = el(routingSub, "div", { className: "fields-grid" });
 
-      // Backend
-      const backendField = el(grid, "label", { className: "field" });
-      el(backendField, "span", { className: "field-label", text: tr("fieldBackend") });
-      const backendSel = el(backendField, "select");
-      backendSel.disabled = saving;
-      const backendNames = new Set((data.backends || []).map((b) => b.name));
-      for (const item of data.backends || []) {
-        const opt = el(backendSel, "option", { text: item.display_name || item.name });
-        opt.value = item.name;
-      }
-      if (draft.backend && !backendNames.has(draft.backend)) {
-        const opt = el(backendSel, "option", { text: draft.backend });
-        opt.value = draft.backend;
-      }
-      backendSel.value = draft.backend || "codex";
-
-      // Model
-      const modelField = el(grid, "label", { className: "field" });
-      el(modelField, "span", { className: "field-label", text: tr("fieldModel") });
-      const modelStack = el(modelField, "div", { className: "model-stack" });
-      const modelSel = el(modelStack, "select", { className: "mono" });
-      const modelInput = el(modelStack, "input", {
-        className: "mono",
-        attrs: { type: "text", placeholder: tr("customModelPlaceholder") },
+      const picker = el(grid, "div", { className: "field span-all" });
+      const profiles = [...(data.backends || [])];
+      if (!profiles.some(b => b.name === draft.backend)) profiles.push({name:draft.backend});
+      const catalogs = profiles.map(profile => {
+        const catalog = data.catalogs?.[profile.name] || (profile.name === "codex" ? data : {});
+        return {
+          name: profile.name, label: profile.display_name || profile.name,
+          models: catalog.models || [], efforts: catalog.efforts || [],
+          defaults: {...profile.defaults, ...catalog.defaults},
+        };
       });
-      modelSel.disabled = saving;
-      modelInput.disabled = saving;
-
-      // Effort
-      const effortField = el(grid, "label", { className: "field" });
-      el(effortField, "span", { className: "field-label", text: tr("fieldEffort") });
-      const effortSel = el(effortField, "select", { className: "mono" });
-      const effortInput = el(effortField, "input", { className: "mono", attrs: { type: "text" } });
-      effortSel.disabled = saving;
-      effortInput.disabled = saving;
-
-      function populateModelAndEffort() {
-        const backendName = backendSel.value;
-        const profile = (data.backends || []).find((b) => b.name === backendName);
-        const catalog = data.catalogs?.[backendName] ||
-          (backendName === "codex" ? { models: data.models, defaults: data.defaults } : null);
-        const defaults = catalog?.defaults && Object.keys(catalog.defaults).length ? catalog.defaults : profile?.defaults;
-        const models = Array.isArray(catalog?.models) ? catalog.models : [];
-        const catalogEfforts = Array.isArray(catalog?.efforts) ? catalog.efforts : [];
-
-        const defaultModelLabel = defaults?.model
-          ? tr("optionDefaultWithVal", { val: defaults.model })
-          : tr("optionDefault");
-
-        if (models.length > 0) {
-          const knownModelIds = new Set(models.map((m) => m.id));
-          if (draft.model && !knownModelIds.has(draft.model)) draft.customModelMode = true;
-
-          modelSel.classList.remove("hidden");
-          modelSel.replaceChildren();
-          el(modelSel, "option", { text: defaultModelLabel }).value = "";
-          for (const m of models) {
-            const label = m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id;
-            el(modelSel, "option", { text: label }).value = m.id;
-          }
-          el(modelSel, "option", { text: tr("optionCustomModel") }).value = CUSTOM_SENTINEL;
-
-          if (draft.customModelMode) {
-            modelSel.value = CUSTOM_SENTINEL;
-            modelInput.classList.remove("hidden");
-            modelInput.value = draft.model;
-          } else {
-            modelSel.value = draft.model || "";
-            modelInput.classList.add("hidden");
-          }
-        } else {
-          modelSel.classList.add("hidden");
-          modelInput.classList.remove("hidden");
-          modelInput.value = draft.model;
-          modelInput.placeholder = defaults?.model || tr("optionDefault");
-        }
-
-        const effectiveModelId = draft.model || defaults?.model || "";
-        const selectedModel = models.find((m) => m.id === effectiveModelId);
-        const efforts = Array.isArray(selectedModel?.efforts) && selectedModel.efforts.length
-          ? selectedModel.efforts
-          : catalogEfforts.length
-            ? catalogEfforts
-            : defaults?.effort
-              ? [defaults.effort]
-              : [];
-
-        const defaultEffortLabel = defaults?.effort
-          ? tr("optionDefaultWithVal", { val: defaults.effort })
-          : tr("optionDefault");
-
-        if (efforts.length > 0) {
-          effortSel.classList.remove("hidden");
-          effortInput.classList.add("hidden");
-          effortSel.replaceChildren();
-          el(effortSel, "option", { text: defaultEffortLabel }).value = "";
-          for (const ef of efforts) {
-            el(effortSel, "option", { text: ef }).value = ef;
-          }
-          if (draft.effort && !efforts.includes(draft.effort)) {
-            el(effortSel, "option", { text: draft.effort }).value = draft.effort;
-          }
-          effortSel.value = draft.effort || "";
-        } else {
-          effortSel.classList.add("hidden");
-          effortInput.classList.remove("hidden");
-          effortInput.value = draft.effort;
-          effortInput.placeholder = defaults?.effort || tr("optionDefault");
-        }
-      }
-
-      backendSel.addEventListener("change", () => {
-        draft.backend = backendSel.value;
-        draft.customModelMode = false;
-        if (draft.backend === roleData.backend) {
-          draft.model = roleData.model ? String(roleData.model) : "";
-          draft.effort = roleData.effort ? String(roleData.effort) : "";
-        } else {
-          draft.model = "";
-          draft.effort = "";
-        }
-        populateModelAndEffort();
-        syncFooter(pillEls);
-      });
-
-      modelSel.addEventListener("change", () => {
-        if (modelSel.value === CUSTOM_SENTINEL) {
-          draft.customModelMode = true;
-          modelInput.classList.remove("hidden");
-          modelInput.value = draft.model;
-          modelInput.focus();
-        } else {
-          draft.customModelMode = false;
-          draft.model = modelSel.value;
-          populateModelAndEffort();
-        }
-        syncFooter(pillEls);
-      });
-
-      modelInput.addEventListener("input", () => {
-        draft.model = modelInput.value.trim();
-        syncFooter(pillEls);
-      });
-
-      effortSel.addEventListener("change", () => {
-        draft.effort = effortSel.value;
-        syncFooter(pillEls);
-      });
-
-      effortInput.addEventListener("input", () => {
-        draft.effort = effortInput.value.trim();
-        syncFooter(pillEls);
+      globalThis.agyOrchModelPicker.mount(picker, {
+        tr, role: true, disabled: saving, catalogs: () => catalogs,
+        value: {backend:draft.backend, model:draft.model, effort:draft.effort},
+        onApply(selection) {
+          Object.assign(draft, selection);
+          syncFooter(pillEls);
+        },
       });
 
       if (showLimits) {
@@ -1102,7 +966,6 @@
           });
         }
       }
-      populateModelAndEffort();
 
       // Card 2: Role Prompt (Markdown)
       const promptCard = el(form, "div", { className: "editor-card" });

@@ -364,6 +364,15 @@ test("sidecar panel: auth, Phase 1 runs/events/diff/dispose, and Phase 2 app-ser
   assert.match(paneHtml, /\/i18n\.js/);
   assert.doesNotMatch(paneHtml, /type="module"/);
 
+  const scripts = [...paneHtml.matchAll(/<script src="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(scripts.slice(-3), ["/model-picker.js", "/role-form.js", "/app.js"]);
+  const pickerAsset = await fetch(`${base}/model-picker.js`);
+  assert.equal(pickerAsset.status, 200);
+  assert.match(pickerAsset.headers.get("content-type") || "", /javascript/);
+  const pickerRuntime: { agyOrchModelPicker?: { mount: Function } } = {};
+  new Function("globalThis", await pickerAsset.text())(pickerRuntime);
+  assert.equal(typeof pickerRuntime.agyOrchModelPicker?.mount, "function");
+
   const i18nRes = await fetch(`${base}/i18n.js`);
   assert.equal(i18nRes.status, 200);
   const i18nCode = await i18nRes.text();
