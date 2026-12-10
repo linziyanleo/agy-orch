@@ -2,12 +2,13 @@
  * Unified HTTP API router for agy-orch Antigravity Sidecar Panel (Phase 1 + Phase 2 + Hot-Update).
  */
 import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-import { getStateDir } from "../../skills/agy-orch/scripts/runtime/paths.ts";
+import { inspectGitUpdateStatus, pullUpdate } from "../../scripts/install.mjs";
+import { discoverBackends, loadMergedConfig } from "../../skills/agy-orch/scripts/runtime/config.ts";
+import { getStateDir, getUserConfigPath } from "../../skills/agy-orch/scripts/runtime/paths.ts";
+import { saveRoleSettings } from "./role-settings.mjs";
 
 const execFileAsync = promisify(execFile);
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -71,97 +72,38 @@ async function execAgentApi(args, { projectId } = {}) {
   return stdout.trim() ? JSON.parse(stdout) : {};
 }
 
-async function inspectGitUpdateStatus(pluginRoot, { fetchRemote = false } = {}) {
-  let realRoot = pluginRoot;
-  try {
-    realRoot = fs.realpathSync(pluginRoot);
-  } catch {
-    // keep pluginRoot
-  }
-  const hasGit = fs.existsSync(path.join(realRoot, ".git"));
-  if (!hasGit) {
-    return {
-      isGitRepo: false,
-      pluginRoot: realRoot,
-      branch: null,
-      localHead: null,
-      remoteHead: null,
-      behindCount: 0,
-      aheadCount: 0,
-      dirty: false,
-      hasRemoteUpdate: false,
-      checkedAt: new Date().toISOString(),
-    };
-  }
+const SETTINGS_METHODS = new Map([
+  ["/api/config/roles", ["GET", "POST"]],
+  ["/api/system/update-status", ["GET"]],
+  ["/api/system/hot-update", ["POST"]],
+  ["/api/system/hot-reload", ["POST"]],
+]);
 
-  const runGit = async (args, timeout = 8000) => {
-    const { stdout } = await execFileAsync("git", args, {
-      cwd: realRoot,
-      timeout,
-      maxBuffer: 1024 * 1024,
-    });
-    return String(stdout || "").trim();
-  };
+function isSettingsOrigin(origin) {
+  return typeof origin === "string" && (origin === "null" ||
+    /^(?:file|app|vscode-file):\/\/[a-z0-9._-]*$/i.test(origin) ||
+    /^http:\/\/127\.0\.0\.1(?::\d{1,5})?$/.test(origin));
+}
 
-  const branch = await runGit(["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => null);
-  const localHead = await runGit(["rev-parse", "--short", "HEAD"]).catch(() => null);
-  const statusOut = await runGit(["status", "--porcelain"]).catch(() => "");
-  const dirty = statusOut.length > 0;
-
-  // Dynamically resolve tracking upstream (e.g. origin/main or upstream/dev)
-  const upstreamRef = await runGit(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).catch(() => "");
-  let remoteName = "";
-  let remoteBranch = "";
-  if (upstreamRef && upstreamRef.includes("/")) {
-    const slashIdx = upstreamRef.indexOf("/");
-    remoteName = upstreamRef.slice(0, slashIdx);
-    remoteBranch = upstreamRef.slice(slashIdx + 1);
-  } else {
-    const remotes = (await runGit(["remote"]).catch(() => "")).split("\n").map((s) => s.trim()).filter(Boolean);
-    if (remotes.length > 0 && branch && branch !== "HEAD") {
-      remoteName = remotes[0];
-      remoteBranch = branch;
-    }
-  }
-
-  let fetchError = null;
-  if (fetchRemote && remoteName) {
-    try {
-      await runGit(["fetch", "--quiet", remoteName], 15_000);
-    } catch (err) {
-      fetchError = err?.message || "git fetch failed";
-    }
-  }
-
-  const targetRemoteRef = upstreamRef || (remoteName && remoteBranch ? `${remoteName}/${remoteBranch}` : "");
-  let remoteHead = null;
-  let behindCount = 0;
-  let aheadCount = 0;
-  if (targetRemoteRef) {
-    remoteHead = await runGit(["rev-parse", "--short", targetRemoteRef]).catch(() => null);
-    if (remoteHead) {
-      const counts = await runGit(["rev-list", "--left-right", "--count", `HEAD...${targetRemoteRef}`]).catch(() => "");
-      const [aheadStr, behindStr] = counts.split(/\s+/);
-      aheadCount = Number(aheadStr) || 0;
-      behindCount = Number(behindStr) || 0;
-    }
-  }
-
+async function getRoleSettings(codexSupervisor) {
+  await Promise.race([
+    codexSupervisor.ensureModelsLoaded(),
+    new Promise((resolve) => setTimeout(resolve, 3500).unref()),
+  ]);
+  const { roles } = loadMergedConfig();
   return {
-    isGitRepo: true,
-    pluginRoot: realRoot,
-    branch,
-    remoteName: remoteName || null,
-    remoteBranch: remoteBranch || null,
-    upstreamRef: targetRemoteRef || null,
-    localHead,
-    remoteHead,
-    behindCount,
-    aheadCount,
-    dirty,
-    hasRemoteUpdate: behindCount > 0,
-    ...(fetchError ? { fetchError } : {}),
-    checkedAt: new Date().toISOString(),
+    roles: Object.fromEntries(Object.entries(roles).map(([role, settings]) => [role, {
+      backend: settings.backend,
+      model: settings.model,
+      effort: settings.effort,
+      max_rounds: settings.max_rounds,
+      timeout_sec: settings.timeout_sec,
+    }])),
+    backends: discoverBackends().map(({ name, display_name, active, available, capabilities, profile }) =>
+      ({ name, display_name, active, available, capabilities, defaults: profile.defaults ?? {} })),
+    models: codexSupervisor.getModels(),
+    defaults: codexSupervisor.getDefaults(),
+    userConfigPath: getUserConfigPath(),
   };
 }
 
@@ -169,6 +111,7 @@ export function createApiHandler({
   runStore,
   codexSupervisor,
   token = "",
+  settingsToken = "",
   sidecarVersion = "0.1.0",
   defaultConversationId = "",
   isStandalone = false,
@@ -178,6 +121,17 @@ export function createApiHandler({
   getAssetVersion = () => "",
   requestHotReload = null,
 }) {
+  let updateInProgress = false;
+  let retiring = false;
+
+  function scheduleReload(force) {
+    retiring = true;
+    setTimeout(() => {
+      if (force || !codexSupervisor.hasActiveWork) requestHotReload({ force });
+      else retiring = false;
+    }, 120);
+  }
+
   function validateToken(req, url) {
     if (!token) return true;
     const headerToken = req.headers["x-sidecar-token"];
@@ -197,15 +151,54 @@ export function createApiHandler({
   }
 
   return async function handleApiRequest(req, res, url) {
-    if (!validateToken(req, url)) {
+    const method = req.method || "GET";
+    const pathname = url.pathname;
+    const allowedMethods = SETTINGS_METHODS.get(pathname);
+    const origin = req.headers.origin;
+    const allowedOrigin = isSettingsOrigin(origin);
+    if (allowedMethods) {
+      res.setHeader("Vary", "Origin");
+      if (allowedOrigin) res.setHeader("Access-Control-Allow-Origin", origin);
+      if (method === "OPTIONS") {
+        const requestedHeaders = (req.headers["access-control-request-headers"] || "").toLowerCase().split(",");
+        if (!allowedOrigin || !allowedMethods.includes(req.headers["access-control-request-method"]) ||
+            !requestedHeaders.every((header) => ["", "content-type", "x-sidecar-token"].includes(header.trim()))) {
+          sendJson(res, 403, { error: "Settings preflight denied", code: "FORBIDDEN" });
+          return true;
+        }
+        res.setHeader("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers, Access-Control-Request-Private-Network");
+        res.setHeader("Access-Control-Allow-Methods", allowedMethods.join(", "));
+        res.setHeader("Access-Control-Allow-Headers", "X-Sidecar-Token, Content-Type");
+        if (req.headers["access-control-request-private-network"] === "true") {
+          res.setHeader("Access-Control-Allow-Private-Network", "true");
+        }
+        res.writeHead(204).end();
+        return true;
+      }
+    }
+    const headerToken = req.headers["x-sidecar-token"];
+    const fromSettings = Boolean(settingsToken && constantTimeEqual(headerToken, settingsToken));
+    const authorized = fromSettings
+      ? (allowedMethods?.includes(method) || (pathname === "/api/health" && method === "GET" && !origin))
+        && (!origin || allowedOrigin)
+      : allowedMethods
+        ? Boolean(token && constantTimeEqual(headerToken, token)) && (!origin || allowedOrigin || origin.startsWith("plugin://"))
+        : validateToken(req, url);
+    if (!authorized) {
       sendJson(res, 401, { error: "unauthorized", code: "UNAUTHORIZED" });
       return true;
     }
 
-    const method = req.method || "GET";
-    const pathname = url.pathname;
-
     try {
+      if (pathname === "/api/config/roles" && method === "GET") {
+        sendJson(res, 200, await getRoleSettings(codexSupervisor));
+        return true;
+      }
+      if (pathname === "/api/config/roles" && method === "POST") {
+        saveRoleSettings(await readJsonBody(req), codexSupervisor.getModels(), codexSupervisor.getDefaults());
+        sendJson(res, 200, await getRoleSettings(codexSupervisor));
+        return true;
+      }
       // --- Official Sidecar SDK Agent API bridges (async, non-blocking) ---
       if (pathname === "/_sidecar/send-message" && method === "POST") {
         const data = await readJsonBody(req);
@@ -282,8 +275,8 @@ export function createApiHandler({
 
       if (pathname === "/api/system/hot-reload" && method === "POST") {
         const body = await readJsonBody(req);
-        const force = Boolean(body?.force);
-        if (codexSupervisor.hasActiveWork && !force) {
+        const force = !fromSettings && body?.force === true;
+        if (updateInProgress || retiring || (codexSupervisor.hasActiveWork && !force)) {
           sendJson(res, 409, {
             error: "当前有活跃的 Codex 对话或待审批操作，请结束后再热重载，或勾选强制热重载。",
             code: "ACTIVE_WORK_IN_PROGRESS",
@@ -305,87 +298,38 @@ export function createApiHandler({
           previousBootId: bootId,
           message: "正在原地热重启 Sidecar 后端，无需重启 Antigravity 客户端…",
         });
-        setTimeout(() => {
-          requestHotReload({ force });
-        }, 120);
+        scheduleReload(force);
         return true;
       }
 
       if (pathname === "/api/system/hot-update" && method === "POST") {
         const body = await readJsonBody(req);
-        const force = Boolean(body?.force);
-        if (codexSupervisor.hasActiveWork && !force) {
-          sendJson(res, 409, {
-            error: "当前有活跃的 Codex 对话或待审批操作，请先结束再执行热更新。",
-            code: "ACTIVE_WORK_IN_PROGRESS",
-          });
+        const force = !fromSettings && body?.force === true;
+        if (updateInProgress || retiring || (codexSupervisor.hasActiveWork && !force)) {
+          sendJson(res, 409, { error: "请等待当前操作结束后再热更新。", code: "ACTIVE_WORK_IN_PROGRESS" });
           return true;
         }
-        const statusBefore = await inspectGitUpdateStatus(pluginRoot, { fetchRemote: true });
-        if (!statusBefore.isGitRepo) {
-          sendJson(res, 400, {
-            error: "当前插件目录不是 Git 仓库，无法自动拉取上游更新；如需应用本地改动请点击「热重载」。",
-            code: "NOT_GIT_REPO",
+        updateInProgress = true;
+        try {
+          const result = await pullUpdate(pluginRoot, { canPull: () => force || !codexSupervisor.hasActiveWork });
+          const restarting = Boolean(requestHotReload && !isStandalone && (force || !codexSupervisor.hasActiveWork));
+          sendJson(res, 200, {
+            ok: true,
+            pulled: result.pulled,
+            pullOutput: result.pullOutput,
+            restarting,
+            reloadDeferred: Boolean(requestHotReload && !isStandalone && !restarting),
+            previousBootId: bootId,
+            git: result.after,
           });
-          return true;
-        }
-        if (statusBefore.fetchError) {
-          sendJson(res, 502, {
-            error: `拉取远端更新失败：${statusBefore.fetchError}`,
-            code: "FETCH_FAILED",
-          });
-          return true;
-        }
-        let pulled = false;
-        let pullOutput = "";
-        if (statusBefore.hasRemoteUpdate) {
-          if (statusBefore.dirty) {
-            sendJson(res, 409, {
-              error: "检测到本地工作区有未提交改动，已中止自动 pull 以避免覆盖你的修改。可先提交/暂存后再热更新，或仅点击「热重载」。",
-              code: "DIRTY_WORKTREE",
-              git: statusBefore,
-            });
-            return true;
-          }
-          try {
-            const pullRemote = statusBefore.remoteName;
-            const pullBranch = statusBefore.remoteBranch || statusBefore.branch;
-            if (!pullRemote || !pullBranch) {
-              throw new Error("未配置可拉取的上游跟踪分支");
-            }
-            const { stdout } = await execFileAsync("git", ["pull", "--ff-only", pullRemote, pullBranch], {
-              cwd: statusBefore.pluginRoot,
-              timeout: 20_000,
-              maxBuffer: 1024 * 1024,
-            });
-            pulled = true;
-            pullOutput = String(stdout || "").trim();
-          } catch (err) {
-            sendJson(res, 500, {
-              error: `git pull --ff-only 失败：${err?.message || String(err)}`,
-              code: "PULL_FAILED",
-            });
-            return true;
-          }
-        }
-
-        const statusAfter = await inspectGitUpdateStatus(pluginRoot, { fetchRemote: false });
-        const willRestart = typeof requestHotReload === "function" && !isStandalone;
-        sendJson(res, 200, {
-          ok: true,
-          pulled,
-          pullOutput,
-          restarting: willRestart,
-          previousBootId: bootId,
-          git: statusAfter,
-          message: pulled
-            ? "已拉取最新版本，正在零重启热重载 Sidecar…"
-            : "已是最新版本，正在热重载当前代码…",
-        });
-        if (willRestart) {
-          setTimeout(() => {
-            requestHotReload({ force: true });
-          }, 150);
+          if (restarting) scheduleReload(force);
+        } catch (err) {
+          const status = { NOT_GIT_REPO: 400, NO_UPSTREAM: 400, DIRTY_WORKTREE: 409,
+            ACTIVE_WORK_IN_PROGRESS: 409, PULL_FAILED: 502 }[err.code];
+          if (!status) throw err;
+          sendJson(res, status, { error: err.message, code: err.code });
+        } finally {
+          updateInProgress = false;
         }
         return true;
       }

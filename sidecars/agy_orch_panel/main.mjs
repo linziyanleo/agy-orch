@@ -14,9 +14,11 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+import { getPanelInstanceDir, writeJsonAtomic } from "../../scripts/install.mjs";
 import { createApiHandler } from "./api-router.mjs";
 import { CodexSupervisor } from "./codex-supervisor.mjs";
 import { RunStore } from "./run-store.mjs";
+import { startSettingsBridge } from "./settings-bridge.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, "../..");
@@ -26,6 +28,7 @@ const BIND_HOST = "127.0.0.1";
 const STATIC_ASSETS = {
   "/styles.css": { file: "styles.css", type: "text/css; charset=utf-8" },
   "/app.js": { file: "app.js", type: "application/javascript; charset=utf-8" },
+  "/role-form.js": { file: "role-form.js", type: "application/javascript; charset=utf-8" },
 };
 
 function readWebAsset(filename) {
@@ -33,7 +36,7 @@ function readWebAsset(filename) {
 }
 
 function getWebAssetVersion() {
-  const parts = ["index.html", "styles.css", "app.js"].map((name) => {
+  const parts = ["index.html", "styles.css", "app.js", "role-form.js"].map((name) => {
     try {
       const st = fs.statSync(path.join(WEB_DIR, name));
       return `${name}:${Math.floor(st.mtimeMs)}:${st.size}`;
@@ -121,7 +124,8 @@ function buildStandalonePreloadJs(token, defaultWorkspace) {
 
 export function createPanelServer({
   port = 0,
-  token = "",
+  token = crypto.randomBytes(16).toString("hex"),
+  settingsToken = "",
   isStandalone = false,
   defaultConversationId = "",
   defaultWorkspace = "",
@@ -141,6 +145,7 @@ export function createPanelServer({
     runStore,
     codexSupervisor,
     token,
+    settingsToken,
     sidecarVersion,
     defaultConversationId,
     isStandalone,
@@ -165,9 +170,14 @@ export function createPanelServer({
         return;
       }
       if (pathname === "/preload.js") {
+        if (!hostPreload && req.headers["sec-fetch-site"] === "cross-site") {
+          res.writeHead(403).end();
+          return;
+        }
         res.writeHead(200, {
           "Content-Type": "application/javascript; charset=utf-8",
           "Cache-Control": "no-store",
+          ...(!hostPreload ? { "Cross-Origin-Resource-Policy": "same-origin" } : {}),
         });
         res.end(preloadJs);
         return;
@@ -217,7 +227,7 @@ export function createPanelServer({
 }
 
 const isDirectEntry =
-  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
   const isStandalone = process.argv.includes("--standalone") || !process.env.ANTIGRAVITY_SIDECAR_WEB_PORT;
@@ -228,18 +238,21 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
       : 0
     : Number.parseInt(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || "0", 10);
 
-  const token = isStandalone
-    ? crypto.randomBytes(16).toString("hex")
-    : process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || "";
+  const token = (!isStandalone && process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN) || crypto.randomBytes(16).toString("hex");
+  const settingsToken = crypto.randomBytes(18).toString("base64url");
 
   let shuttingDown = false;
   let panel = null;
+  let stopSettingsBridge;
+  let instanceFile;
   const gracefulExit = async (reason = "shutdown") => {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`[sidecar] retiring (${reason})`);
+    stopSettingsBridge?.();
     try {
       await panel?.close();
+      if (instanceFile) fs.rmSync(instanceFile, { force: true });
     } catch {
       // ignore
     }
@@ -250,6 +263,7 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
   panel = createPanelServer({
     port,
     token,
+    settingsToken,
     isStandalone,
     defaultConversationId: process.env.ANTIGRAVITY_CONVERSATION_ID || "",
     defaultWorkspace,
@@ -259,6 +273,12 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
   });
 
   const actualPort = await panel.listen();
+  try {
+    instanceFile = path.join(getPanelInstanceDir(), `${process.pid}.json`);
+    writeJsonAtomic(instanceFile, { port: actualPort, bootId: panel.bootId, pluginRoot: PLUGIN_ROOT, token: settingsToken });
+  } catch {
+    instanceFile = undefined;
+  }
   if (isStandalone) {
     const url = `http://${BIND_HOST}:${actualPort}/global`;
     console.log(`[agy-orch panel standalone] listening on ${url}`);
@@ -275,9 +295,15 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
     }
   } else {
     console.log(`[sidecar] listening on ${BIND_HOST}:${actualPort}`);
+    try {
+      stopSettingsBridge = startSettingsBridge({ port: actualPort, token: settingsToken, bootId: panel.bootId });
+    } catch {
+      // The panel remains usable without a host settings bridge.
+    }
 
     // Zero-restart hot-retire when backend files change on disk (matches chuanban-token-analytics)
-    const watchedFiles = ["main.mjs", "api-router.mjs", "run-store.mjs", "codex-rpc.mjs", "codex-supervisor.mjs"].map(
+    const watchedFiles = ["main.mjs", "api-router.mjs", "run-store.mjs", "codex-rpc.mjs", "codex-supervisor.mjs",
+      "settings-bridge.mjs", "settings-inject.js", "role-settings.mjs", "web/role-form.js", "../../scripts/install.mjs"].map(
       (f) => path.join(__dirname, f)
     );
     const readSig = () =>

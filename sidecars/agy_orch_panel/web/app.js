@@ -346,6 +346,7 @@
     newThreadModalOpen: false,
     shareModal: null,
   };
+  let roleForm = null;
 
   // =========================================================================
   // Data Fetching & Adaptive Polling
@@ -468,7 +469,8 @@
       if (fetchRemote) {
         const g = state.updateStatus?.git;
         if (g?.fetchError) showToast(`检查更新失败: ${g.fetchError}`, "error");
-        else if (g?.hasRemoteUpdate) showToast(`发现 ${g.behindCount} 个上游新提交，可一键热更新`, "success");
+        else if (!g?.remoteName) showToast("当前安装没有 Git 上游", "info");
+        else if (g.hasRemoteUpdate) showToast("检测到上游更新", "success");
         else showToast("当前已是最新版本", "success");
       }
     } catch (err) {
@@ -486,7 +488,7 @@
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 450));
       try {
-        const health = await apiJson("/api/health");
+        const health = await fetch("/api/health", { cache: "no-store" }).then((response) => response.json());
         if (health?.ok && (!previousBootId || health.bootId !== previousBootId)) {
           state.hotUpdateMsg = "新版本后端已就绪，正在刷新界面…";
           render();
@@ -536,9 +538,14 @@
         method: "POST",
         body: JSON.stringify({ force }),
       });
-      showToast(out.message || "热更新已触发", "success");
+      showToast(out.pulled ? "已拉取上游提交" : "当前提交已同步", "success");
       if (out.restarting) {
         await waitForBackendRespawnAndReload(out.previousBootId || state.initialBootId);
+      } else if (out.reloadDeferred) {
+        state.hotUpdating = false;
+        state.hotUpdateMsg = "";
+        showToast("当前有活跃操作，热重载已推迟", "info");
+        await loadUpdateStatus();
       } else {
         location.reload();
       }
@@ -650,6 +657,7 @@
       syncHostTabTitle();
 
       await Promise.all([refreshRunsList(), refreshThreadsList()]);
+      if (state.domain === "settings" && !state.assetChanged) return;
       if (state.domain === "runs" && state.selectedRunId) {
         await refreshSelectedRunDetail();
       } else if (state.domain === "codex" && state.selectedThreadId) {
@@ -981,12 +989,16 @@
             : ""
         }
         <div class="finding-card">
+          <div class="row-card-top"><span class="row-card-title">角色配置</span></div>
+          <div id="role-form-slot"></div>
+        </div>
+        <div class="finding-card">
           <div class="row-card-top">
             <span class="row-card-title">原地热更新（免重启 Antigravity 客户端）</span>
-            ${g?.hasRemoteUpdate ? `<span class="badge warning">落后 ${g.behindCount} 个提交</span>` : g?.isGitRepo ? `<span class="badge success">已同步</span>` : ""}
+            ${g?.hasRemoteUpdate ? `<span class="badge warning">检测到上游更新</span>` : ""}
           </div>
           <div style="font-size:12px;color:var(--ao-fg-muted)">
-            支持拉取 Git 仓库最新提交，并通过 Sidecar 优雅退出 + Antigravity 自动拉起（<code>restart_policy: always</code>）在 ~1 秒内完成前后端热切换，无需关闭客户端。
+            热更新完成后，Antigravity 会重新启动 Sidecar。
           </div>
           <div class="dispose-row" style="margin-top:4px">
             <button type="button" class="btn sm" data-check-update="1" ${state.checkingUpdate || state.hotUpdating ? "disabled" : ""}>${state.checkingUpdate ? "检查中…" : "检查更新"}</button>
@@ -996,7 +1008,7 @@
           ${
             g
               ? `<div class="finding-kv" style="margin-top:4px">
-                  <div class="finding-k">分支 / 提交</div><div class="finding-v mono">${esc(g.branch || "-")} @ ${esc(g.localHead || "-")}${g.remoteHead ? ` (origin: ${esc(g.remoteHead)})` : ""}${g.dirty ? " · 有本地未提交改动" : ""}</div>
+                  <div class="finding-k">分支 / 提交</div><div class="finding-v mono">${esc(g.branch || "-")} @ ${esc(g.localHead?.slice(0, 12) || "-")}${g.remoteHead ? ` (${esc(g.upstreamRef)} · ${esc(g.remoteHead.slice(0, 12))})` : ""}${g.dirty ? " · 有本地未提交改动" : ""}</div>
                   <div class="finding-k">插件路径</div><div class="finding-v mono">${esc(g.pluginRoot || "-")}</div>
                   <div class="finding-k">上次检查</div><div class="finding-v mono">${esc(relTime(g.checkedAt))}</div>
                 </div>`
@@ -1945,6 +1957,17 @@
           <main class="main-stage">${bodyHtml}</main>
           ${renderModals()}
         `;
+      }
+
+      const roleSlot = root.querySelector("#role-form-slot");
+      if (roleSlot) {
+        if (!roleForm) {
+          roleForm = document.createElement("div");
+          globalThis.agyOrchRoleForm.mountRoleForm(roleForm, apiJson, { showLimits: true });
+        }
+        roleSlot.append(roleForm);
+      } else {
+        roleForm = null;
       }
 
       if (preserveComposer) {
