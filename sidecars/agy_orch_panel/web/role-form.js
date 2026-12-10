@@ -8,8 +8,8 @@
     reviewer: { nameKey: "roleReviewerName", hintKey: "roleReviewerHint", order: 0 },
     implementer: { nameKey: "roleImplementerName", hintKey: "roleImplementerHint", order: 1 },
     dispatcher: { nameKey: "roleDispatcherName", hintKey: "roleDispatcherHint", order: 2 },
-    lead: { nameKey: "roleLeadName", hintKey: "roleLeadHint", order: 3 },
   };
+  const HIDDEN_UI_ROLES = new Set(["lead"]);
   const CUSTOM_SENTINEL = "__agy_custom__";
   const ROLE_NAME_RE = /^[a-z][a-z0-9_-]{0,47}$/i;
   const VALID_SCHEMA_TYPES = new Set(["object", "array", "string", "number", "integer", "boolean", "null"]);
@@ -82,7 +82,7 @@
   }
 
   function sortedRoleIds(rolesObj) {
-    const entries = Object.keys(rolesObj || {});
+    const entries = Object.keys(rolesObj || {}).filter((id) => !HIDDEN_UI_ROLES.has(id));
     return entries.sort((a, b) => {
       const aMeta = BUILTIN_ROLE_META[a];
       const bMeta = BUILTIN_ROLE_META[b];
@@ -542,8 +542,8 @@
     function resetDraftsFromData(data) {
       baseline.clear();
       drafts.clear();
-      for (const [roleId, roleData] of Object.entries(data.roles || {})) {
-        const d = buildDraftFromServer(roleData);
+      for (const roleId of sortedRoleIds(data.roles)) {
+        const d = buildDraftFromServer(data.roles[roleId]);
         baseline.set(roleId, cloneDraft(d));
         drafts.set(roleId, cloneDraft(d));
       }
