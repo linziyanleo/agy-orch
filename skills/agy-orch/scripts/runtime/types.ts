@@ -242,6 +242,9 @@ export interface FindingDispositionRecord extends FindingDispositionInput {
 export interface RunRecord {
   run_id: string;
   task_id: string;
+  conversation_id?: string | null;
+  conversation_id_source?: "host_env" | "explicit" | null;
+  project_id?: string | null;
   command: CommandKind;
   role: string;
   backend: string;

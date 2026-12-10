@@ -399,6 +399,7 @@ async function runCli(argv: string[]): Promise<void> {
     const res = await steerRun({
       run_id: getStrFlag(flags, "run-id"),
       task_id: getStrFlag(flags, "task-id"),
+      conversation_id: getStrFlag(flags, "conversation-id"),
       message,
       model: getStrFlag(flags, "model"),
       effort: getStrFlag(flags, "effort"),
@@ -500,6 +501,7 @@ async function runCli(argv: string[]): Promise<void> {
       command: execCmd,
       cwd: getStrFlag(flags, "cwd"),
       task_id: getStrFlag(flags, "task-id"),
+      conversation_id: getStrFlag(flags, "conversation-id"),
       packet_source: getStrFlag(flags, "packet"),
       prompt_text: promptText,
       write: allowWrite,

@@ -301,6 +301,15 @@ export async function executeBackend(opts: BackendExecOptions): Promise<BackendE
     AGY_ORCH_DEPTH: String(depth),
     AGY_ORCH_RUN_ID: opts.runId,
   };
+  for (const sensitiveKey of [
+    "ANTIGRAVITY_LS_ADDRESS",
+    "ANTIGRAVITY_CSRF_TOKEN",
+    "ANTIGRAVITY_SIDECAR_UI_TOKEN",
+    "ANTIGRAVITY_SIDECAR_WEB_PORT",
+    "ANTIGRAVITY_AGENTAPI_EXE",
+  ]) {
+    delete childEnv[sensitiveKey];
+  }
 
   let rawStdout = "";
   let rawStderr = "";

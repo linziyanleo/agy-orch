@@ -57,6 +57,8 @@ export interface StartRunOptions {
   command: CommandKind;
   cwd?: string;
   task_id?: string;
+  conversation_id?: string | null;
+  project_id?: string | null;
   packet_source?: string;
   packet_inline?: unknown;
   prompt_text?: string;
@@ -80,6 +82,7 @@ export interface StartRunOptions {
 export interface SteerRunOptions {
   run_id?: string;
   task_id?: string;
+  conversation_id?: string | null;
   message?: string;
   model?: string;
   effort?: string;
@@ -88,6 +91,74 @@ export interface SteerRunOptions {
 }
 
 const STEER_PLACEHOLDER_RE = /^(n\/a|na|none|null|undefined|-+|tbd|todo|\?+)$/i;
+const CONVERSATION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{5,159}$/;
+
+function isValidConversationId(value: string): boolean {
+  return CONVERSATION_ID_RE.test(value) && !value.includes("..");
+}
+
+function resolveConversationAttribution(opts: {
+  conversation_id?: string | null;
+  project_id?: string | null;
+}):
+  | {
+      ok: true;
+      conversation_id: string | null;
+      conversation_id_source: "host_env" | "explicit" | null;
+      project_id: string | null;
+    }
+  | { ok: false; error: ReturnType<typeof makeErrorResult> } {
+  const explicitRaw = typeof opts.conversation_id === "string" ? opts.conversation_id.trim() : "";
+  const envRaw = typeof process.env.ANTIGRAVITY_CONVERSATION_ID === "string"
+    ? process.env.ANTIGRAVITY_CONVERSATION_ID.trim()
+    : "";
+  const projectRaw = typeof opts.project_id === "string" && opts.project_id.trim()
+    ? opts.project_id.trim()
+    : typeof process.env.ANTIGRAVITY_PROJECT_ID === "string"
+      ? process.env.ANTIGRAVITY_PROJECT_ID.trim()
+      : "";
+
+  if (explicitRaw && !isValidConversationId(explicitRaw)) {
+    return {
+      ok: false,
+      error: makeErrorResult("invalid_parameter", `Invalid --conversation-id: '${explicitRaw}'`),
+    };
+  }
+  const validEnv = envRaw && isValidConversationId(envRaw) ? envRaw : "";
+  if (explicitRaw && validEnv && explicitRaw !== validEnv) {
+    return {
+      ok: false,
+      error: makeErrorResult(
+        "invalid_parameter",
+        `--conversation-id '${explicitRaw}' conflicts with ANTIGRAVITY_CONVERSATION_ID '${validEnv}'`
+      ),
+    };
+  }
+
+  const projectId = projectRaw && isValidConversationId(projectRaw) ? projectRaw : null;
+  if (explicitRaw) {
+    return {
+      ok: true,
+      conversation_id: explicitRaw,
+      conversation_id_source: "explicit",
+      project_id: projectId,
+    };
+  }
+  if (validEnv) {
+    return {
+      ok: true,
+      conversation_id: validEnv,
+      conversation_id_source: "host_env",
+      project_id: projectId,
+    };
+  }
+  return {
+    ok: true,
+    conversation_id: null,
+    conversation_id_source: null,
+    project_id: projectId,
+  };
+}
 
 function makeId(prefix: string): string {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -275,6 +346,14 @@ function prepareRun(opts: StartRunOptions, settings?: ResolvedRunSettings):
   const recGuard = checkAntiRecursion();
   if (!recGuard.ok) {
     return { ok: false, error: makeErrorResult(recGuard.failure_kind, recGuard.message) };
+  }
+
+  const convAttr = resolveConversationAttribution({
+    conversation_id: opts.conversation_id,
+    project_id: opts.project_id,
+  });
+  if (!convAttr.ok) {
+    return convAttr;
   }
 
   const taskId = opts.task_id?.trim() || makeId("task");
@@ -560,6 +639,13 @@ function prepareRun(opts: StartRunOptions, settings?: ResolvedRunSettings):
   const run: RunRecord = {
     run_id: runId,
     task_id: taskId,
+    ...(convAttr.conversation_id
+      ? {
+          conversation_id: convAttr.conversation_id,
+          conversation_id_source: convAttr.conversation_id_source,
+        }
+      : {}),
+    ...(convAttr.project_id ? { project_id: convAttr.project_id } : {}),
     command: opts.command,
     role: resolved.role,
     backend: resolved.backend,
@@ -996,9 +1082,10 @@ export async function cancelRun(runId: string): Promise<
 
   const targetPgid = run.pgid ?? run.pid;
   const killRes = targetPgid ? await killProcessGroup(targetPgid, 2000) : null;
-  if (run.worker_pid && run.worker_pid !== targetPgid) {
-    await killProcessGroup(run.worker_pid, 2000);
-  }
+  const workerKillRes =
+    run.worker_pid && run.worker_pid !== targetPgid
+      ? await killProcessGroup(run.worker_pid, 2000)
+      : null;
 
   const onDiskSession = loadRun(runId)?.backend_session_id ?? null;
   const capturedSession =
@@ -1032,12 +1119,16 @@ export async function cancelRun(runId: string): Promise<
       }
     }
   }
+  const confirmedDead =
+    (killRes === null || killRes.dead) && (workerKillRes === null || workerKillRes.dead);
   run.ended_at = new Date().toISOString();
   saveRun(run);
   if (capturedSession) {
     persistSessionId(run.run_id, run.task_id, run.cwd, run.backend, capturedSession);
   }
-  releaseWriterLock(run.effective_cwd, run.run_id);
+  if (confirmedDead) {
+    releaseWriterLock(run.effective_cwd, run.run_id);
+  }
 
   return { ok: true, run, kill_result: killRes };
 }
@@ -1050,6 +1141,14 @@ export async function steerRun(opts: SteerRunOptions): Promise<{
   const recGuard = checkAntiRecursion();
   if (!recGuard.ok) {
     return { ok: false, error: makeErrorResult(recGuard.failure_kind, recGuard.message) };
+  }
+
+  const convAttr = resolveConversationAttribution({
+    conversation_id: opts.conversation_id,
+    project_id: opts.project_id,
+  });
+  if (!convAttr.ok) {
+    return convAttr;
   }
 
   const message = typeof opts.message === "string" ? opts.message : "";
@@ -1166,6 +1265,8 @@ export async function steerRun(opts: SteerRunOptions): Promise<{
     command: prevRun.command,
     cwd: prevRun.cwd,
     task_id: prevRun.task_id,
+    conversation_id: opts.conversation_id ?? prevRun.conversation_id ?? undefined,
+    project_id: prevRun.project_id ?? undefined,
     packet_inline: storedPacket,
     write: dispatch && prevRun.sandbox === "workspace-write",
     resume: true,
