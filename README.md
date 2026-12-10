@@ -12,19 +12,25 @@
   <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D24.0.0-brightgreen.svg" alt="Node 24+" /></a>
 </p>
 
-Call any CLI agent you need from Antigravity to review plans, catch subtle bugs, and run bounded fixes. Uses Codex by default.
+Call any CLI agent you need from Antigravity to review plans, catch subtle bugs, and run bounded fixes, with a native **Codex Workbench (`Codex工作台`)** Sidecar UI and an Antigravity **Settings → Models** configuration & zero-restart hot-update card. Uses Codex by default.
 
-Antigravity handles UI, product framing, and user decisions well, while bringing in a second agent with a fresh context helps catch state races, permission bugs, and tricky backend logic. `agy-orch` lets Antigravity call local CLI agents inside the same conversation without slowing down simple edits or letting reviewers bloat your PR. It ships ready for `codex` by default and supports `claude-code`, `qodercli`, `pi`, `agy`, or custom JSON profiles.
+Antigravity handles UI, product framing, and user decisions well, while bringing in a second agent with a fresh context helps catch state races, permission bugs, and tricky backend logic. `agy-orch` ships as both an Antigravity Skill and a native Sidecar UI Plugin:
+- **Native `Codex工作台` Sidecar (`AUX_PANE` + `SIDEBAR`)**: Watch live `/agy-orch` Skill runs, JSONL event streams, unified diffs, and inline Findings disposition; click **Takeover** (`thread/resume`) to continue any Codex run interactively or start fresh Codex CLI sessions directly in the panel (live `codex app-server` `model/list` + `config/read` defaults, interactive approvals, mid-turn Steer & Interrupt).
+- **Antigravity Settings → Models card & Zero-Restart Hot-Update**: Edit `lead` / `reviewer` / `implementer` role bindings and run **Check Update / Hot Update** directly from Antigravity's Settings → Models view or the panel's `⚙ Settings` tab without restarting the host app.
 
 <p align="center">
   <img src="assets/architecture.png" alt="agy-orch multi-agent architecture" width="840" />
 </p>
 
-Copy this prompt and send it to your Agent to use it:
+## One-Line Agent Install (Recommended)
 
-```text
-Install the agy-orch skill from https://github.com/linziyanleo/agy-orch following its README, then run config init and backends to verify setup.
-```
+Copy and send this prompt to your AI Agent (Antigravity / Claude Code / Codex / Cursor, etc.) to pull the latest repo and self-install automatically:
+
+> **💬 Copy and send to your Agent (One-Line Install / Upgrade)**:
+> Clone `https://github.com/linziyanleo/agy-orch.git` into `~/.gemini/antigravity/agy-orch-repo` (or run `git pull --ff-only` if it already exists), then run:
+> 1. `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs install` (links and enables the Antigravity plugin + `Codex工作台` Sidecar and initializes user config);
+> 2. `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs doctor` and report `plugin.enabled`, `codex.available`, `sidecar.running`, and `cdp.available`;
+> 3. Do not kill or restart Antigravity if running inside an active Antigravity session; let me know I can use **Settings → Models** or **Codex工作台 → ⚙ Settings** anytime for zero-restart hot updates.
 
 ## Why agy-orch works better than a shell wrapper
 
@@ -46,42 +52,61 @@ Suppose you fix a double-submit bug in checkout and ask Antigravity to get a sec
 3. You apply the 3-line fix. `check-freshness` flips the Round 1 verdict to `stale_by_code_change`.
 4. Antigravity runs Round 2 with `--resume` on the exact same backend thread to verify the fix before wrapping up.
 
-## Install
+## Install & Zero-Restart Hot Update
 
 Requires macOS or Linux, Node.js 24+, Git, and at least one local agent CLI on `PATH` ([Codex CLI](https://github.com/openai/codex) by default, or another configured backend).
 
-### Antigravity CLI plugin
+### Option 1: Self-Installer & Hot-Updater Script (Recommended — Skill + `Codex工作台` + Settings Panel)
+
+```bash
+git clone https://github.com/linziyanleo/agy-orch.git ~/.gemini/antigravity/agy-orch-repo
+node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs install
+node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs doctor
+```
+
+Upgrade in place with zero Antigravity restart (or click **Hot Update** inside **Settings → Models** / **Codex工作台 → ⚙ Settings**):
+
+```bash
+# Check upstream without modifying local repo
+node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs upgrade --check
+
+# Fast-forward pull and hot-reload the Sidecar in place
+node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs upgrade
+
+# Cleanly uninstall plugin registration (preserves ~/.config/agy-orch and ~/.local/state/agy-orch)
+node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs uninstall
+```
+
+### Option 2: Antigravity CLI plugin
 
 ```bash
 agy plugin install https://github.com/linziyanleo/agy-orch
 ```
 
-### Agent Skills CLI
+### Option 3: Agent Skills CLI (Skill only)
 
 ```bash
 npx skills add linziyanleo/agy-orch --skill agy-orch
 ```
 
 <details>
-<summary>Clone and symlink (local development or single-repo install)</summary>
+<summary>Local development: clone and symlink from your working checkout</summary>
 
 ```bash
 git clone https://github.com/linziyanleo/agy-orch.git
 cd agy-orch
-mkdir -p ~/.gemini/config/skills
-ln -s "$(pwd)/skills/agy-orch" ~/.gemini/config/skills/agy-orch
+node scripts/install.mjs install
 ```
 
-`skills/agy-orch/` is self-contained (runtime, local ESM `package.json`, schemas, and backend profiles), so you can also copy it directly into `<your-repo>/.agents/skills/agy-orch`.
+`scripts/install.mjs install` detects the current checkout and symlinks it into `~/.gemini/config/plugins/agy-orch` (pass `--copy` to copy instead). `skills/agy-orch/` is self-contained (runtime, local ESM `package.json`, schemas, and backend profiles), so you can also copy it directly into `<your-repo>/.agents/skills/agy-orch`.
 
 </details>
 
-Initialize user config (optional; leaves model and effort unset so your backend CLI uses its existing defaults):
+Manually inspect config and discovered backends (`install.mjs install` already runs `config init`):
 
 ```bash
-SKILL_DIR="$HOME/.gemini/config/skills/agy-orch"
-node "$SKILL_DIR/scripts/agy-orch.mjs" config init
-node "$SKILL_DIR/scripts/agy-orch.mjs" backends
+node ~/.gemini/config/plugins/agy-orch/skills/agy-orch/scripts/agy-orch.mjs config init
+node ~/.gemini/config/plugins/agy-orch/skills/agy-orch/scripts/agy-orch.mjs backends
 ```
 
 ## Using it in Antigravity

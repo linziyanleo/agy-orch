@@ -14,19 +14,25 @@
   <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D24.0.0-brightgreen.svg" alt="Node 24+" /></a>
 </p>
 
-在 Antigravity 里按需调用任意本机 CLI Agent 审方案、查 Bug、改局部代码，默认接入 Codex。
+在 Antigravity 里按需调用任意本机 CLI Agent 审方案、查 Bug、改局部代码，并提供原生的 **Codex工作台** 面板与 **系统设置 → 模型配置** 热更新面板（默认接入 Codex）。
 
-Antigravity 擅长界面、需求梳理和与你对齐方向，引入一个干净上下文的外部 Agent 更擅长抓并发竞态、鉴权漏洞和复杂逻辑缺陷。`agy-orch` 把外部 CLI Agent 接进同一个对话里：小改动直接改完，复杂改动再按需调用（默认 `codex`，也附带 `claude-code`、`qodercli`、`pi`、`agy` 或自定义 JSON Profile），审完拦掉过度设计，改完代码自动提醒复审。
+Antigravity 擅长界面、需求梳理和与你对齐方向，引入一个干净上下文的外部 Agent 更擅长抓并发竞态、鉴权漏洞和复杂逻辑缺陷。`agy-orch` 既是 Antigravity Skill，也是原生 Sidecar UI 插件：
+- **右侧/侧边栏「Codex工作台」**：实时查看 `/agy-orch` 派出的 Codex 会话、JSONL 事件流、改动 Diff、Findings 在线裁决，支持一键**接管续聊**或在面板内直接发起交互式 Codex 会话（动态读取本机 `codex app-server` 模型列表与默认配置，支持命令/文件审批、运行中 Steer 插话与急停）。
+- **系统设置 → 模型配置内嵌卡片**：支持在 Antigravity「系统设置 → 模型配置」及插件 `⚙ 设置` 页直接配置 `lead` / `reviewer` / `implementer` 角色模型，并一键**检查更新与零重启热更新**（无需关闭客户端）。
 
 <p align="center">
   <img src="assets/architecture.zh-CN.png" alt="agy-orch 多代理协同架构图" width="840" />
 </p>
 
-复制下面这句发给你的 Agent 即可使用：
+## 一句话安装（推荐）
 
-```text
-按 https://github.com/linziyanleo/agy-orch 的 README 帮我安装 agy-orch，然后运行 config init 和 backends 检查环境。
-```
+直接复制下面这段话发给你的 AI Agent（Antigravity / Claude Code / Codex / Cursor 等），它会自动从本仓库拉取最新实现并通过自安装脚本完成部署与体检：
+
+> **💬 复制发给 Agent（一键安装 / 升级 `agy-orch`）**：
+> 请帮我从 `https://github.com/linziyanleo/agy-orch.git` 拉取最新代码到 `~/.gemini/antigravity/agy-orch-repo`（若已存在则先 `git pull --ff-only`），然后执行：
+> 1. `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs install`（自动软链安装 Antigravity 插件与 `Codex工作台` Sidecar、启用插件并初始化用户配置）；
+> 2. `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs doctor` 检查 `plugin.enabled`、`codex.available`、`sidecar.running` 和 `cdp.available`；
+> 3. 如果当前正在 Antigravity 内对话，请勿强杀客户端；向我汇报体检结果，并提示我可以随时在 **「系统设置 → 模型配置」** 或 **「Codex工作台 → ⚙ 设置」** 中点击「检查更新 / 立即热更新」完成零重启升级。
 
 ## 为什么比直接写脚本调外部 Agent 好用
 
@@ -48,42 +54,61 @@ Antigravity 擅长界面、需求梳理和与你对齐方向，引入一个干�
 3. 改完这 3 行代码后，`check-freshness` 自动把第 1 轮审阅标为失效（`stale_by_code_change`）。
 4. Antigravity 带 `--resume` 续接刚才同一个后端会话跑第 2 轮复审，确认问题已清干净后交付给你。
 
-## 安装
+## 安装与零重启热更新
 
 环境要求：macOS 或 Linux、Node.js 24+、Git，以及至少一个本机已就绪的 CLI Agent（默认使用 [Codex CLI](https://github.com/openai/codex)，也支持其他已配置的后端）。
 
-### 方式 1：Antigravity 插件安装
+### 方式 1：自安装与热更新脚本（推荐，完整启用 Skill + `Codex工作台` + 系统设置面板）
+
+```bash
+git clone https://github.com/linziyanleo/agy-orch.git ~/.gemini/antigravity/agy-orch-repo
+node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs install
+node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs doctor
+```
+
+后续更新无需重启 Antigravity 客户端，直接执行或点击「系统设置 → 模型配置」/「Codex工作台 → ⚙ 设置」内的 **「立即热更新」**：
+
+```bash
+# 只读检查上游是否有新提交
+node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs upgrade --check
+
+# 拉取最新实现并零重启热重载 Sidecar
+node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs upgrade
+
+# 无损卸载插件（保留 ~/.config/agy-orch 与 ~/.local/state/agy-orch）
+node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs uninstall
+```
+
+### 方式 2：Antigravity CLI 插件安装
 
 ```bash
 agy plugin install https://github.com/linziyanleo/agy-orch
 ```
 
-### 方式 2：Agent Skills CLI
+### 方式 3：Agent Skills CLI（仅安装 Skill）
 
 ```bash
 npx skills add linziyanleo/agy-orch --skill agy-orch
 ```
 
 <details>
-<summary>本地开发：克隆仓库并软链（或单仓库复制安装）</summary>
+<summary>本地开发：克隆仓库并从当前目录软链安装</summary>
 
 ```bash
 git clone https://github.com/linziyanleo/agy-orch.git
 cd agy-orch
-mkdir -p ~/.gemini/config/skills
-ln -s "$(pwd)/skills/agy-orch" ~/.gemini/config/skills/agy-orch
+node scripts/install.mjs install
 ```
 
-`skills/agy-orch/` 自带运行层、本地 ESM 声明、Schema 和后端配置，也可以直接复制到单个项目的 `.agents/skills/agy-orch` 里使用。
+`scripts/install.mjs install` 会自动识别当前仓库并将插件软链到 `~/.gemini/config/plugins/agy-orch`（如需复制安装可加 `--copy`）。`skills/agy-orch/` 自带运行层、本地 ESM 声明、Schema 和后端配置，也可以单独复制到项目的 `.agents/skills/agy-orch` 里使用。
 
 </details>
 
-初始化用户配置（可选；默认留空 `model` 和 `effort`，直接沿用对应后端 CLI 自己的默认模型）：
+手动检查配置与后端（安装脚本已自动执行 `config init`）：
 
 ```bash
-SKILL_DIR="$HOME/.gemini/config/skills/agy-orch"
-node "$SKILL_DIR/scripts/agy-orch.mjs" config init
-node "$SKILL_DIR/scripts/agy-orch.mjs" backends
+node ~/.gemini/config/plugins/agy-orch/skills/agy-orch/scripts/agy-orch.mjs config init
+node ~/.gemini/config/plugins/agy-orch/skills/agy-orch/scripts/agy-orch.mjs backends
 ```
 
 ## 在 Antigravity 里直接怎么说
