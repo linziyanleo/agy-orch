@@ -1,5 +1,5 @@
 /**
- * Antigravity Native UI Plugin (Sidecar) entrypoint for agy-orch (Codex工作台).
+ * Antigravity Native UI Plugin (Sidecar) entrypoint for agy-orch (Orch 控制台).
  *
  * - In Antigravity host runtime: binds 127.0.0.1:${ANTIGRAVITY_SIDECAR_WEB_PORT},
  *   serves official sidecar_sdk preload.js + /_sidecar/* bridges + Phase 1/2 REST APIs
@@ -113,7 +113,7 @@ function buildStandalonePreloadJs(token, defaultWorkspace) {
       replaceArtifactComment() {},
       removeArtifactComment() {},
       onArtifactCommentRemoved() { return () => {}; },
-      setTabTitle(title) { document.title = title || "Codex工作台"; }
+      setTabTitle(title) { document.title = title || "Orch 控制台"; }
     },
     auth: {
       requestCredentialRefresh() {}

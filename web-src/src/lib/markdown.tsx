@@ -1,0 +1,165 @@
+import { Fragment, type ReactNode } from "react";
+import { toast } from "@/components/liquid-glass/glass-toast";
+
+function renderInline(text: string): ReactNode[] {
+  const parts: ReactNode[] = [];
+  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
+  let last = 0;
+  let match: RegExpExecArray | null;
+  let idx = 0;
+
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > last) {
+      parts.push(<Fragment key={`t-${idx++}`}>{text.slice(last, match.index)}</Fragment>);
+    }
+    const token = match[0];
+    if (token.startsWith("`") && token.endsWith("`")) {
+      parts.push(<code key={`c-${idx++}`}>{token.slice(1, -1)}</code>);
+    } else if (token.startsWith("**") && token.endsWith("**")) {
+      parts.push(<strong key={`b-${idx++}`}>{token.slice(2, -2)}</strong>);
+    } else if (token.startsWith("*") && token.endsWith("*")) {
+      parts.push(<em key={`i-${idx++}`}>{token.slice(1, -1)}</em>);
+    }
+    last = pattern.lastIndex;
+  }
+  if (last < text.length) {
+    parts.push(<Fragment key={`e-${idx++}`}>{text.slice(last)}</Fragment>);
+  }
+  return parts;
+}
+
+export function MarkdownView({
+  source,
+  copyLabel,
+  copiedLabel,
+}: {
+  source?: string | null;
+  copyLabel: string;
+  copiedLabel: string;
+}) {
+  const src = String(source || "");
+  if (!src) return null;
+
+  const codeBlocks: Array<{ lang: string; code: string }> = [];
+  const withPlaceholders = src.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    const idx = codeBlocks.length;
+    codeBlocks.push({ lang, code });
+    return `\u0000CODEBLOCK_${idx}\u0000`;
+  });
+
+  const lines = withPlaceholders.split("\n");
+  const blocks: ReactNode[] = [];
+  let listItems: string[] = [];
+  let keySeq = 0;
+
+  const flushList = () => {
+    if (listItems.length === 0) return;
+    const items = listItems;
+    listItems = [];
+    blocks.push(
+      <ul key={`ul-${keySeq++}`}>
+        {items.map((item, i) => (
+          <li key={i}>{renderInline(item)}</li>
+        ))}
+      </ul>,
+    );
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trimEnd();
+    const cbMatch = /^\u0000CODEBLOCK_(\d+)\u0000$/.exec(line.trim());
+    if (cbMatch) {
+      flushList();
+      const { lang, code } = codeBlocks[Number(cbMatch[1])];
+      blocks.push(
+        <div
+          key={`cb-${keySeq++}`}
+          className="my-2 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--code)]"
+        >
+          <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-1 font-mono text-[11px] text-[var(--muted-foreground)]">
+            <span>{lang || "code"}</span>
+            <button
+              type="button"
+              onClick={() => {
+                if (navigator.clipboard?.writeText) {
+                  navigator.clipboard
+                    .writeText(code)
+                    .then(() => toast.success(copiedLabel))
+                    .catch(() => {});
+                }
+              }}
+              className="cursor-pointer rounded-md px-2 py-0.5 font-sans text-[11px] font-medium text-[var(--muted-foreground)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+            >
+              {copyLabel}
+            </button>
+          </div>
+          <pre className="m-0 overflow-x-auto p-3 font-mono text-[11.5px] leading-relaxed">
+            <code>{code}</code>
+          </pre>
+        </div>,
+      );
+      continue;
+    }
+
+    if (!line.trim()) {
+      flushList();
+      continue;
+    }
+
+    const hMatch = /^(#{1,3})\s+(.*)$/.exec(line);
+    if (hMatch) {
+      flushList();
+      const lvl = hMatch[1].length;
+      const content = renderInline(hMatch[2]);
+      if (lvl === 1) blocks.push(<h1 key={`h-${keySeq++}`}>{content}</h1>);
+      else if (lvl === 2) blocks.push(<h2 key={`h-${keySeq++}`}>{content}</h2>);
+      else blocks.push(<h3 key={`h-${keySeq++}`}>{content}</h3>);
+      continue;
+    }
+
+    const liMatch = /^[-*]\s+(.*)$/.exec(line);
+    if (liMatch) {
+      listItems.push(liMatch[1]);
+      continue;
+    }
+
+    flushList();
+    blocks.push(<p key={`p-${keySeq++}`}>{renderInline(line)}</p>);
+  }
+
+  flushList();
+
+  return <div className="md-body">{blocks}</div>;
+}
+
+export function DiffView({ unifiedDiff, emptyText }: { unifiedDiff?: string | null; emptyText: string }) {
+  if (!unifiedDiff || !unifiedDiff.trim()) {
+    return (
+      <div className="diff-box">
+        <div className="diff-line meta py-2">{emptyText}</div>
+      </div>
+    );
+  }
+  const lines = unifiedDiff.split("\n");
+  return (
+    <div className="diff-box">
+      {lines.map((line, i) => {
+        let cls = "";
+        if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff ") || line.startsWith("index ")) {
+          cls = "meta";
+        } else if (line.startsWith("@@")) {
+          cls = "hunk";
+        } else if (line.startsWith("+")) {
+          cls = "add";
+        } else if (line.startsWith("-")) {
+          cls = "del";
+        }
+        return (
+          <div key={i} className={`diff-line ${cls}`}>
+            {line || " "}
+          </div>
+        );
+      })}
+    </div>
+  );
+}

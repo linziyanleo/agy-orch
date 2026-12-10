@@ -1,23 +1,25 @@
 <!doctype html>
-<html lang="en" data-theme="light">
+<html data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Codex Workbench</title>
+  <title>Orch Console</title>
   <script src="/preload.js"></script>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div id="app" class="app-shell" data-layout="aux_pane">
-    <div class="empty-state">
-      <div class="empty-icon-ring" aria-hidden="true">
-        <svg class="ic" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
+  <div id="app" class="app-shell">
+    <div class="boot-shell">
+      <div class="boot-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z" />
+          <path d="M12 12l8-4.5M12 12v9M12 12L4 7.5" />
+        </svg>
       </div>
-      <div class="empty-title" id="boot-title">Codex Workbench</div>
-      <div class="shimmer-text" id="boot-subtitle">Initializing workbench…</div>
+      <div class="boot-title" id="boot-title">Orch Console</div>
+      <div class="boot-subtitle" id="boot-subtitle">Initializing console…</div>
     </div>
   </div>
-  <div id="toast-root" class="toast-root" aria-live="polite"></div>
   <script src="/i18n.js"></script>
   <script src="/model-picker.js"></script>
   <script src="/role-form.js"></script>

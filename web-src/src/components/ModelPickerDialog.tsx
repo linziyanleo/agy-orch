@@ -1,0 +1,505 @@
+import { HugeiconsIcon } from "@hugeicons/react";
+import {
+  Add01Icon,
+  ChevronDownIcon,
+  FlashIcon,
+  Refresh01Icon,
+  Route02Icon,
+  Search01Icon,
+  Shield01Icon,
+  StarIcon,
+  Tick02Icon,
+} from "@hugeicons/core-free-icons";
+import { useEffect, useMemo, useState } from "react";
+import { GlassButton, GlassTabs } from "@/components/liquid-glass";
+import {
+  GlassDialog,
+  GlassDialogClose,
+  GlassDialogContent,
+  GlassDialogFooter,
+  GlassDialogTitle,
+} from "@/components/liquid-glass/glass-dialog";
+import { GlassInput } from "@/components/liquid-glass/glass-input";
+import { BackendLogo } from "@/lib/brand-icons";
+import type { BackendCatalog, ModelInfo, ModelPickerValue, OptionItem } from "@/types";
+
+const FAVORITES_STORAGE_KEY = "agy-orch.model-favorites.v1";
+
+function loadFavorites(): Set<string> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FAVORITES_STORAGE_KEY) || "[]");
+    if (Array.isArray(raw)) return new Set(raw.filter((v): v is string => typeof v === "string"));
+  } catch {
+    // ignore
+  }
+  return new Set();
+}
+
+function saveFavorites(next: Set<string>): void {
+  try {
+    localStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify([...next]));
+  } catch {
+    // ignore
+  }
+}
+
+const starKey = (backend: string, model: string) => JSON.stringify([backend, model]);
+
+const EFFORT_LABELS: Record<string, string> = {
+  none: "None",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Max",
+  ultra: "Ultra",
+};
+
+const ACCESS_KEYS: Record<string, string> = {
+  "read-only": "ctxReadonly",
+  "workspace-write": "ctxWrite",
+  "danger-full-access": "fullAccess",
+  "on-request": "modelAsk",
+  untrusted: "modelUntrusted",
+  never: "modelNever",
+};
+
+export interface ModelPickerDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  role?: boolean;
+  value: ModelPickerValue;
+  catalogs: BackendCatalog[];
+  sandboxes?: OptionItem[];
+  policies?: OptionItem[];
+  onRefresh?: () => Promise<void>;
+  onApply: (next: ModelPickerValue) => void;
+  tr: (key: string, vars?: Record<string, unknown>) => string;
+}
+
+export function ModelPickerDialog({
+  open,
+  onOpenChange,
+  role = false,
+  value,
+  catalogs,
+  sandboxes = [],
+  policies = [],
+  onRefresh,
+  onApply,
+  tr,
+}: ModelPickerDialogProps) {
+  const [draft, setDraft] = useState<ModelPickerValue>(value);
+  const [filter, setFilter] = useState<string | null>(value.backend || catalogs[0]?.name || "codex");
+  const [query, setQuery] = useState("");
+  const [manual, setManual] = useState(false);
+  const [extraPane, setExtraPane] = useState<"" | "tier" | "access">("");
+  const [refreshing, setRefreshing] = useState(false);
+  const [stars, setStars] = useState<Set<string>>(() => loadFavorites());
+
+  useEffect(() => {
+    if (!open) return;
+    setDraft({ ...value });
+    const initialFilter = value.backend || catalogs[0]?.name || "codex";
+    setFilter(initialFilter);
+    const catModels = catalogs.find((c) => c.name === initialFilter)?.models || [];
+    setManual(Boolean(role && value.model && !catModels.some((m) => m.id === value.model)));
+    setQuery("");
+    setExtraPane("");
+  }, [open, value, catalogs, role]);
+
+  const activeCatalog = useMemo(
+    () => catalogs.find((c) => c.name === draft.backend) || catalogs[0],
+    [catalogs, draft.backend],
+  );
+
+  const activeModelInfo: ModelInfo | undefined = useMemo(() => {
+    const id = draft.model || (!manual && activeCatalog?.defaults?.model);
+    return (activeCatalog?.models || []).find((m) => m.id === id);
+  }, [activeCatalog, draft.model, manual]);
+
+  const supportedEfforts = useMemo(() => {
+    if (activeModelInfo?.efforts?.length) return activeModelInfo.efforts;
+    return activeCatalog?.efforts || [];
+  }, [activeModelInfo, activeCatalog]);
+
+  const effortOptions = useMemo(() => {
+    const base = supportedEfforts.map((id) => ({ value: id, label: EFFORT_LABELS[id] || id }));
+    if (role) base.unshift({ value: "", label: tr("optionDefault") });
+    if (draft.effort && !base.some((o) => o.value === draft.effort)) {
+      base.push({ value: draft.effort, label: EFFORT_LABELS[draft.effort] || draft.effort });
+    }
+    return base;
+  }, [supportedEfforts, role, draft.effort, tr]);
+
+  const tiers = useMemo(() => {
+    const list = activeModelInfo?.serviceTiers?.length
+      ? activeModelInfo.serviceTiers.map((t) => ({ id: t.id, label: t.label || t.name || t.id }))
+      : [{ id: "default", label: tr("modelStandard") }];
+    if (draft.serviceTier && !list.some((t) => t.id === draft.serviceTier)) {
+      list.push({ id: draft.serviceTier, label: draft.serviceTier });
+    }
+    return list;
+  }, [activeModelInfo, draft.serviceTier, tr]);
+
+  const rows = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const out: Array<{ backend: string; id: string; label: string; favorite: boolean; checked: boolean }> = [];
+    for (const b of catalogs) {
+      if (filter !== null && filter !== b.name) continue;
+      const models: Array<{ id: string; label: string }> = (b.models || []).map((m) => ({
+        id: m.id,
+        label: m.label || m.displayName || m.id,
+      }));
+      if (value.backend === b.name && value.model && !models.some((m) => m.id === value.model)) {
+        models.push({ id: value.model, label: value.model });
+      }
+      if (role && filter !== null) {
+        models.unshift({
+          id: "",
+          label: b.defaults?.model
+            ? tr("optionDefaultWithVal", { val: b.defaults.model })
+            : tr("optionDefault"),
+        });
+      }
+      for (const m of models) {
+        const favorite = stars.has(starKey(b.name, m.id));
+        if (filter === null && !favorite) continue;
+        if (q && ![m.label, m.id].some((v) => v.toLowerCase().includes(q))) continue;
+        out.push({
+          backend: b.name,
+          id: m.id,
+          label: m.label,
+          favorite,
+          checked: !manual && draft.backend === b.name && draft.model === m.id,
+        });
+      }
+    }
+    return out;
+  }, [catalogs, filter, query, value, role, stars, manual, draft.backend, draft.model, tr]);
+
+  const pickModel = (backend: string, modelId: string, custom = false) => {
+    const cat = catalogs.find((c) => c.name === backend);
+    const mInfo = (cat?.models || []).find((m) => m.id === modelId);
+    const nextEfforts = mInfo?.efforts?.length ? mInfo.efforts : cat?.efforts || [];
+    let nextEffort = draft.effort;
+    if (draft.backend !== backend || (nextEfforts.length > 0 && !nextEfforts.includes(nextEffort))) {
+      nextEffort = role ? "" : mInfo?.defaultEffort || nextEfforts[0] || "";
+    }
+    let nextTier = draft.serviceTier || "default";
+    if (!role && !mInfo?.serviceTiers?.some((t) => t.id === nextTier)) {
+      nextTier = "default";
+    }
+    setManual(custom);
+    setExtraPane("");
+    setDraft((prev) => ({
+      ...prev,
+      backend,
+      model: modelId,
+      effort: nextEffort,
+      ...(role ? {} : { serviceTier: nextTier }),
+    }));
+  };
+
+  const toggleStar = (backend: string, modelId: string) => {
+    const key = starKey(backend, modelId);
+    setStars((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      saveFavorites(next);
+      return next;
+    });
+  };
+
+  const changed = (Object.keys(value) as Array<keyof ModelPickerValue>).some((k) => value[k] !== draft[k]);
+  const canApply = !(manual && !draft.model.trim()) && changed;
+
+  const accessLabel = (item: OptionItem) =>
+    Object.prototype.hasOwnProperty.call(ACCESS_KEYS, item.id) ? tr(ACCESS_KEYS[item.id]) : item.label || item.id;
+
+  const activeTierLabel = tiers.find((t) => t.id === draft.serviceTier)?.label || tr("modelStandard");
+  const activeSandboxObj = sandboxes.find((s) => s.id === draft.sandbox) || { id: draft.sandbox || "read-only" };
+
+  return (
+    <GlassDialog open={open} onOpenChange={(next) => onOpenChange(next)}>
+      <GlassDialogContent className="!w-[min(32rem,calc(100%-2rem))] !max-h-[86dvh] !gap-3">
+        <div className="flex items-center justify-between gap-2">
+          <GlassDialogTitle>{tr("modelConfig")}</GlassDialogTitle>
+          {onRefresh && (
+            <GlassButton
+              size="sm"
+              aria-label={tr("refresh")}
+              title={tr("refresh")}
+              disabled={refreshing}
+              className="w-8 !px-0"
+              onClick={async () => {
+                setRefreshing(true);
+                try {
+                  await onRefresh();
+                } finally {
+                  setRefreshing(false);
+                }
+              }}
+            >
+              <HugeiconsIcon icon={Refresh01Icon} />
+            </GlassButton>
+          )}
+        </div>
+
+        {/* Search Input */}
+        <GlassInput
+          size="sm"
+          type="search"
+          aria-label={tr("modelSearch")}
+          placeholder={tr("modelSearch")}
+          clearLabel={tr("clearSearch")}
+          value={query}
+          onValueChange={setQuery}
+          start={<HugeiconsIcon icon={Search01Icon} />}
+          className="!w-full"
+        />
+
+        {/* Backend Filter Tabs */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5" role="group" aria-label={tr("fieldBackend")}>
+          <button
+            type="button"
+            aria-pressed={filter === null}
+            onClick={() => {
+              setFilter(null);
+              setQuery("");
+            }}
+            className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium transition-colors ${
+              filter === null
+                ? "border-[var(--primary)]/50 bg-[var(--primary)]/14 text-[var(--primary)]"
+                : "border-[var(--border)] bg-current/5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+            }`}
+          >
+            <HugeiconsIcon icon={StarIcon} className="size-3.5" />
+            {filter === null && <span>{tr("modelFavorites")}</span>}
+          </button>
+
+          <span className="mx-0.5 h-4 w-px shrink-0 bg-current/15" />
+
+          {catalogs.map((b) => {
+            const active = filter === b.name;
+            return (
+              <button
+                key={b.name}
+                type="button"
+                aria-pressed={active}
+                title={b.label}
+                onClick={() => {
+                  setFilter(b.name);
+                  setQuery("");
+                }}
+                className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium transition-colors ${
+                  active
+                    ? "border-[var(--primary)]/50 bg-[var(--primary)]/14 text-[var(--primary)]"
+                    : "border-[var(--border)] bg-current/5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                }`}
+              >
+                <BackendLogo backend={b.name} className="size-4" />
+                {active && <span>{b.label}</span>}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Scrollable Model List */}
+        <div className="modal-body flex min-h-0 max-h-[210px] flex-col gap-1 overflow-y-auto rounded-2xl border border-current/10 bg-current/[0.03] p-1.5">
+          {rows.length === 0 ? (
+            <p className="py-5 text-center text-[12.5px] opacity-65">
+              {tr(filter === null && !query ? "modelNoFavorites" : "modelNoResults")}
+            </p>
+          ) : (
+            rows.map((r) => (
+              <div
+                key={`${r.backend}:${r.id}`}
+                className={`grid grid-cols-[minmax(0,1fr)_30px] items-center gap-1 rounded-xl px-1.5 py-0.5 transition-colors ${
+                  r.checked ? "bg-[var(--primary)]/14" : "hover:bg-current/6"
+                }`}
+              >
+                <button
+                  type="button"
+                  aria-pressed={r.checked}
+                  onClick={() => pickModel(r.backend, r.id, false)}
+                  className="grid min-h-[34px] w-full cursor-pointer grid-cols-[20px_minmax(0,1fr)_18px] items-center gap-2 px-1 text-left text-[12.5px]"
+                >
+                  <BackendLogo backend={r.id ? r.backend : "default"} className="size-4" />
+                  <span className="truncate font-medium">{r.label}</span>
+                  {r.checked && <HugeiconsIcon icon={Tick02Icon} className="size-4 text-[var(--primary)]" />}
+                </button>
+                {r.id ? (
+                  <button
+                    type="button"
+                    aria-pressed={r.favorite}
+                    aria-label={tr(r.favorite ? "modelUnstar" : "modelStar", { val: r.label })}
+                    onClick={() => toggleStar(r.backend, r.id)}
+                    className={`grid size-7 cursor-pointer place-items-center rounded-lg transition-opacity ${
+                      r.favorite ? "text-amber-500 opacity-100" : "opacity-40 hover:opacity-100"
+                    }`}
+                  >
+                    <HugeiconsIcon icon={StarIcon} className={`size-3.5 ${r.favorite ? "fill-current" : ""}`} />
+                  </button>
+                ) : (
+                  <span />
+                )}
+              </div>
+            ))
+          )}
+
+          {role && filter !== null && (
+            <button
+              type="button"
+              onClick={() => pickModel(filter, query.trim(), true)}
+              className="mt-1 inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[12px] font-medium text-[var(--primary)] hover:bg-current/6"
+            >
+              <HugeiconsIcon icon={Add01Icon} className="size-3.5" />
+              <span>{tr("optionCustomModel")}</span>
+            </button>
+          )}
+        </div>
+
+        {/* Active Route Caption + Manual Override + Effort */}
+        <div className="flex flex-col gap-2.5 border-t border-current/10 pt-2.5">
+          <div className="flex items-center gap-2 text-[11.5px] opacity-75">
+            <HugeiconsIcon icon={Route02Icon} className="size-3.5 shrink-0" />
+            <code className="min-w-0 flex-1 truncate font-mono">
+              {draft.model || tr(manual ? "optionCustomModel" : "optionDefault")}
+            </code>
+            <span className="shrink-0 font-medium">{activeCatalog?.label || draft.backend}</span>
+          </div>
+
+          {manual && (
+            <label className="flex flex-col gap-1 text-[11.5px] opacity-80">
+              <span>{tr("fieldModel")}</span>
+              <input
+                type="text"
+                autoComplete="off"
+                value={draft.model}
+                onChange={(e) => setDraft((prev) => ({ ...prev, model: e.target.value.trim() }))}
+                placeholder={tr("customModelPlaceholder")}
+                className="h-8 rounded-xl border border-current/15 bg-current/6 px-3 font-mono text-[12px] outline-none focus:border-[var(--primary)]"
+              />
+            </label>
+          )}
+
+          {effortOptions.length > 0 ? (
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[11.5px] font-medium opacity-70">{tr("fieldEffort")}</span>
+              <GlassTabs
+                aria-label={tr("fieldEffort")}
+                size="sm"
+                value={draft.effort}
+                onValueChange={(v) => setDraft((prev) => ({ ...prev, effort: v }))}
+                options={effortOptions}
+                className="w-full flex-wrap"
+              />
+            </div>
+          ) : role ? (
+            <label className="flex flex-col gap-1 text-[11.5px] opacity-80">
+              <span>{tr("fieldEffort")}</span>
+              <input
+                type="text"
+                value={draft.effort}
+                onChange={(e) => setDraft((prev) => ({ ...prev, effort: e.target.value.trim() }))}
+                placeholder={tr("optionDefault")}
+                className="h-8 rounded-xl border border-current/15 bg-current/6 px-3 font-mono text-[12px] outline-none focus:border-[var(--primary)]"
+              />
+            </label>
+          ) : null}
+
+          {!role && (
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  aria-expanded={extraPane === "tier"}
+                  onClick={() => setExtraPane((p) => (p === "tier" ? "" : "tier"))}
+                  className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors ${
+                    extraPane === "tier"
+                      ? "border-[var(--primary)]/50 bg-[var(--primary)]/14 text-[var(--primary)]"
+                      : "border-current/15 bg-current/5 hover:bg-current/10"
+                  }`}
+                >
+                  <HugeiconsIcon icon={FlashIcon} className="size-3.5" />
+                  <span>{activeTierLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-expanded={extraPane === "access"}
+                  onClick={() => setExtraPane((p) => (p === "access" ? "" : "access"))}
+                  className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors ${
+                    extraPane === "access"
+                      ? "border-[var(--primary)]/50 bg-[var(--primary)]/14 text-[var(--primary)]"
+                      : "border-current/15 bg-current/5 hover:bg-current/10"
+                  }`}
+                >
+                  <HugeiconsIcon icon={Shield01Icon} className="size-3.5" />
+                  <span>{accessLabel(activeSandboxObj)}</span>
+                  <HugeiconsIcon icon={ChevronDownIcon} className="size-3.5 opacity-60" />
+                </button>
+              </div>
+
+              {extraPane === "tier" && (
+                <div className="flex flex-col gap-1.5 pt-1">
+                  <span className="text-[11.5px] font-medium opacity-70">{tr("labelServiceTier")}</span>
+                  <GlassTabs
+                    aria-label={tr("labelServiceTier")}
+                    size="sm"
+                    value={draft.serviceTier || "default"}
+                    onValueChange={(v) => setDraft((prev) => ({ ...prev, serviceTier: v }))}
+                    options={tiers.map((t) => ({ value: t.id, label: t.label }))}
+                    className="w-full flex-wrap"
+                  />
+                </div>
+              )}
+
+              {extraPane === "access" && (
+                <div className="flex flex-col gap-2.5 pt-1">
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[11.5px] font-medium opacity-70">{tr("labelSandbox")}</span>
+                    <GlassTabs
+                      aria-label={tr("labelSandbox")}
+                      size="sm"
+                      value={draft.sandbox || "read-only"}
+                      onValueChange={(v) => setDraft((prev) => ({ ...prev, sandbox: v }))}
+                      options={sandboxes.map((s) => ({ value: s.id, label: accessLabel(s) }))}
+                      className="w-full flex-wrap"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[11.5px] font-medium opacity-70">{tr("labelApprovalPolicy")}</span>
+                    <GlassTabs
+                      aria-label={tr("labelApprovalPolicy")}
+                      size="sm"
+                      value={draft.approvalPolicy || "on-request"}
+                      onValueChange={(v) => setDraft((prev) => ({ ...prev, approvalPolicy: v }))}
+                      options={policies.map((p) => ({ value: p.id, label: accessLabel(p) }))}
+                      className="w-full flex-wrap"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <GlassDialogFooter>
+          <GlassDialogClose>{tr("btnCancel")}</GlassDialogClose>
+          <GlassDialogClose
+            variant="solid"
+            disabled={!canApply}
+            onClick={() => {
+              if (!canApply) return;
+              onApply({ ...draft });
+            }}
+          >
+            {tr(role ? "modelApplyRole" : "modelApply")}
+          </GlassDialogClose>
+        </GlassDialogFooter>
+      </GlassDialogContent>
+    </GlassDialog>
+  );
+}

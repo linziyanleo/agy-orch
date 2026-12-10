@@ -360,7 +360,7 @@ test("sidecar panel: auth, Phase 1 runs/events/diff/dispose, and Phase 2 app-ser
   const paneRes = await fetch(`${base}/pane`);
   assert.equal(paneRes.status, 200);
   const paneHtml = await paneRes.text();
-  assert.match(paneHtml, /Codex Workbench/);
+  assert.match(paneHtml, /Orch Console/);
   assert.match(paneHtml, /\/i18n\.js/);
   assert.doesNotMatch(paneHtml, /type="module"/);
 
@@ -376,8 +376,8 @@ test("sidecar panel: auth, Phase 1 runs/events/diff/dispose, and Phase 2 app-ser
   const i18nRes = await fetch(`${base}/i18n.js`);
   assert.equal(i18nRes.status, 200);
   const i18nCode = await i18nRes.text();
-  assert.match(i18nCode, /Codex工作台/);
-  assert.match(i18nCode, /Codex Workbench/);
+  assert.match(i18nCode, /Orch 控制台/);
+  assert.match(i18nCode, /Orch Console/);
   const i18nBox: { agyOrchI18n?: { normalizeLang: (s: string) => string | null; t: (l: string, k: string) => string } } = {};
   new Function("globalThis", i18nCode)(i18nBox);
   assert.equal(i18nBox.agyOrchI18n?.normalizeLang("zh-CN"), "zh-CN");
@@ -385,8 +385,10 @@ test("sidecar panel: auth, Phase 1 runs/events/diff/dispose, and Phase 2 app-ser
   assert.equal(i18nBox.agyOrchI18n?.normalizeLang("en-US"), "en");
   assert.equal(i18nBox.agyOrchI18n?.normalizeLang("ja-JP"), "en");
   assert.equal(i18nBox.agyOrchI18n?.normalizeLang("fr"), "en");
-  assert.equal(i18nBox.agyOrchI18n?.t("zh-CN", "appTitle"), "Codex工作台");
-  assert.equal(i18nBox.agyOrchI18n?.t("ja", "appTitle"), "Codex Workbench");
+  assert.equal(i18nBox.agyOrchI18n?.t("zh-CN", "appTitle"), "Orch 控制台");
+  assert.equal(i18nBox.agyOrchI18n?.t("ja", "appTitle"), "Orch Console");
+  assert.equal(i18nBox.agyOrchI18n?.t("zh-CN", "langZh"), "中");
+  assert.equal(i18nBox.agyOrchI18n?.t("en", "langEn"), "En");
 
   const badTokenGet = await fetch(`${base}/api/runs`, { headers: { "X-Sidecar-Token": "wrong-token" } });
   assert.equal(badTokenGet.status, 401);

@@ -1,0 +1,383 @@
+export type UiLang = "zh-CN" | "en";
+export type ThemeMode = "light" | "dark";
+export type DomainTab = "runs" | "codex" | "settings";
+export type RunScope = "conversation" | "workspace" | "all";
+export type RunSubtab = "stream" | "findings" | "diff" | "overview";
+export type FindingFilter = "unresolved" | "blocking" | "all";
+export type SettingsTab = "roles" | "system";
+
+export interface SidecarBridge {
+  conversationId: string;
+  isStandalone?: boolean;
+  fetch?: (url: string, options?: RequestInit) => Promise<Response>;
+  getWorkspaceUris?: () => Promise<string[]>;
+  onWorkspaceChange?: (cb: (uris: string[]) => void) => () => void;
+  agent?: {
+    sendMessage: (message: string, conversationId?: string) => Promise<{ ok?: boolean; copied?: boolean }>;
+  };
+  ui?: {
+    toggleAuxPane?: (opts: { tabType: string; uri: string }) => void;
+    setTabTitle?: (title: string) => void;
+  };
+}
+
+export interface ModelServiceTier {
+  id: string;
+  label?: string;
+  name?: string;
+}
+
+export interface ModelInfo {
+  id: string;
+  label?: string;
+  displayName?: string;
+  isDefault?: boolean;
+  efforts?: string[];
+  defaultEffort?: string;
+  serviceTiers?: ModelServiceTier[];
+}
+
+export interface OptionItem {
+  id: string;
+  label?: string;
+}
+
+export interface CapabilitiesData {
+  uiLang?: string;
+  sidecarVersion?: string;
+  bootId?: string;
+  assetVersion?: string;
+  codexAppServer?: {
+    available: boolean;
+    version?: string;
+    binaryPath?: string;
+    errorMessage?: string;
+  };
+  models?: ModelInfo[];
+  modelsLoaded?: boolean;
+  defaults?: {
+    model?: string;
+    effort?: string;
+    sandbox?: string;
+    approvalPolicy?: string;
+    serviceTier?: string;
+  };
+  options?: {
+    sandboxes?: OptionItem[];
+    approvalPolicies?: OptionItem[];
+  };
+  computerUse?: {
+    enabled?: boolean;
+  };
+}
+
+export interface SummaryData {
+  pendingApprovalsCount: number;
+  runningSkillRunsCount: number;
+  runningCodexTurnsCount: number;
+  unresolvedBlockingFindingsCount: number;
+  staleReviewsCount: number;
+  cursor: string;
+  bootId?: string;
+  assetVersion?: string;
+}
+
+export interface FindingDisposition {
+  action: string;
+  reason?: string;
+  counterEvidence?: string;
+  note?: string;
+  accepted?: boolean;
+  recordedAt?: string;
+}
+
+export interface ReviewFinding {
+  id: string;
+  category: string;
+  blocking: boolean;
+  unresolvedBlocking: boolean;
+  title: string;
+  evidence?: string;
+  trigger?: string;
+  impact?: string;
+  minimalFix?: string;
+  files?: string[];
+  disposition?: FindingDisposition | null;
+  history?: FindingDisposition[];
+}
+
+export interface RunEventItem {
+  seq?: number;
+  id?: string;
+  timestamp?: string;
+  itemType: string;
+  status?: string;
+  title?: string;
+  text?: string;
+  command?: {
+    cmd: string;
+    exitCode?: number | null;
+    outputTail?: string;
+  };
+  fileChanges?: Array<{ kind: string; path: string }>;
+  mcpCall?: {
+    server: string;
+    tool: string;
+    argsPreview?: string;
+    resultPreview?: string;
+  };
+}
+
+export interface RunChangedFile {
+  path: string;
+  status: string;
+  additions: number | null;
+  deletions: number | null;
+  inScope: boolean;
+}
+
+export interface RunSummary {
+  runId: string;
+  taskId: string;
+  goalTitle?: string;
+  command: string;
+  backend: string;
+  model?: string;
+  effort?: string;
+  sandbox?: string;
+  round?: number;
+  maxRounds?: number;
+  cwd: string;
+  effectiveCwd: string;
+  worktreePath?: string | null;
+  conversationId?: string;
+  matchSource?: string;
+  executionStatus: string;
+  acceptanceStatus?: string;
+  freshnessStatus?: string;
+  boundaryViolation?: boolean;
+  boundaryViolations?: string[];
+  failureKind?: string | null;
+  failureMessage?: string | null;
+  startedAt: string;
+  endedAt?: string | null;
+  changedFilesCount?: number;
+  linkedThreadId?: string | null;
+  canTakeover?: boolean;
+  backendSessionId?: string | null;
+  findingCounts?: {
+    total?: number;
+    blocking?: number;
+    unresolvedBlocking?: number;
+  };
+  liveActivity?: {
+    summary?: string;
+  };
+}
+
+export interface RunDetail extends RunSummary {
+  events?: {
+    totalCount: number;
+    items: RunEventItem[];
+  };
+  stderrTail?: {
+    lineCount: number;
+    lines: string[];
+  };
+  changedFiles?: RunChangedFile[];
+  parsedOutput?: {
+    kind: "review" | "delegate" | "dispatch" | "custom";
+    summary?: string;
+    text?: string;
+    data?: unknown;
+    findings?: ReviewFinding[];
+  } | null;
+}
+
+export interface CodexApproval {
+  approvalId: string;
+  threadId: string;
+  kind: "commandExecution" | "fileChange" | "permissions" | "requestUserInput" | string;
+  title: string;
+  reason?: string;
+  riskLevel?: "low" | "medium" | "high";
+  commandPayload?: {
+    command: string;
+    cwd: string;
+    sandbox: string;
+  };
+  fileChangePayload?: {
+    files: Array<{ kind: string; path: string; unifiedDiff?: string }>;
+  };
+  permissionsPayload?: {
+    scopes: Array<{ label: string; detail: string }>;
+  };
+  userInputPayload?: {
+    question: string;
+    options?: Array<{ id: string; label: string }>;
+    allowFreeText?: boolean;
+    isSecret?: boolean;
+  };
+}
+
+export interface CodexTurnBlock {
+  kind: "reasoning" | "command" | "file_diff" | "mcp_tool" | "markdown" | string;
+  status?: string;
+  summary?: string;
+  fullText?: string;
+  durationMs?: number;
+  command?: string;
+  exitCode?: number | null;
+  output?: string;
+  changeKind?: string;
+  path?: string;
+  additions?: number;
+  deletions?: number;
+  unifiedDiff?: string;
+  server?: string;
+  tool?: string;
+  text?: string;
+}
+
+export interface CodexTurn {
+  turnId: string;
+  role: "user" | "assistant";
+  status?: string;
+  isSteer?: boolean;
+  userText?: string;
+  durationMs?: number;
+  blocks?: CodexTurnBlock[];
+}
+
+export interface CodexThreadSummary {
+  threadId: string;
+  title: string;
+  status: string;
+  cwd: string;
+  model: string;
+  effort?: string;
+  sandbox: string;
+  approvalPolicy?: string;
+  serviceTier?: string;
+  updatedAt: string;
+  pendingApprovalsCount: number;
+  originRun?: {
+    runId: string;
+    command: string;
+    summary?: string;
+  } | null;
+}
+
+export interface CodexThreadDetail extends CodexThreadSummary {
+  cursor?: number;
+  turns: CodexTurn[];
+  pendingApprovals: CodexApproval[];
+  touchedFiles?: Array<{ status: string; path: string }>;
+  approvalHistory?: Array<{ decision: string; title: string }>;
+}
+
+export interface UpdateStatusData {
+  sidecarVersion: string;
+  bootId: string;
+  pid?: number;
+  assetVersion?: string;
+  stateDir?: string;
+  git?: {
+    isGitRepo?: boolean;
+    branch?: string | null;
+    localHead?: string | null;
+    remoteHead?: string | null;
+    remoteName?: string | null;
+    upstreamRef?: string | null;
+    dirty?: boolean;
+    hasRemoteUpdate?: boolean;
+    fetchError?: string;
+    pluginRoot?: string;
+    checkedAt?: string;
+  };
+}
+
+export interface ShareSection {
+  key: string;
+  markdown: string;
+  enabled: boolean;
+}
+
+export interface ShareModalState {
+  title: string;
+  sections: ShareSection[];
+  sending: boolean;
+}
+
+export interface ChatDraftConfig {
+  cwd: string;
+  useWorktree: boolean;
+  model: string;
+  effort: string;
+  sandbox: string;
+  approvalPolicy: string;
+  serviceTier: string;
+}
+
+export interface ModelPickerValue {
+  backend: string;
+  model: string;
+  effort: string;
+  serviceTier?: string;
+  sandbox?: string;
+  approvalPolicy?: string;
+}
+
+export interface BackendCatalog {
+  name: string;
+  label: string;
+  models: ModelInfo[];
+  efforts?: string[];
+  defaults?: {
+    model?: string;
+    effort?: string;
+    serviceTier?: string;
+  };
+}
+
+export interface RoleServerRecord {
+  builtin?: boolean;
+  backend?: string;
+  model?: string | null;
+  effort?: string | null;
+  max_rounds?: number | null;
+  timeout_sec?: number | null;
+  description?: string | null;
+  has_custom_prompt?: boolean;
+  prompt_text?: string | null;
+  default_prompt_text?: string | null;
+  has_custom_output_schema?: boolean;
+  output_schema?: Record<string, unknown> | null;
+  default_output_schema?: Record<string, unknown> | null;
+}
+
+export interface RolesApiResponse {
+  roles: Record<string, RoleServerRecord>;
+  schemaTemplates?: {
+    review?: Record<string, unknown>;
+    delegate?: Record<string, unknown>;
+    basic?: Record<string, unknown>;
+  };
+  backends?: Array<{
+    name: string;
+    display_name?: string;
+    defaults?: { model?: string; effort?: string };
+  }>;
+  models?: ModelInfo[];
+  defaults?: { model?: string; effort?: string };
+  catalogs?: Record<
+    string,
+    {
+      available?: boolean;
+      models?: ModelInfo[];
+      efforts?: string[];
+      defaults?: { model?: string; effort?: string };
+    }
+  >;
+  userConfigPath?: string;
+}
