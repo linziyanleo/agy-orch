@@ -9,7 +9,6 @@
     implementer: { nameKey: "roleImplementerName", hintKey: "roleImplementerHint", order: 1 },
     dispatcher: { nameKey: "roleDispatcherName", hintKey: "roleDispatcherHint", order: 2 },
   };
-  const HIDDEN_UI_ROLES = new Set(["lead"]);
   const CUSTOM_SENTINEL = "__agy_custom__";
   const ROLE_NAME_RE = /^[a-z][a-z0-9_-]{0,47}$/i;
   const VALID_SCHEMA_TYPES = new Set(["object", "array", "string", "number", "integer", "boolean", "null"]);
@@ -82,7 +81,7 @@
   }
 
   function sortedRoleIds(rolesObj) {
-    const entries = Object.keys(rolesObj || {}).filter((id) => !HIDDEN_UI_ROLES.has(id));
+    const entries = Object.keys(rolesObj || {});
     return entries.sort((a, b) => {
       const aMeta = BUILTIN_ROLE_META[a];
       const bMeta = BUILTIN_ROLE_META[b];

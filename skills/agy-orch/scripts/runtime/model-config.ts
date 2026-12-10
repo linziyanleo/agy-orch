@@ -66,7 +66,7 @@ export function loadSkillRoles(): Record<string, SkillRole> {
     if (!name.trim()) throw new ModelConfigError(`${MODEL_CONFIG_PATH} contains an empty role name`);
     roles[name] = parseRole(name, input);
   }
-  for (const name of new Set(["lead", ...Object.values(COMMAND_ROLES)])) {
+  for (const name of new Set(Object.values(COMMAND_ROLES))) {
     if (!roles[name]) throw new ModelConfigError(`${MODEL_CONFIG_PATH} is missing roles.${name}`);
   }
   return roles;

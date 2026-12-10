@@ -291,9 +291,10 @@ if (process.argv.includes("--help")) {
   assert.equal(get.headers.get("access-control-allow-origin"), origin);
   const result = await get.json();
   assert.equal(result.userConfigPath, config);
-  assert.equal(result.roles.lead.backend, "agy");
+  assert.equal(Object.hasOwn(result.roles, "lead"), false);
   assert.equal(result.roles.reviewer.model, "old-model");
   assert.equal(result.roles.implementer.backend, "codex");
+  assert.equal(result.roles.dispatcher.backend, "codex");
   assert.ok(result.backends.some((b: { name: string }) => b.name === "codex"));
   assert.equal(result.models[0].id, "live-test-model");
   assert.equal(result.defaults.effort, "ultra");
@@ -319,19 +320,19 @@ if (process.argv.includes("--help")) {
   }
 
   const saved = await request({ roles: { reviewer: { model: "live-test-model", effort: "ultra", max_rounds: 4, timeout_sec: 77 },
-    lead: { backend: "codex" } } });
+    implementer: { backend: "agy" } } });
   assert.equal(saved.status, 200);
   assert.equal((await saved.json()).roles.reviewer.timeout_sec, 77);
   const persisted = readJson(config);
   assert.deepEqual(persisted, { defaults: { max_rounds: 8 }, roles: {
     reviewer: { agent: "keep", model: "live-test-model", effort: "ultra", max_rounds: 4, timeout_sec: 77 },
-    custom: { backend: "codex" }, lead: { backend: "codex" },
+    custom: { backend: "codex" }, implementer: { backend: "agy" },
   }, other: { kept: true } });
   for (const changes of [
     { backend: "unknown-backend" }, { model: 123 }, { effort: "invalid effort" },
     { timeout_sec: 0 }, { max_rounds: 1.5 }, { binary: "/tmp/executable" }, { prompt: "role.md" },
   ]) {
-    assert.equal((await request({ roles: { lead: { model: "also-rejected" }, reviewer: changes } })).status, 400);
+    assert.equal((await request({ roles: { implementer: { model: "also-rejected" }, reviewer: changes } })).status, 400);
   }
   const malformed = await fetch(endpoint, { method: "POST", headers, body: '{"roles":{"__proto__":{"model":"bad"}}}' });
   assert.equal(malformed.status, 400);

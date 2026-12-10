@@ -1,11 +1,5 @@
 {
   "roles": {
-    "lead": {
-      "agent": "agy",
-      "harness": "agy",
-      "model": null,
-      "prompt": "prompts/lead.md"
-    },
     "reviewer": {
       "harness": "codex",
       "model": null,

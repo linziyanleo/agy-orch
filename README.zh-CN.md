@@ -18,7 +18,7 @@
 
 Antigravity 擅长界面、需求梳理和与你对齐方向，引入一个干净上下文的外部 Agent 更擅长抓并发竞态、鉴权漏洞和复杂逻辑缺陷。`agy-orch` 既是 Antigravity Skill，也是原生 Sidecar UI 插件：
 - **右侧/侧边栏「Codex工作台」**：实时查看 `/agy-orch` 派出的 Codex 会话、JSONL 事件流、改动 Diff、Findings 在线裁决，支持一键**接管续聊**或在面板内直接发起交互式 Codex 会话（动态读取本机 `codex app-server` 模型列表与默认配置，支持命令/文件审批、运行中 Steer 插话与急停）。
-- **系统设置 → 模型配置内嵌卡片**：支持在 Antigravity「系统设置 → 模型配置」及插件 `⚙ 设置` 页直接配置 `lead` / `reviewer` / `implementer` 角色模型，并一键**检查更新与零重启热更新**（无需关闭客户端）。
+- **系统设置 → 模型配置内嵌卡片**：支持在 Antigravity「系统设置 → 模型配置」及插件 `⚙ 设置` 页直接配置 `reviewer` / `implementer` / `dispatcher` 及自定义角色（模型路由、提示词与输出 Schema），并一键**检查更新与零重启热更新**（无需关闭客户端）。
 
 <p align="center">
   <img src="assets/architecture.zh-CN.png" alt="agy-orch 多代理协同架构图" width="840" />

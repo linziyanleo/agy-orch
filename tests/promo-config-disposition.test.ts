@@ -44,7 +44,7 @@ test("F02: bundled roles and backends leave model and effort to the CLI", (t) =>
   for (const role of Object.values(loadMergedConfig(cwd).roles)) {
     assert.deepEqual([role.model ?? null, role.effort ?? null], [null, null]);
   }
-  for (const role of ["lead", "reviewer", "implementer", "dispatcher"]) {
+  for (const role of ["reviewer", "implementer", "dispatcher"]) {
     const settings = resolveRunSettings({ cwd, role });
     assert.deepEqual([settings.model, settings.effort], [null, null]);
     const defaults = settings.backend_profile?.profile.defaults;

@@ -297,7 +297,7 @@ test("project config strips untrusted binary/backends overrides while honoring s
   }
 });
 
-test("discoverBackends includes agy profile aligned with lead role", () => {
+test("discoverBackends includes agy profile", () => {
   const backends = discoverBackends();
   const agy = backends.find((b) => b.name === "agy");
   assert.ok(agy, "agy backend profile should be discovered");

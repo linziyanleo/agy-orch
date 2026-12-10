@@ -23,14 +23,11 @@ Commands print structured JSON to stdout by default. Inspect available backends 
 ```bash
 node "$AGY_ORCH" backends
 node "$AGY_ORCH" config show --cwd "$REPO"
-node "$AGY_ORCH" config resolve --cwd "$REPO" --role lead
 node "$AGY_ORCH" config resolve --cwd "$REPO" --role reviewer
 node "$AGY_ORCH" config init
 ```
 
-On activation, resolve `lead` and read the Markdown file at its `role_prompt_path` when present. Apply it in the current host session. The host selects that session's model.
-
-Edit [config/model.json](config/model.json) to bind a role to a harness, model, optional effort and Markdown prompt. A role's prompt applies across model and harness overrides. `dispatch` sends only the caller's text. `config init` creates an empty user override file when absent.
+The host session selects its own model. Edit [config/model.json](config/model.json) or user settings to bind worker roles (`reviewer`, `implementer`, `dispatcher`, or custom roles) to a harness, model, optional effort, Markdown prompt, and output schema. A role's prompt applies across model and harness overrides. `dispatch` sends only the caller's text. `config init` creates an empty user override file when absent.
 
 ## Mode Routing (Lead-First Gate)
 

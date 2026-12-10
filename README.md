@@ -16,7 +16,7 @@ Call any CLI agent you need from Antigravity to review plans, catch subtle bugs,
 
 Antigravity handles UI, product framing, and user decisions well, while bringing in a second agent with a fresh context helps catch state races, permission bugs, and tricky backend logic. `agy-orch` ships as both an Antigravity Skill and a native Sidecar UI Plugin:
 - **Native `Codex工作台` Sidecar (`AUX_PANE` + `SIDEBAR`)**: Watch live `/agy-orch` Skill runs, JSONL event streams, unified diffs, and inline Findings disposition; click **Takeover** (`thread/resume`) to continue any Codex run interactively or start fresh Codex CLI sessions directly in the panel (live `codex app-server` `model/list` + `config/read` defaults, interactive approvals, mid-turn Steer & Interrupt).
-- **Antigravity Settings → Models card & Zero-Restart Hot-Update**: Edit `lead` / `reviewer` / `implementer` role bindings and run **Check Update / Hot Update** directly from Antigravity's Settings → Models view or the panel's `⚙ Settings` tab without restarting the host app.
+- **Antigravity Settings → Models card & Zero-Restart Hot-Update**: Configure `reviewer` / `implementer` / `dispatcher` and custom roles (models, prompts, output schemas) and run **Check Update / Hot Update** directly from Antigravity's Settings → Models view or the panel's `⚙ Settings` tab without restarting the host app.
 
 <p align="center">
   <img src="assets/architecture.png" alt="agy-orch multi-agent architecture" width="840" />
