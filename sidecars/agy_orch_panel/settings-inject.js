@@ -156,6 +156,38 @@
           background: currentColor;
           flex-shrink: 0;
         }
+        .tabs {
+          display: flex;
+          align-items: center;
+          gap: 2px;
+          padding: 0 12px;
+          border-bottom: 1px solid var(--ag-line);
+          background: color-mix(in srgb, currentColor 2%, transparent);
+          overflow-x: auto;
+        }
+        .tab-btn {
+          height: auto;
+          padding: 8px 10px;
+          border: none;
+          border-radius: 0;
+          border-bottom: 2px solid transparent;
+          background: transparent;
+          color: var(--ag-muted);
+          font-size: 12px;
+          font-weight: 500;
+          cursor: pointer;
+          white-space: nowrap;
+        }
+        .tab-btn:hover:not(:disabled) {
+          background: transparent;
+          color: inherit;
+        }
+        .tab-btn.active {
+          color: inherit;
+          font-weight: 600;
+          border-bottom-color: var(--ag-primary);
+        }
+        .hidden { display: none !important; }
         .body {
           padding: 14px 16px;
           display: flex;
@@ -169,8 +201,6 @@
           color: inherit;
         }
         .update-box {
-          padding-top: 12px;
-          border-top: 1px solid var(--ag-line);
           display: flex;
           flex-direction: column;
           gap: 10px;
@@ -245,13 +275,24 @@
     el(versionPill, "span", { className: "dot" });
     const versionText = el(versionPill, "span", { text: "…" });
 
+    let activeTab = "roles";
+    const tabBar = el(cardEl, "div", { className: "tabs", attrs: { role: "tablist" } });
+    const tabRoles = el(tabBar, "button", {
+      className: "tab-btn active",
+      text: tr("settingsTabRoles"),
+      attrs: { type: "button", role: "tab", "aria-selected": "true" },
+    });
+    const tabSystem = el(tabBar, "button", {
+      className: "tab-btn",
+      text: tr("hostTabSystem"),
+      attrs: { type: "button", role: "tab", "aria-selected": "false" },
+    });
+
     const body = el(cardEl, "div", { className: "body" });
     const roleSection = el(body, "div");
-    const roleLabel = el(roleSection, "div", { className: "section-label", text: tr("roleSectionTitle") });
     const editor = el(roleSection, "div");
-    const roleFormCtrl = globalThis.agyOrchRoleForm.mountRoleForm(editor, api, { lang: currentLang });
 
-    const updateBox = el(body, "div", { className: "update-box" });
+    const updateBox = el(body, "div", { className: "update-box hidden" });
     const updateTop = el(updateBox, "div", { className: "update-top" });
     const updateHeading = el(updateTop, "div", { className: "section-label", text: tr("hotUpdateTitle") });
     updateHeading.style.margin = "0";
@@ -267,8 +308,27 @@
       text: reloaded ? tr("msgReloadDone") : "",
       attrs: { role: "status" },
     });
+    const initiallyReloaded = reloaded;
     reloaded = false;
     const buttons = [check, update, reload];
+
+    const roleFormCtrl = globalThis.agyOrchRoleForm.mountRoleForm(editor, api, { lang: currentLang });
+
+    function selectTab(nextTab) {
+      activeTab = nextTab === "system" ? "system" : "roles";
+      const isSystem = activeTab === "system";
+      tabRoles.classList.toggle("active", !isSystem);
+      tabRoles.setAttribute("aria-selected", isSystem ? "false" : "true");
+      tabSystem.classList.toggle("active", isSystem);
+      tabSystem.setAttribute("aria-selected", isSystem ? "true" : "false");
+      roleSection.classList.toggle("hidden", isSystem);
+      updateBox.classList.toggle("hidden", !isSystem);
+    }
+
+    if (initiallyReloaded) selectTab("system");
+
+    tabRoles.addEventListener("click", () => selectTab("roles"));
+    tabSystem.addEventListener("click", () => selectTab("system"));
 
     let lastUpdateData = null;
 
@@ -278,7 +338,8 @@
       currentLang = normalized;
       titleEl.textContent = tr("hostCardTitle");
       subtitleEl.textContent = tr("hostCardSubtitle");
-      roleLabel.textContent = tr("roleSectionTitle");
+      tabRoles.textContent = tr("settingsTabRoles");
+      tabSystem.textContent = tr("hostTabSystem");
       updateHeading.textContent = tr("hotUpdateTitle");
       updateDesc.textContent = tr("hotUpdateDesc");
       check.textContent = tr("btnCheckUpdate");

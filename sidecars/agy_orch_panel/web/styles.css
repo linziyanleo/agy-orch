@@ -596,6 +596,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   border-bottom: 1px solid var(--ao-border);
   background: var(--ao-bg);
   flex-shrink: 0;
+  overflow-x: auto;
 }
 
 .subtab {
@@ -610,6 +611,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: color 110ms ease, border-color 110ms ease;
 }
 .subtab:hover { color: var(--ao-fg); }

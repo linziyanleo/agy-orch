@@ -328,6 +328,7 @@
 
     // Top domain: 'runs' (Phase 1) | 'codex' (Phase 2) | 'settings'
     domain: "runs",
+    settingsTab: "roles", // 'roles' | 'system'
 
     // Capabilities, health & hot-update tracking
     capabilities: null,
@@ -1018,6 +1019,7 @@
     const u = state.updateStatus;
     const cap = state.capabilities;
     const g = u?.git;
+    const tab = state.settingsTab === "system" ? "system" : "roles";
     const updateBadge = g?.hasRemoteUpdate
       ? `<span class="badge warning pill">${esc(tr("statusUpdateAvailable"))}</span>`
       : g?.dirty
@@ -1026,6 +1028,55 @@
           ? `<span class="badge success pill">${esc(tr("statusUpToDate"))}</span>`
           : "";
 
+    const tabBody =
+      tab === "system"
+        ? `
+          ${
+            state.hotUpdating
+              ? `<div class="banner primary"><div class="banner-body"><strong class="shimmer-text">${esc(state.hotUpdateMsg || tr("msgPullingUpdate"))}</strong></div></div>`
+              : ""
+          }
+          <section class="panel-card">
+            <div class="panel-card-head">
+              <span class="panel-card-title">${esc(tr("hotUpdateTitle"))}</span>
+              ${updateBadge}
+            </div>
+            <div class="panel-card-desc">${esc(tr("hotUpdateDesc"))}</div>
+            <div class="dispose-row">
+              <button type="button" class="btn sm" data-check-update="1" ${state.checkingUpdate || state.hotUpdating ? "disabled" : ""}>${esc(state.checkingUpdate ? tr("btnChecking") : tr("btnCheckUpdate"))}</button>
+              <button type="button" class="btn sm primary" data-hot-update="1" ${state.hotUpdating ? "disabled" : ""}>${esc(tr("btnHotUpdate"))}</button>
+              <button type="button" class="btn sm" data-hot-reload="1" ${state.hotUpdating ? "disabled" : ""}>${esc(tr("btnHotReload"))}</button>
+            </div>
+            ${
+              g
+                ? `<div class="finding-kv">
+                    <div class="finding-k">${esc(tr("kvBranchCommit"))}</div>
+                    <div class="finding-v mono">${esc(g.branch || "-")} @ ${esc(g.localHead?.slice(0, 12) || "-")}${g.remoteHead ? ` (${esc(g.upstreamRef)} · ${esc(g.remoteHead.slice(0, 12))})` : ""}${g.dirty ? ` · ${esc(tr("statusLocalDirty"))}` : ""}</div>
+                    <div class="finding-k">${esc(tr("kvPluginRoot"))}</div><div class="finding-v mono">${esc(g.pluginRoot || "-")}</div>
+                    <div class="finding-k">${esc(tr("kvLastChecked"))}</div><div class="finding-v mono">${esc(relTime(g.checkedAt))}</div>
+                  </div>`
+                : ""
+            }
+          </section>
+
+          <section class="panel-card">
+            <div class="panel-card-head">
+              <span class="panel-card-title">${esc(tr("runtimeEnvTitle"))}</span>
+            </div>
+            <div class="finding-kv">
+              <div class="finding-k">${esc(tr("kvSidecarPid"))}</div><div class="finding-v mono">${esc(u?.pid || "-")} · ${esc(u?.bootId || cap?.bootId || "-")}</div>
+              <div class="finding-k">${esc(tr("kvStateDir"))}</div><div class="finding-v mono">${esc(u?.stateDir || "~/.local/state/agy-orch")}</div>
+              <div class="finding-k">${esc(tr("kvCodexCli"))}</div><div class="finding-v mono">${esc(cap?.codexAppServer?.version || tr("notDetected"))} (${esc(cap?.codexAppServer?.binaryPath || tr("notFound"))})</div>
+              <div class="finding-k">${esc(tr("kvAssetVersion"))}</div><div class="finding-v mono">${esc(u?.assetVersion || cap?.assetVersion || "-")}</div>
+            </div>
+            <div class="dispose-row">
+              <button type="button" class="btn sm" data-retry-codex="1">${esc(tr("btnReconnectCodex"))}</button>
+              <button type="button" class="btn sm ghost" onclick="location.reload()">${esc(tr("btnReloadUi"))}</button>
+            </div>
+          </section>
+        `
+        : `<div id="role-form-slot"></div>`;
+
     return `
       <div class="detail-head">
         <div class="detail-head-row">
@@ -1033,57 +1084,15 @@
           <span class="badge mono pill">v${esc(u?.sidecarVersion || cap?.sidecarVersion || "0.1.0")}</span>
         </div>
       </div>
+      <div class="subtabs" role="tablist">
+        <button type="button" class="subtab ${tab === "roles" ? "active" : ""}" role="tab" aria-selected="${tab === "roles" ? "true" : "false"}" data-settings-tab="roles">${esc(tr("settingsTabRoles"))}</button>
+        <button type="button" class="subtab ${tab === "system" ? "active" : ""}" role="tab" aria-selected="${tab === "system" ? "true" : "false"}" data-settings-tab="system">
+          ${esc(tr("settingsTabSystem"))}
+          ${g?.hasRemoteUpdate ? `<span class="dot warning"></span>` : ""}
+        </button>
+      </div>
       <div class="scroll-body">
-        ${
-          state.hotUpdating
-            ? `<div class="banner primary"><div class="banner-body"><strong class="shimmer-text">${esc(state.hotUpdateMsg || tr("msgPullingUpdate"))}</strong></div></div>`
-            : ""
-        }
-        <section class="panel-card">
-          <div class="panel-card-head">
-            <span class="panel-card-title">${esc(tr("roleSectionTitle"))}</span>
-          </div>
-          <div id="role-form-slot"></div>
-        </section>
-
-        <section class="panel-card">
-          <div class="panel-card-head">
-            <span class="panel-card-title">${esc(tr("hotUpdateTitle"))}</span>
-            ${updateBadge}
-          </div>
-          <div class="panel-card-desc">${esc(tr("hotUpdateDesc"))}</div>
-          <div class="dispose-row">
-            <button type="button" class="btn sm" data-check-update="1" ${state.checkingUpdate || state.hotUpdating ? "disabled" : ""}>${esc(state.checkingUpdate ? tr("btnChecking") : tr("btnCheckUpdate"))}</button>
-            <button type="button" class="btn sm primary" data-hot-update="1" ${state.hotUpdating ? "disabled" : ""}>${esc(tr("btnHotUpdate"))}</button>
-            <button type="button" class="btn sm" data-hot-reload="1" ${state.hotUpdating ? "disabled" : ""}>${esc(tr("btnHotReload"))}</button>
-          </div>
-          ${
-            g
-              ? `<div class="finding-kv">
-                  <div class="finding-k">${esc(tr("kvBranchCommit"))}</div>
-                  <div class="finding-v mono">${esc(g.branch || "-")} @ ${esc(g.localHead?.slice(0, 12) || "-")}${g.remoteHead ? ` (${esc(g.upstreamRef)} · ${esc(g.remoteHead.slice(0, 12))})` : ""}${g.dirty ? ` · ${esc(tr("statusLocalDirty"))}` : ""}</div>
-                  <div class="finding-k">${esc(tr("kvPluginRoot"))}</div><div class="finding-v mono">${esc(g.pluginRoot || "-")}</div>
-                  <div class="finding-k">${esc(tr("kvLastChecked"))}</div><div class="finding-v mono">${esc(relTime(g.checkedAt))}</div>
-                </div>`
-              : ""
-          }
-        </section>
-
-        <section class="panel-card">
-          <div class="panel-card-head">
-            <span class="panel-card-title">${esc(tr("runtimeEnvTitle"))}</span>
-          </div>
-          <div class="finding-kv">
-            <div class="finding-k">${esc(tr("kvSidecarPid"))}</div><div class="finding-v mono">${esc(u?.pid || "-")} · ${esc(u?.bootId || cap?.bootId || "-")}</div>
-            <div class="finding-k">${esc(tr("kvStateDir"))}</div><div class="finding-v mono">${esc(u?.stateDir || "~/.local/state/agy-orch")}</div>
-            <div class="finding-k">${esc(tr("kvCodexCli"))}</div><div class="finding-v mono">${esc(cap?.codexAppServer?.version || tr("notDetected"))} (${esc(cap?.codexAppServer?.binaryPath || tr("notFound"))})</div>
-            <div class="finding-k">${esc(tr("kvAssetVersion"))}</div><div class="finding-v mono">${esc(u?.assetVersion || cap?.assetVersion || "-")}</div>
-          </div>
-          <div class="dispose-row">
-            <button type="button" class="btn sm" data-retry-codex="1">${esc(tr("btnReconnectCodex"))}</button>
-            <button type="button" class="btn sm ghost" onclick="location.reload()">${esc(tr("btnReloadUi"))}</button>
-          </div>
-        </section>
+        ${tabBody}
       </div>
     `;
   }
@@ -1346,6 +1355,10 @@
             : run.parsedOutput?.kind === "dispatch"
               ? run.parsedOutput.text
               : "";
+      const customJson =
+        run.parsedOutput?.kind === "custom"
+          ? JSON.stringify(run.parsedOutput.data, null, 2)
+          : "";
       tabBody = `
         <div class="panel-card">
           <div class="finding-kv">
@@ -1360,6 +1373,7 @@
           </div>
         </div>
         ${outSummary ? `<div class="panel-card"><div class="md-body">${renderMarkdown(outSummary)}</div></div>` : ""}
+        ${customJson ? `<div class="panel-card"><pre class="code-pre">${esc(customJson)}</pre></div>` : ""}
       `;
     }
 
@@ -2023,7 +2037,10 @@
       }
 
       const roleSlot = root.querySelector("#role-form-slot");
-      if (roleSlot) {
+      if (state.domain !== "settings") {
+        roleForm = null;
+        roleFormCtrl = null;
+      } else if (roleSlot) {
         if (!roleForm) {
           roleForm = document.createElement("div");
           roleFormCtrl = globalThis.agyOrchRoleForm.mountRoleForm(roleForm, apiJson, {
@@ -2034,9 +2051,6 @@
           roleFormCtrl?.setLang?.(currentLang);
         }
         roleSlot.append(roleForm);
-      } else {
-        roleForm = null;
-        roleFormCtrl = null;
       }
 
       if (preserveComposer) {
@@ -2064,7 +2078,7 @@
       return;
     }
 
-    const target = e.target.closest("[data-copy-code],[data-domain],[data-open-settings],[data-check-update],[data-hot-update],[data-hot-reload],[data-refresh-models],[data-manual-refresh],[data-run-scope],[data-run-cmd],[data-select-run],[data-back-runs],[data-run-subtab],[data-cancel-run],[data-check-freshness],[data-save-dispose],[data-takeover-run],[data-share-run],[data-toggle-diff],[data-open-file],[data-select-thread],[data-open-new-thread],[data-confirm-new-thread],[data-close-modal],[data-toggle-cfg],[data-send-turn],[data-interrupt],[data-appr-act],[data-toggle-deny-reason],[data-approve-option],[data-submit-user-input],[data-jump-approval],[data-share-thread],[data-confirm-share],[data-retry-codex]");
+    const target = e.target.closest("[data-copy-code],[data-domain],[data-open-settings],[data-settings-tab],[data-check-update],[data-hot-update],[data-hot-reload],[data-refresh-models],[data-manual-refresh],[data-run-scope],[data-run-cmd],[data-select-run],[data-back-runs],[data-run-subtab],[data-cancel-run],[data-check-freshness],[data-save-dispose],[data-takeover-run],[data-share-run],[data-toggle-diff],[data-open-file],[data-select-thread],[data-open-new-thread],[data-confirm-new-thread],[data-close-modal],[data-toggle-cfg],[data-send-turn],[data-interrupt],[data-appr-act],[data-toggle-deny-reason],[data-approve-option],[data-submit-user-input],[data-jump-approval],[data-share-thread],[data-confirm-share],[data-retry-codex]");
     if (!target) return;
 
     if (target.dataset.copyCode) {
@@ -2085,6 +2099,14 @@
     if (target.dataset.openSettings) {
       state.domain = state.domain === "settings" ? "runs" : "settings";
       if (state.domain === "settings") loadUpdateStatus({ fetchRemote: false });
+      render();
+      return;
+    }
+    if (target.dataset.settingsTab) {
+      state.settingsTab = target.dataset.settingsTab;
+      if (state.settingsTab === "system" && !state.updateStatus) {
+        loadUpdateStatus({ fetchRemote: false });
+      }
       render();
       return;
     }
