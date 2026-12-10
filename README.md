@@ -53,7 +53,7 @@ In Codex Chat or New Conversation, click the button showing the model and reason
 <a href="assets/screenshots/model-picker-chat.png"><img src="assets/screenshots/model-picker-chat.png" alt="Dark chat model dialog showing reasoning effort, sandbox and approval options in the plugin" width="48%" /></a>
 <a href="assets/screenshots/model-picker-role.png"><img src="assets/screenshots/model-picker-role.png" alt="Light role model dialog showing backend icons, inherited defaults and a custom model ID in the plugin" width="48%" /></a>
 
-The screenshots show the plugin with a test catalog. To try the interaction with example models, download and open the [standalone HTML sample](docs/design/model-config-picker.html).
+The screenshots show the plugin with a test catalog. The backend logos are bundled locally from [LobeHub Icons](https://icons.lobehub.com/). To try the interaction with example models, download and open the [standalone HTML sample](docs/design/model-config-picker.html).
 
 ## Why agy-orch works better than a shell wrapper
 

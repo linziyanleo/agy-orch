@@ -55,7 +55,7 @@ Antigravity 擅长界面、需求梳理和与你对齐方向，引入一个干�
 <a href="assets/screenshots/model-picker-chat.png"><img src="assets/screenshots/model-picker-chat.png" alt="正式插件的深色对话模型弹窗，展示已选模型、推理强度、沙箱和审批策略" width="48%" /></a>
 <a href="assets/screenshots/model-picker-role.png"><img src="assets/screenshots/model-picker-role.png" alt="正式插件的浅色角色模型弹窗，展示后端图标、跟随默认和自定义模型入口" width="48%" /></a>
 
-上图截自使用测试目录的正式插件。也可以下载[交互样稿](docs/design/model-config-picker.html)，在浏览器里用示例模型体验选择流程。
+上图截自使用测试目录的正式插件。后端标志随插件打包，来自 [LobeHub Icons](https://icons.lobehub.com/)。也可以下载[交互样稿](docs/design/model-config-picker.html)，在浏览器里用示例模型体验选择流程。
 
 ## 为什么比直接写脚本调外部 Agent 好用
 
