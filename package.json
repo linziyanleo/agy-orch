@@ -30,7 +30,10 @@
   },
   "files": [
     "bin/",
+    "plugin.json",
+    "assets/logo.png",
     "skills/agy-orch/",
+    "sidecars/agy_orch_panel/",
     "README.md",
     "README.zh-CN.md",
     "LICENSE"

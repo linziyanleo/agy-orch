@@ -1,0 +1,975 @@
+/**
+ * Phase 1: Cached reader & action adapter for agy-orch runs, JSONL events, diffs, and dispositions.
+ */
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+import { discoverBackends } from "../../skills/agy-orch/scripts/runtime/config.ts";
+import {
+  computeFindingCounts,
+  readStderrTail,
+} from "../../skills/agy-orch/scripts/runtime/disclosure.ts";
+import { canonicalizeCwd, getRunsDir } from "../../skills/agy-orch/scripts/runtime/paths.ts";
+import { cancelRun, disposeRun } from "../../skills/agy-orch/scripts/runtime/runner.ts";
+import { getUnresolvedBlockingFindings } from "../../skills/agy-orch/scripts/runtime/schema-validate.ts";
+import {
+  loadRun,
+  loadRunPacket,
+  loadTask,
+  refreshRunFreshness,
+  saveRun,
+} from "../../skills/agy-orch/scripts/runtime/store.ts";
+import {
+  asObject,
+  asText,
+  compactText,
+  formatSwarmPost,
+  inspectRunActivity,
+  summarizeEvent,
+} from "../../skills/agy-orch/scripts/runtime/swarm.ts";
+
+const execFileAsync = promisify(execFile);
+
+const MAX_EVENT_LINE_BYTES = 256 * 1024;
+const MAX_CACHED_EVENTS = 1500;
+const MAX_DIFF_CHARS = 120_000;
+const SCAN_THROTTLE_MS = 250;
+
+export function normalizeWorkspaceUris(raw) {
+  const list = Array.isArray(raw)
+    ? raw
+    : typeof raw === "string" && raw.trim()
+      ? raw.split(",").map((s) => s.trim()).filter(Boolean)
+      : [];
+  const roots = [];
+  const seen = new Set();
+  for (const item of list) {
+    if (typeof item !== "string" || !item.trim()) continue;
+    let fsPath = item.trim();
+    if (fsPath.startsWith("file://")) {
+      try {
+        fsPath = fileURLToPath(fsPath);
+      } catch {
+        continue;
+      }
+    }
+    if (!path.isAbsolute(fsPath)) continue;
+    const canon = canonicalizeCwd(fsPath);
+    if (!seen.has(canon)) {
+      seen.add(canon);
+      roots.push(canon);
+    }
+  }
+  return roots;
+}
+
+function isWithinDir(rootDir, targetDir) {
+  if (!rootDir || !targetDir) return false;
+  const rel = path.relative(rootDir, targetDir);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function resolveMatchSource(run, conversationId, workspaceRoots) {
+  if (conversationId && run.conversation_id) {
+    if (run.conversation_id === conversationId) return "conversation";
+    return "other_conversation";
+  }
+  if (workspaceRoots.length > 0) {
+    const runCwd = canonicalizeCwd(run.cwd);
+    const effCwd = canonicalizeCwd(run.effective_cwd);
+    for (const root of workspaceRoots) {
+      if (isWithinDir(root, runCwd) || isWithinDir(root, effCwd)) {
+        return "workspace";
+      }
+    }
+  }
+  return "global";
+}
+
+function normalizeJsonlEvent(event, seq) {
+  const type = asText(event.type) ?? "event";
+  const item = asObject(event.item);
+  const rawItemType = asText(item?.type);
+  const summary = compactText(summarizeEvent(event, item), 220);
+
+  let itemType = "system";
+  if (rawItemType === "reasoning") itemType = "reasoning";
+  else if (rawItemType === "command_execution") itemType = "command_execution";
+  else if (rawItemType === "file_change") itemType = "file_change";
+  else if (rawItemType === "mcp_tool_call") itemType = "mcp_tool_call";
+  else if (rawItemType === "agent_message") itemType = "agent_message";
+  else if (rawItemType === "web_search") itemType = "web_search";
+  else if (rawItemType === "error" || type === "error" || type === "turn.failed") itemType = "error";
+
+  let status = "completed";
+  if (type === "item.started" || type === "turn.started" || item?.status === "in_progress") {
+    status = "running";
+  } else if (
+    itemType === "error" ||
+    item?.status === "failed" ||
+    (typeof item?.exit_code === "number" && item.exit_code !== 0)
+  ) {
+    status = "failed";
+  }
+
+  const normalized = {
+    seq,
+    timestamp: asText(event.timestamp) ?? asText(event.at) ?? null,
+    eventType: type,
+    itemType,
+    status,
+    title: summary,
+    summary,
+    durationMs: typeof item?.duration_ms === "number" ? item.duration_ms : null,
+  };
+
+  if (itemType === "command_execution" && item) {
+    const output =
+      typeof item.aggregated_output === "string"
+        ? item.aggregated_output
+        : typeof item.output === "string"
+          ? item.output
+          : "";
+    const lines = output ? output.split("\n") : [];
+    const tailLines = lines.slice(-60);
+    normalized.command = {
+      cmd: asText(item.command) ?? "",
+      exitCode: typeof item.exit_code === "number" ? item.exit_code : null,
+      outputTail: tailLines.join("\n").slice(-16_000),
+      outputLineCount: lines.length,
+    };
+    normalized.title = normalized.command.cmd || "Command execution";
+  } else if (itemType === "file_change" && item) {
+    const changes = Array.isArray(item.changes) ? item.changes : [];
+    normalized.fileChanges = changes
+      .map((c) => asObject(c))
+      .filter(Boolean)
+      .map((c) => ({
+        path: asText(c.path) ?? "unknown",
+        kind:
+          c.kind === "add" || c.kind === "added"
+            ? "added"
+            : c.kind === "delete" || c.kind === "deleted"
+              ? "deleted"
+              : "modified",
+      }));
+  } else if (itemType === "mcp_tool_call" && item) {
+    normalized.mcpCall = {
+      server: asText(item.server) ?? "",
+      tool: asText(item.tool) ?? "",
+      argsPreview: item.arguments !== undefined ? compactText(JSON.stringify(item.arguments), 400) : undefined,
+      resultPreview: item.result !== undefined ? compactText(JSON.stringify(item.result), 400) : undefined,
+    };
+  } else if (itemType === "agent_message" && item) {
+    normalized.text = typeof item.text === "string" ? item.text.slice(0, 24_000) : "";
+  } else if (itemType === "reasoning" && item) {
+    normalized.text = typeof item.text === "string" ? item.text.slice(0, 12_000) : "";
+  } else if (itemType === "error") {
+    normalized.text =
+      asText(item?.message) ??
+      asText(event.message) ??
+      asText(asObject(event.error)?.message) ??
+      asText(event.error) ??
+      summary;
+  } else if (typeof event.text === "string" || typeof event.result === "string") {
+    normalized.text = String(event.text ?? event.result).slice(0, 12_000);
+  }
+
+  return normalized;
+}
+
+function deriveGoalTitle(run, packetCache) {
+  let packet = packetCache.get(run.run_id);
+  if (packet === undefined) {
+    packet = loadRunPacket(run.run_id);
+    if (!packet) {
+      const task = loadTask(run.task_id);
+      packet = task?.latest_packet ?? null;
+    }
+    packetCache.set(run.run_id, packet);
+    if (packetCache.size > 300) {
+      packetCache.delete(packetCache.keys().next().value);
+    }
+  }
+  if (packet?.goal) return compactText(packet.goal, 120);
+  if (packet?.original_request) return compactText(packet.original_request, 120);
+  if (run.command === "dispatch" && run.prompt_path && fs.existsSync(run.prompt_path)) {
+    try {
+      const raw = fs.readFileSync(run.prompt_path, "utf8");
+      const firstLine = raw
+        .split("\n")
+        .map((l) => l.trim())
+        .find((l) => l.length > 0);
+      if (firstLine) return compactText(firstLine, 120);
+    } catch {
+      // ignore
+    }
+  }
+  return run.task_id;
+}
+
+function buildReviewFindingsVM(run) {
+  if (!run.parsed_output || !("findings" in run.parsed_output)) return [];
+  const findings = run.parsed_output.findings || [];
+  const dispById = new Map();
+  for (const d of run.dispositions || []) {
+    dispById.set(d.finding_id, d);
+  }
+  const unresolvedSet = new Set(getUnresolvedBlockingFindings(findings, run.dispositions || []));
+  return findings.map((f) => {
+    const disp = dispById.get(f.id) ?? null;
+    return {
+      id: f.id,
+      category: f.category,
+      blocking: Boolean(f.blocking),
+      unresolvedBlocking: unresolvedSet.has(f),
+      title: f.title,
+      evidence: f.evidence,
+      trigger: f.trigger,
+      impact: f.impact,
+      minimalFix: f.minimal_fix,
+      files: Array.isArray(f.files) ? f.files : [],
+      ...(f.insufficient_evidence ? { insufficientEvidence: true } : {}),
+      ...(f.missing_fields?.length ? { missingFields: f.missing_fields } : {}),
+      disposition: disp
+        ? {
+            action: disp.action,
+            reason: disp.reason,
+            counterEvidence: disp.counter_evidence,
+            accepted: disp.accepted,
+            blockingAfter: disp.blocking_after,
+            note: disp.note,
+          }
+        : null,
+    };
+  });
+}
+
+function parseNumstatMap(raw) {
+  const map = new Map();
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    const parts = line.split("\t");
+    if (parts.length < 3) continue;
+    const add = parts[0] === "-" ? null : Number(parts[0]);
+    const del = parts[1] === "-" ? null : Number(parts[1]);
+    const file = parts.slice(2).join("\t").trim();
+    map.set(file, {
+      additions: Number.isFinite(add) ? add : null,
+      deletions: Number.isFinite(del) ? del : null,
+    });
+  }
+  return map;
+}
+
+async function getGitDiffStats(cwd) {
+  if (!cwd || !fs.existsSync(cwd)) return { statusMap: new Map(), numstatMap: new Map() };
+  try {
+    const [statusOut, diffOut] = await Promise.all([
+      execFileAsync("git", ["status", "--porcelain=v1", "-uall"], {
+        cwd,
+        timeout: 4000,
+        maxBuffer: 2 * 1024 * 1024,
+      }).catch(() => ({ stdout: "" })),
+      execFileAsync("git", ["diff", "--numstat", "HEAD"], {
+        cwd,
+        timeout: 4000,
+        maxBuffer: 2 * 1024 * 1024,
+      }).catch(() =>
+        execFileAsync("git", ["diff", "--numstat"], {
+          cwd,
+          timeout: 4000,
+          maxBuffer: 2 * 1024 * 1024,
+        }).catch(() => ({ stdout: "" }))
+      ),
+    ]);
+    const statusMap = new Map();
+    for (const line of String(statusOut.stdout || "").split("\n")) {
+      if (line.length < 4) continue;
+      const xy = line.slice(0, 2).trim() || "M";
+      const file = line.slice(3).trim();
+      statusMap.set(file, xy);
+    }
+    const numstatMap = parseNumstatMap(String(diffOut.stdout || ""));
+    return { statusMap, numstatMap };
+  } catch {
+    return { statusMap: new Map(), numstatMap: new Map() };
+  }
+}
+
+export class RunStore {
+  #runFileCache = new Map(); // filename -> { dev, ino, mtimeMs, size, record }
+  #packetCache = new Map(); // runId -> packet | null
+  #eventLogCache = new Map(); // runId -> { path, dev, ino, offset, remainder: Buffer, seq, items: [], truncated }
+  #lastScanAt = 0;
+  #cachedRuns = [];
+  #changeListeners = new Set();
+
+  onChange(fn) {
+    this.#changeListeners.add(fn);
+    return () => this.#changeListeners.delete(fn);
+  }
+
+  #notifyChange() {
+    for (const fn of this.#changeListeners) {
+      try {
+        fn();
+      } catch {
+        // ignore listener failure
+      }
+    }
+  }
+
+  #scanAllRuns(force = false) {
+    const now = Date.now();
+    if (!force && now - this.#lastScanAt < SCAN_THROTTLE_MS && this.#cachedRuns.length > 0) {
+      return this.#cachedRuns;
+    }
+    this.#lastScanAt = now;
+    const runsDir = getRunsDir();
+    if (!fs.existsSync(runsDir)) {
+      this.#cachedRuns = [];
+      return [];
+    }
+
+    let entries;
+    try {
+      entries = fs.readdirSync(runsDir, { withFileTypes: true });
+    } catch {
+      return this.#cachedRuns;
+    }
+
+    const activeFiles = new Set();
+    const records = [];
+
+    for (const entry of entries) {
+      if (
+        !entry.isFile() ||
+        !entry.name.endsWith(".json") ||
+        entry.name.endsWith(".last.json") ||
+        entry.name.endsWith(".worker.json") ||
+        entry.name.endsWith(".packet.json")
+      ) {
+        continue;
+      }
+      const fullPath = path.join(runsDir, entry.name);
+      let st;
+      try {
+        st = fs.lstatSync(fullPath);
+        if (!st.isFile() || st.isSymbolicLink()) continue;
+      } catch {
+        continue;
+      }
+      activeFiles.add(entry.name);
+      const cached = this.#runFileCache.get(entry.name);
+      if (
+        cached &&
+        cached.dev === st.dev &&
+        cached.ino === st.ino &&
+        cached.mtimeMs === st.mtimeMs &&
+        cached.size === st.size
+      ) {
+        records.push(cached.record);
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(fs.readFileSync(fullPath, "utf8"));
+        if (!parsed || typeof parsed.run_id !== "string" || typeof parsed.started_at !== "string") {
+          continue;
+        }
+        this.#runFileCache.set(entry.name, {
+          dev: st.dev,
+          ino: st.ino,
+          mtimeMs: st.mtimeMs,
+          size: st.size,
+          record: parsed,
+        });
+        records.push(parsed);
+      } catch {
+        if (cached) records.push(cached.record);
+      }
+    }
+
+    for (const key of this.#runFileCache.keys()) {
+      if (!activeFiles.has(key)) this.#runFileCache.delete(key);
+    }
+
+    records.sort((a, b) => b.started_at.localeCompare(a.started_at));
+    this.#cachedRuns = records;
+    return records;
+  }
+
+  #readRunEventsIncremental(run) {
+    const runsDir = getRunsDir();
+    const expectedPath = path.join(runsDir, `${run.run_id}.events.jsonl`);
+    const targetPath =
+      run.raw_events_path && path.resolve(run.raw_events_path) === path.resolve(expectedPath)
+        ? expectedPath
+        : expectedPath;
+
+    let st;
+    try {
+      st = fs.lstatSync(targetPath);
+      if (!st.isFile() || st.isSymbolicLink()) {
+        return { cursor: 0, truncated: false, totalCount: 0, items: [] };
+      }
+    } catch {
+      return { cursor: 0, truncated: false, totalCount: 0, items: [] };
+    }
+
+    let state = this.#eventLogCache.get(run.run_id);
+    const needReset =
+      !state ||
+      state.path !== targetPath ||
+      state.dev !== st.dev ||
+      state.ino !== st.ino ||
+      st.size < state.offset;
+
+    if (needReset) {
+      state = {
+        path: targetPath,
+        dev: st.dev,
+        ino: st.ino,
+        offset: 0,
+        remainder: Buffer.alloc(0),
+        seq: 0,
+        totalCount: 0,
+        items: [],
+        truncated: false,
+      };
+      // Cold start on huge log: start from last 512 KiB
+      const COLD_TAIL_BYTES = 512 * 1024;
+      if (st.size > COLD_TAIL_BYTES) {
+        state.offset = st.size - COLD_TAIL_BYTES;
+        state.truncated = true;
+      }
+      this.#eventLogCache.set(run.run_id, state);
+      if (this.#eventLogCache.size > 64) {
+        this.#eventLogCache.delete(this.#eventLogCache.keys().next().value);
+      }
+    }
+
+    if (st.size > state.offset) {
+      const toRead = Math.min(st.size - state.offset, 1024 * 1024);
+      const buf = Buffer.alloc(toRead);
+      let bytesRead = 0;
+      const fd = fs.openSync(targetPath, "r");
+      try {
+        bytesRead = fs.readSync(fd, buf, 0, toRead, state.offset);
+      } finally {
+        fs.closeSync(fd);
+      }
+      const chunk = buf.subarray(0, bytesRead);
+      let combined = state.remainder.length > 0 ? Buffer.concat([state.remainder, chunk]) : chunk;
+
+      // If we cold-jumped into middle of file, discard first partial line
+      if (needReset && state.truncated) {
+        const nl = combined.indexOf(0x0a);
+        if (nl >= 0) {
+          combined = combined.subarray(nl + 1);
+        } else {
+          combined = Buffer.alloc(0);
+        }
+      }
+
+      let startIdx = 0;
+      while (true) {
+        const nl = combined.indexOf(0x0a, startIdx);
+        if (nl === -1) break;
+        const lineBuf = combined.subarray(startIdx, nl);
+        startIdx = nl + 1;
+        this.#ingestLine(state, lineBuf);
+      }
+
+      const leftover = combined.subarray(startIdx);
+      if (leftover.length > MAX_EVENT_LINE_BYTES) {
+        state.remainder = Buffer.alloc(0);
+        state.seq += 1;
+        state.totalCount += 1;
+        state.items.push({
+          seq: state.seq,
+          timestamp: null,
+          eventType: "truncated",
+          itemType: "system",
+          status: "completed",
+          title: "Oversized JSONL event line skipped",
+          summary: "Oversized JSONL event line skipped",
+        });
+      } else {
+        state.remainder = Buffer.from(leftover);
+      }
+      state.offset += bytesRead;
+
+      // If terminal run has a final complete JSON line without trailing LF
+      if (run.execution_status !== "running" && state.offset >= st.size && state.remainder.length > 0) {
+        const trimmed = state.remainder.toString("utf8").trim();
+        if (trimmed) {
+          try {
+            const parsed = JSON.parse(trimmed);
+            if (asObject(parsed)) {
+              state.seq += 1;
+              state.totalCount += 1;
+              state.items.push(normalizeJsonlEvent(parsed, state.seq));
+              state.remainder = Buffer.alloc(0);
+            }
+          } catch {
+            // keep as partial
+          }
+        }
+      }
+
+      if (state.items.length > MAX_CACHED_EVENTS) {
+        state.items = state.items.slice(-MAX_CACHED_EVENTS);
+        state.truncated = true;
+      }
+    }
+
+    return {
+      cursor: state.seq,
+      truncated: state.truncated,
+      totalCount: state.totalCount,
+      items: state.items,
+    };
+  }
+
+  #ingestLine(state, lineBuf) {
+    if (lineBuf.length === 0) return;
+    if (lineBuf.length > MAX_EVENT_LINE_BYTES) {
+      state.seq += 1;
+      state.totalCount += 1;
+      state.items.push({
+        seq: state.seq,
+        timestamp: null,
+        eventType: "truncated",
+        itemType: "system",
+        status: "completed",
+        title: `Oversized event (${Math.round(lineBuf.length / 1024)} KiB) skipped`,
+        summary: `Oversized event (${Math.round(lineBuf.length / 1024)} KiB) skipped`,
+      });
+      return;
+    }
+    const text = lineBuf.toString("utf8").trim();
+    if (!text) return;
+    try {
+      const obj = JSON.parse(text);
+      if (asObject(obj)) {
+        state.seq += 1;
+        state.totalCount += 1;
+        state.items.push(normalizeJsonlEvent(obj, state.seq));
+      }
+    } catch {
+      // ignore torn/non-JSON line
+    }
+  }
+
+  #toListItem(run, matchSource, linkedThreadsByRunId) {
+    const findingCounts =
+      run.parsed_output && "findings" in run.parsed_output
+        ? computeFindingCounts(run.parsed_output, run.dispositions || [])
+        : undefined;
+    const liveActivity =
+      run.execution_status === "running"
+        ? inspectRunActivity(run.raw_events_path)
+        : null;
+    const canTakeover =
+      run.backend === "codex" &&
+      Boolean(run.backend_session_id) &&
+      run.execution_status !== "running";
+    const linkedThreadId = linkedThreadsByRunId?.get(run.run_id) ?? null;
+
+    return {
+      runId: run.run_id,
+      taskId: run.task_id,
+      conversationId: run.conversation_id ?? null,
+      matchSource: matchSource === "other_conversation" ? "global" : matchSource,
+      command: run.command,
+      role: run.role,
+      backend: run.backend,
+      model: run.model,
+      effort: run.effort,
+      sandbox: run.sandbox,
+      round: run.round,
+      maxRounds: run.max_rounds,
+      goalTitle: deriveGoalTitle(run, this.#packetCache),
+      cwd: run.cwd,
+      effectiveCwd: run.effective_cwd,
+      worktreePath: run.worktree_path,
+      executionStatus: run.execution_status,
+      acceptanceStatus: run.acceptance_status,
+      freshnessStatus: run.freshness_status,
+      boundaryViolation: run.boundary_violation,
+      verdictValid: run.verdict_valid,
+      backendSessionId: run.backend_session_id,
+      canTakeover,
+      linkedThreadId,
+      changedFilesCount: Array.isArray(run.changed_files) ? run.changed_files.length : 0,
+      ...(findingCounts
+        ? {
+            findingCounts: {
+              total: findingCounts.total,
+              blocking: findingCounts.blocking,
+              unresolvedBlocking: findingCounts.unresolved_blocking,
+            },
+          }
+        : {}),
+      liveActivity: liveActivity
+        ? {
+            eventCount: liveActivity.event_count,
+            lastItemType: liveActivity.last_item_type,
+            summary: liveActivity.summary,
+            updatedAt: liveActivity.updated_at,
+          }
+        : null,
+      startedAt: run.started_at,
+      endedAt: run.ended_at,
+    };
+  }
+
+  listRuns({
+    scope = "workspace",
+    conversationId = "",
+    workspaceUris = [],
+    command = "",
+    status = "",
+    limit = 50,
+    linkedThreadsByRunId = null,
+    force = false,
+  } = {}) {
+    const all = this.#scanAllRuns(force);
+    const roots = normalizeWorkspaceUris(workspaceUris);
+    const maxItems = Math.max(1, Math.min(200, Number(limit) || 50));
+
+    const matched = [];
+    for (const run of all) {
+      const matchSource = resolveMatchSource(run, conversationId, roots);
+      if (scope === "conversation") {
+        // Show exact conversation matches, plus unassigned same-workspace runs as weak matches
+        if (matchSource !== "conversation" && matchSource !== "workspace") {
+          continue;
+        }
+      } else if (scope === "workspace") {
+        if (roots.length > 0 && matchSource !== "conversation" && matchSource !== "workspace") {
+          continue;
+        }
+      }
+      if (command && command !== "all" && run.command !== command) continue;
+      if (status && status !== "all" && run.execution_status !== status) continue;
+
+      matched.push(this.#toListItem(run, matchSource, linkedThreadsByRunId));
+      if (matched.length >= maxItems) break;
+    }
+
+    const digestInput = matched
+      .map(
+        (r) =>
+          `${r.runId}:${r.executionStatus}:${r.acceptanceStatus}:${r.freshnessStatus}:${r.findingCounts?.unresolvedBlocking ?? 0}:${r.liveActivity?.eventCount ?? 0}:${r.linkedThreadId ?? ""}`
+      )
+      .join("|");
+    const cursor = crypto.createHash("sha256").update(digestInput).digest("hex").slice(0, 16);
+
+    return { runs: matched, cursor };
+  }
+
+  getSummaryCounts({ conversationId = "", workspaceUris = [], linkedThreadsByRunId = null } = {}) {
+    const { runs, cursor } = this.listRuns({
+      scope: conversationId ? "conversation" : "workspace",
+      conversationId,
+      workspaceUris,
+      limit: 100,
+      linkedThreadsByRunId,
+    });
+    let runningSkillRunsCount = 0;
+    let unresolvedBlockingFindingsCount = 0;
+    let staleReviewsCount = 0;
+    for (const r of runs) {
+      if (r.executionStatus === "running") runningSkillRunsCount += 1;
+      if (r.findingCounts?.unresolvedBlocking) {
+        unresolvedBlockingFindingsCount += r.findingCounts.unresolvedBlocking;
+      }
+      if (r.freshnessStatus === "stale_by_code_change" || r.freshnessStatus === "invalid_boundary") {
+        staleReviewsCount += 1;
+      }
+    }
+    return {
+      runningSkillRunsCount,
+      unresolvedBlockingFindingsCount,
+      staleReviewsCount,
+      runsCursor: cursor,
+    };
+  }
+
+  async getRunDetail(
+    runId,
+    {
+      afterEventSeq = 0,
+      eventsLimit = 200,
+      includeStderr = true,
+      conversationId = "",
+      workspaceUris = [],
+      linkedThreadsByRunId = null,
+    } = {}
+  ) {
+    if (!runId || !/^[A-Za-z0-9._-]{3,128}$/.test(runId)) return null;
+    const run = loadRun(runId);
+    if (!run) return null;
+
+    const roots = normalizeWorkspaceUris(workspaceUris);
+    const matchSource = resolveMatchSource(run, conversationId, roots);
+    const listItem = this.#toListItem(run, matchSource, linkedThreadsByRunId);
+
+    const eventStream = this.#readRunEventsIncremental(run);
+    const afterSeqNum = Math.max(0, Number(afterEventSeq) || 0);
+    const limitNum = Math.max(1, Math.min(500, Number(eventsLimit) || 200));
+    const filteredEvents =
+      afterSeqNum > 0
+        ? eventStream.items.filter((e) => e.seq > afterSeqNum).slice(-limitNum)
+        : eventStream.items.slice(-limitNum);
+
+    const { statusMap, numstatMap } = await getGitDiffStats(run.effective_cwd);
+    const violationsSet = new Set(run.boundary_violations || []);
+    const changedFiles = (run.changed_files || []).map((filePath) => {
+      const stat = numstatMap.get(filePath);
+      return {
+        path: filePath,
+        status: statusMap.get(filePath) ?? "M",
+        additions: stat?.additions ?? null,
+        deletions: stat?.deletions ?? null,
+        inScope: !violationsSet.has(filePath),
+      };
+    });
+
+    let parsedOutput = null;
+    if (run.parsed_output) {
+      if ("findings" in run.parsed_output) {
+        parsedOutput = {
+          kind: "review",
+          verdict: run.parsed_output.verdict,
+          summary: run.parsed_output.summary,
+          findings: buildReviewFindingsVM(run),
+        };
+      } else if ("modified_files" in run.parsed_output) {
+        parsedOutput = {
+          kind: "delegate",
+          status: run.parsed_output.status,
+          summary: run.parsed_output.summary,
+          modifiedFiles: run.parsed_output.modified_files || [],
+          testsRun: run.parsed_output.tests_run || [],
+          openIssues: run.parsed_output.open_issues || [],
+        };
+      } else if ("text" in run.parsed_output) {
+        parsedOutput = {
+          kind: "dispatch",
+          text: run.parsed_output.text,
+        };
+      }
+    }
+
+    const stderrTail = includeStderr
+      ? (() => {
+          const tail = readStderrTail(run.stderr_path, 80);
+          return {
+            lineCount: tail.line_count,
+            lines: tail.lines,
+            truncated: tail.truncated,
+          };
+        })()
+      : undefined;
+
+    return {
+      ...listItem,
+      failureKind: run.failure_kind,
+      failureMessage: run.failure_message,
+      resumedFromSessionId: run.resumed_from_session_id,
+      preFingerprint: {
+        digest: run.pre_fingerprint?.digest ?? "",
+        head: run.pre_fingerprint?.head ?? "",
+        isGit: Boolean(run.pre_fingerprint?.is_git),
+        computedAt: run.pre_fingerprint?.computed_at ?? "",
+      },
+      postFingerprint: run.post_fingerprint
+        ? {
+            digest: run.post_fingerprint.digest,
+            head: run.post_fingerprint.head,
+            isGit: Boolean(run.post_fingerprint.is_git),
+            computedAt: run.post_fingerprint.computed_at,
+          }
+        : null,
+      boundaryViolations: run.boundary_violations || [],
+      changedFiles,
+      parsedOutput,
+      events: {
+        cursor: eventStream.cursor,
+        truncated: eventStream.truncated,
+        totalCount: eventStream.totalCount,
+        items: filteredEvents,
+      },
+      ...(stderrTail ? { stderrTail } : {}),
+    };
+  }
+
+  async getRunFileDiff(runId, relFile) {
+    if (!runId || !/^[A-Za-z0-9._-]{3,128}$/.test(runId)) {
+      return { ok: false, status: 400, error: "Invalid runId" };
+    }
+    const run = loadRun(runId);
+    if (!run) {
+      return { ok: false, status: 404, error: `Run '${runId}' not found` };
+    }
+    if (!relFile || typeof relFile !== "string" || relFile.includes("\0")) {
+      return { ok: false, status: 400, error: "Missing file parameter" };
+    }
+    const cwd = canonicalizeCwd(run.effective_cwd);
+    const resolved = path.resolve(cwd, relFile);
+    if (!isWithinDir(cwd, resolved)) {
+      return { ok: false, status: 403, error: "File path escapes run workspace" };
+    }
+
+    let unifiedDiff = "";
+    try {
+      const { stdout } = await execFileAsync("git", ["diff", "HEAD", "--", relFile], {
+        cwd,
+        timeout: 6000,
+        maxBuffer: 2 * 1024 * 1024,
+      });
+      unifiedDiff = String(stdout || "");
+    } catch {
+      try {
+        const { stdout } = await execFileAsync("git", ["diff", "--", relFile], {
+          cwd,
+          timeout: 6000,
+          maxBuffer: 2 * 1024 * 1024,
+        });
+        unifiedDiff = String(stdout || "");
+      } catch {
+        unifiedDiff = "";
+      }
+    }
+
+    // Untracked file fallback: show as added lines
+    if (!unifiedDiff.trim() && fs.existsSync(resolved)) {
+      try {
+        const st = fs.statSync(resolved);
+        if (st.isFile() && st.size <= 256 * 1024) {
+          const content = fs.readFileSync(resolved, "utf8");
+          const lines = content.split("\n");
+          unifiedDiff = [
+            `--- /dev/null`,
+            `+++ b/${relFile}`,
+            `@@ -0,0 +1,${lines.length} @@`,
+            ...lines.map((l) => `+${l}`),
+          ].join("\n");
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const truncated = unifiedDiff.length > MAX_DIFF_CHARS;
+    return {
+      ok: true,
+      file: relFile,
+      unifiedDiff: truncated ? `${unifiedDiff.slice(0, MAX_DIFF_CHARS)}\n... [diff truncated]` : unifiedDiff,
+      truncated,
+    };
+  }
+
+  async disposeRunById(runId, decisions, ctx = {}) {
+    if (!runId || !/^[A-Za-z0-9._-]{3,128}$/.test(runId)) {
+      return { ok: false, status: 400, error: "Invalid runId" };
+    }
+    if (!Array.isArray(decisions) || decisions.length === 0) {
+      return { ok: false, status: 400, error: "decisions must be a non-empty array" };
+    }
+    const res = disposeRun({ run_id: runId }, decisions);
+    if (!res.ok) {
+      return { ok: false, status: 400, error: res.error };
+    }
+    this.#scanAllRuns(true);
+    this.#notifyChange();
+    const detail = await this.getRunDetail(runId, ctx);
+    return {
+      ok: true,
+      run: detail,
+      unresolvedBlockingIds: res.unresolved_blocking_ids,
+    };
+  }
+
+  async checkFreshnessById(runId, ctx = {}) {
+    if (!runId || !/^[A-Za-z0-9._-]{3,128}$/.test(runId)) {
+      return { ok: false, status: 400, error: "Invalid runId" };
+    }
+    const run = loadRun(runId);
+    if (!run) {
+      return { ok: false, status: 404, error: `Run '${runId}' not found` };
+    }
+    refreshRunFreshness(run);
+    saveRun(run);
+    this.#scanAllRuns(true);
+    this.#notifyChange();
+    const detail = await this.getRunDetail(runId, ctx);
+    return { ok: true, run: detail };
+  }
+
+  async cancelRunById(runId, ctx = {}) {
+    if (!runId || !/^[A-Za-z0-9._-]{3,128}$/.test(runId)) {
+      return { ok: false, status: 400, error: "Invalid runId" };
+    }
+    const res = await cancelRun(runId);
+    if (!res.ok) {
+      return { ok: false, status: 404, error: res.error };
+    }
+    this.#scanAllRuns(true);
+    this.#notifyChange();
+    const detail = await this.getRunDetail(runId, ctx);
+    return {
+      ok: true,
+      run: detail,
+      killResult: res.kill_result
+        ? {
+            dead: res.kill_result.dead,
+            escalatedToSigkill: res.kill_result.escalated_to_sigkill,
+          }
+        : null,
+    };
+  }
+
+  buildShareMarkdown(runId) {
+    const run = loadRun(runId);
+    if (!run) return null;
+    const payload = formatSwarmPost(run);
+    const lines = [
+      `[agy-orch · ${run.command}] ${payload.post}`,
+      "",
+      `- **Run**: \`${run.run_id}\` (task \`${run.task_id}\`, backend \`${run.backend}\`${run.model ? ` · ${run.model}` : ""})`,
+      `- **目录**: \`${run.effective_cwd}\``,
+      `- **状态**: \`${run.execution_status}\` / 验收 \`${run.acceptance_status}\` / 新鲜度 \`${run.freshness_status}\``,
+    ];
+    if (run.changed_files?.length) {
+      lines.push(`- **改动文件 (${run.changed_files.length})**: ${run.changed_files.slice(0, 12).map((f) => `\`${f}\``).join(", ")}`);
+    }
+    if (run.dispositions?.length) {
+      lines.push("", "**Findings 裁决记录**：");
+      for (const d of run.dispositions) {
+        lines.push(`- \`${d.finding_id}\` → **${d.action}**${d.reason ? `：${d.reason}` : ""}`);
+      }
+    }
+    return lines.join("\n");
+  }
+
+  listBackends() {
+    try {
+      return discoverBackends().map((b) => ({
+        name: b.name,
+        displayName: b.display_name,
+        available: b.available,
+        canResume: Boolean(b.capabilities?.resume),
+      }));
+    } catch {
+      return [];
+    }
+  }
+}
