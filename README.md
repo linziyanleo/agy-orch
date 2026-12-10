@@ -42,15 +42,18 @@ The screenshot shows the plugin with test data. In a narrow pane, a task opens o
 
 New Codex conversations use defaults from the local app-server. Use Steer to add instructions while a turn is running, or interrupt the turn. Each conversation keeps its own message draft while the panel is open. Before sending a run summary or reply back to the host conversation, select the sections to share, edit the text and preview the message.
 
-### Model picker design sample
+### Choosing a model and runtime settings
 
-The screenshots below show an interactive prototype with an example catalog. Open the [HTML sample](docs/design/model-config-picker.html) locally to try it. The installed panel currently uses its configuration selectors and reads available Codex models from the local app-server.
+In Codex Chat or New Conversation, click the button showing the model and reasoning effort. Search the local Codex catalog by name or ID, or star a model to find it again. Use the arrow keys and Enter to select a model, then choose its reasoning effort, service tier, sandbox and approval policy.
 
-- **Codex Chat** lets you search by model name or ID, mark favorites and choose a supported reasoning effort. Service tier, sandbox and approval policy are in the same panel. Apply keeps the selection for the sample conversation. Cancel discards the edit.
-- **Reviewer** adds backend selection, inherited defaults and custom model IDs. Changes apply to the example role draft.
+- For a new conversation, select Apply to return to setup. Check the directory and worktree option before creating the conversation.
+- In an existing conversation, Apply sets the configuration for its next turn. Escape or Cancel discards the edit.
+- In workbench role settings or the host’s Settings → Models card, use the backend icons to switch catalogs, inherit a default or enter a custom model ID. Apply to role updates the draft. Select Save when the role’s model, prompt and runtime settings are ready.
 
-<a href="assets/screenshots/model-picker-chat.png"><img src="assets/screenshots/model-picker-chat.png" alt="Chat picker prototype in dark mode with reasoning effort, sandbox and approval choices" width="48%" /></a>
-<a href="assets/screenshots/model-picker-role.png"><img src="assets/screenshots/model-picker-role.png" alt="Reviewer picker prototype in light mode with backend icons, inherited defaults and a custom model option" width="48%" /></a>
+<a href="assets/screenshots/model-picker-chat.png"><img src="assets/screenshots/model-picker-chat.png" alt="Dark chat model dialog showing reasoning effort, sandbox and approval options in the plugin" width="48%" /></a>
+<a href="assets/screenshots/model-picker-role.png"><img src="assets/screenshots/model-picker-role.png" alt="Light role model dialog showing backend icons, inherited defaults and a custom model ID in the plugin" width="48%" /></a>
+
+The screenshots show the plugin with a test catalog. To try the interaction with example models, download and open the [standalone HTML sample](docs/design/model-config-picker.html).
 
 ## Why agy-orch works better than a shell wrapper
 

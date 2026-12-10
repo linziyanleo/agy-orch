@@ -44,15 +44,18 @@ Antigravity 擅长界面、需求梳理和与你对齐方向，引入一个干�
 
 新建 Codex 对话会读取本机 app-server 的默认配置。运行中可以插话补充要求，也可以中止当前轮次。在面板内切换对话，各自的输入草稿会保留。把任务摘要或回复发回主对话前，可以勾选要分享的段落、编辑内容，并预览最终发送的文本。
 
-### 模型选择器交互样稿
+### 选择模型和运行参数
 
-下面两张图来自使用示例模型目录的交互样稿。下载 [HTML 样稿](docs/design/model-config-picker.html) 后可以在本地浏览器试用。当前安装版仍使用配置选择器，Codex 模型列表来自本机 app-server。
+在 Codex 对话或「新建会话」里，点击显示模型名和推理强度的按钮。弹窗可以按名称或 ID 搜索本机 Codex 目录，点击星标收藏模型。用方向键和 Enter 选中模型后，可以直接点选推理强度、服务档位、沙箱和审批策略。
 
-- **Codex 对话**支持按模型名或 ID 搜索、收藏，以及选择当前模型支持的推理强度。同一面板里可以调整服务档位、沙箱和审批策略。「应用」保留本次示例配置，「取消」放弃修改。
-- **Reviewer 角色**可以通过图标切换后端，选择跟随后端默认值，或填写自定义模型 ID。修改会进入示例角色草稿。
+- 新建会话时，点「应用」返回创建窗口，确认目录和工作树后再创建。
+- 在已有对话里，「应用」会为当前对话的下一轮保存选择。Esc 或「取消」放弃这次编辑。
+- 在工作台的角色设置或宿主「系统设置 → 模型配置」里，可以用图标切换后端，选择跟随默认值或输入自定义模型 ID。点「应用到角色」后，还可以继续编辑提示词和运行参数，最后点「保存」写入角色配置。
 
-<a href="assets/screenshots/model-picker-chat.png"><img src="assets/screenshots/model-picker-chat.png" alt="深色对话选择器样稿，展示推理强度、沙箱和审批策略" width="48%" /></a>
-<a href="assets/screenshots/model-picker-role.png"><img src="assets/screenshots/model-picker-role.png" alt="浅色 Reviewer 选择器样稿，展示后端图标、跟随默认和自定义模型入口" width="48%" /></a>
+<a href="assets/screenshots/model-picker-chat.png"><img src="assets/screenshots/model-picker-chat.png" alt="正式插件的深色对话模型弹窗，展示已选模型、推理强度、沙箱和审批策略" width="48%" /></a>
+<a href="assets/screenshots/model-picker-role.png"><img src="assets/screenshots/model-picker-role.png" alt="正式插件的浅色角色模型弹窗，展示后端图标、跟随默认和自定义模型入口" width="48%" /></a>
+
+上图截自使用测试目录的正式插件。也可以下载[交互样稿](docs/design/model-config-picker.html)，在浏览器里用示例模型体验选择流程。
 
 ## 为什么比直接写脚本调外部 Agent 好用
 
