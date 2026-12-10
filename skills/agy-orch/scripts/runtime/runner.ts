@@ -1311,7 +1311,7 @@ export async function steerRun(opts: SteerRunOptions): Promise<{
 }
 
 export function disposeRun(
-  opts: { run_id?: string; task_id?: string },
+  opts: { run_id?: string; task_id?: string; mergeExisting?: boolean },
   decisions: FindingDispositionInput[]
 ):
   | {
@@ -1326,11 +1326,17 @@ export function disposeRun(
   }
 
   refreshRunFreshness(run);
-  const result = applyDispositions(run, decisions);
+  // The panel saves one finding at a time. CLI callers can still replace the full decision set.
+  const inputs = opts.mergeExisting ? [...(run.dispositions || []), ...decisions] : decisions;
+  const result = applyDispositions(run, inputs);
   if (!result.ok) {
     return { ok: false, error: result.errors.join("; ") };
   }
 
+  const history = run.disposition_history ?? (run.dispositions || []).map(d => ({ ...d, recorded_at: null }));
+  const changedIds = new Set(decisions.map(d => d.finding_id));
+  const recordedAt = new Date().toISOString();
+  run.disposition_history = [...history, ...result.dispositions.filter(d => changedIds.has(d.finding_id)).map(d => ({ ...d, recorded_at: recordedAt }))];
   run.dispositions = result.dispositions;
   run.acceptance_status = result.acceptance_status;
   saveRun(run);

@@ -581,18 +581,18 @@ export function createApiHandler({
         }
 
         if (sub === "share-preview" && method === "GET") {
-          const markdown = runStore.buildShareMarkdown(runId);
-          if (!markdown) {
+          const preview = runStore.buildSharePreview(runId);
+          if (!preview) {
             sendJson(res, 404, { error: `Run '${runId}' not found` });
             return true;
           }
-          sendJson(res, 200, { markdown });
+          sendJson(res, 200, preview);
           return true;
         }
 
         if (sub === "dispose" && method === "POST") {
           const body = await readJsonBody(req);
-          const out = await runStore.disposeRunById(runId, body.decisions, ctx);
+          const out = await runStore.disposeRunById(runId, body.decisions, ctx, body.mode === "update");
           if (!out.ok) {
             sendJson(res, out.status || 400, { error: out.error });
             return true;

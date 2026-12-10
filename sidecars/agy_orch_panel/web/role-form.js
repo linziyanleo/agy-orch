@@ -128,10 +128,11 @@
     return { ...d };
   }
 
-  function mountRoleForm(container, api, { showLimits = false, lang: initialLang } = {}) {
+  function mountRoleForm(container, api, { showLimits = false, roleOverview = false, lang: initialLang } = {}) {
     const i18n = getI18n();
     let currentLang = i18n.normalizeLang(initialLang) || i18n.detectInitialLang();
     let selectedRoleId = "reviewer";
+    let editingRole = false;
     let addFormOpen = false;
     let pendingDeleteRole = null;
     let lastData = null;
@@ -149,6 +150,11 @@
     const root = container.attachShadow({ mode: "closed" });
     el(root, "style", {
       text: `
+        [hidden] { display:none !important; }
+        .role-index { display:grid; width:100%; gap:0; border-top:1px solid var(--rf-line); }
+        .role-index button.role-pill { display:grid; grid-template-columns:minmax(80px,1fr) minmax(0,2fr) 16px; gap:8px; align-items:center; text-align:left; padding:10px 8px; min-height:44px; border:0; border-bottom:1px solid var(--rf-line); border-radius:0; color:inherit; background:transparent; }
+        .role-index button.role-pill:hover { background:var(--rf-hover); }
+        .role-index small { color:var(--rf-muted); overflow-wrap:anywhere; }
         :host {
           display: block;
           color: inherit;
@@ -742,6 +748,7 @@
           });
           lastData = updated;
           selectedRoleId = name;
+          editingRole = true;
           addFormOpen = false;
           pendingDeleteRole = null;
           saving = false;
@@ -826,18 +833,30 @@
 
       // Top role tab bar + Add Role button
       const roleBar = el(form, "div", { className: "role-bar" });
-      const pillBar = el(roleBar, "div", { className: "role-pills", attrs: { role: "tablist" } });
+      const overview = roleOverview && !editingRole;
+      if(roleOverview && editingRole) {
+        const back = el(roleBar,"button",{text: "‹ " + tr("backRoles"),attrs:{type:"button"}});
+        back.onclick=()=>{editingRole=false;renderCurrent();};
+      }
+      const pillBar = el(roleBar, "div", { className: overview ? "role-index" : "role-pills", attrs: { role: overview ? "group" : "tablist" } });
+      if(roleOverview && editingRole) pillBar.hidden=true;
       const pillEls = new Map();
       for (const id of roleIds) {
         const info = data.roles[id];
         const isActive = id === selectedRoleId;
+        const draft=drafts.get(id);
         const pill = el(pillBar, "button", {
           className: `role-pill ${isActive ? "active" : ""} ${info?.builtin ? "" : "custom-role"}`.trim(),
-          attrs: { type: "button", role: "tab", "aria-selected": isActive ? "true" : "false" },
+          attrs: overview ? {type:"button"} : { type: "button", role: "tab", "aria-selected": isActive ? "true" : "false" },
         });
-        el(pill, "span", { className: "role-dot" });
+        if(!overview) el(pill, "span", { className: "role-dot" });
         el(pill, "span", { text: roleLabel(id) });
+        if(overview) {
+          el(pill,"small",{text:[draft?.backend,draft?.model,draft?.effort].filter(Boolean).join(" · ")});
+          el(pill,"span",{text:"›",attrs:{"aria-hidden":"true"}});
+        }
         pill.onclick = () => {
+          editingRole = true;
           selectedRoleId = id;
           pendingDeleteRole = null;
           renderCurrent();
@@ -857,6 +876,7 @@
       };
 
       renderAddRoleCard(form, data);
+      if(overview) return pillEls;
 
       const roleData = data.roles[selectedRoleId];
       const draft = drafts.get(selectedRoleId);

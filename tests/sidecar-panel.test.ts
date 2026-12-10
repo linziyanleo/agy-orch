@@ -179,6 +179,9 @@ rl.on("line", (line) => {
     return;
   }
   if (method === "turn/start") {
+    if (params.input?.[0]?.text === "NEED_APPROVAL please run tests" && params.sandboxPolicy?.type !== "workspaceWrite") {
+      send({ id, error: { code: -32602, message: "Expected the selected sandbox policy" } }); return;
+    }
     const turnId = "turn_" + turnSeq++;
     const text = params.input?.[0]?.text || "";
     send({ id, result: { turn: { id: turnId, status: "inProgress" } } });
@@ -324,6 +327,7 @@ test("sidecar panel: auth, Phase 1 runs/events/diff/dispose, and Phase 2 app-ser
           minimal_fix: "Restore v = 1 or update callers",
           files: ["app.ts"],
         },
+        { id: "F2", category: "optional_polish", blocking: false, title: "Improve the label", evidence: "app.ts:1", trigger: "Read the label", impact: "Clarity", minimal_fix: "Rename the label", files: [] },
       ],
     },
     dispositions: [],
@@ -423,7 +427,7 @@ test("sidecar panel: auth, Phase 1 runs/events/diff/dispose, and Phase 2 app-ser
   assert.equal(detailRes.status, 200);
   const detail = (await detailRes.json()) as { events: { items: unknown[] }; parsedOutput: { findings: unknown[] } };
   assert.equal(detail.events.items.length, 3);
-  assert.equal(detail.parsedOutput.findings.length, 1);
+  assert.equal(detail.parsedOutput.findings.length, 2);
 
   const diffRes = await fetch(`${base}/api/runs/${runId}/diff?file=app.ts`, { headers: authHeaders });
   assert.equal(diffRes.status, 200);
@@ -443,6 +447,26 @@ test("sidecar panel: auth, Phase 1 runs/events/diff/dispose, and Phase 2 app-ser
   assert.equal(disposeRes.status, 200);
   const disposed = (await disposeRes.json()) as { unresolvedBlockingIds: string[] };
   assert.deepEqual(disposed.unresolvedBlockingIds, []);
+
+  // A second card saves independently and leaves the earlier finding resolved.
+  const updateFinding = async (finding_id: string, action: string, reason: string) => {
+    const response = await fetch(`${base}/api/runs/${runId}/dispose`, {
+      method: "POST", headers: authHeaders,
+      body: JSON.stringify({ mode: "update", decisions: [{ finding_id, action, reason }] }),
+    });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  await updateFinding("F2", "defer", "After the version fix");
+  const revised = await updateFinding("F2", "accept", "Label updated");
+  const [first, second] = revised.run.parsedOutput.findings;
+  assert.equal(first.disposition.action, "minimal_fix");
+  assert.equal(first.history.length, 1);
+  assert.deepEqual(second.history.map((d: { action: string }) => d.action), ["defer", "accept"]);
+  assert.deepEqual(revised.unresolvedBlockingIds, []);
+  const preview = await (await fetch(`${base}/api/runs/${runId}/share-preview`, {headers: authHeaders})).json();
+  assert.deepEqual(preview.sections.map((s: { key: string }) => s.key), ["shareIntro", "shareContext", "shareFiles", "shareDecisions"]);
+  assert.equal(preview.markdown, preview.sections.map((s: { markdown: string }) => s.markdown).join("\n\n"));
 
   // 3. Phase 1 -> Phase 2 Takeover (`resume-from-run`)
   const takeoverRes = await fetch(`${base}/api/codex/threads/resume-from-run`, {
@@ -471,9 +495,13 @@ test("sidecar panel: auth, Phase 1 runs/events/diff/dispose, and Phase 2 app-ser
   const turnRes = await fetch(`${base}/api/codex/threads/${threadId}/turns`, {
     method: "POST",
     headers: authHeaders,
-    body: JSON.stringify({ text: "NEED_APPROVAL please run tests" }),
+    body: JSON.stringify({ text: "NEED_APPROVAL please run tests", sandbox: "workspace-write" }),
   });
   assert.equal(turnRes.status, 200);
+  const lockFiles = () => fs.readdirSync(path.join(stateDir, "locks")).filter(name => name.endsWith(".writer.lock"));
+  const held = JSON.parse(fs.readFileSync(path.join(stateDir,"locks",lockFiles()[0]), "utf8"));
+  assert.equal(held.task_id, threadId);
+  assert.equal(held.pid, process.pid);
 
   // Wait briefly for mock serverRequest approval to arrive
   let threadState: {
@@ -508,6 +536,7 @@ test("sidecar panel: auth, Phase 1 runs/events/diff/dispose, and Phase 2 app-ser
     await new Promise((r) => setTimeout(r, 50));
   }
   assert.equal(threadState?.status, "idle");
+  assert.deepEqual(lockFiles(), []);
   const lastTurn = threadState?.turns.at(-1);
   assert.equal(lastTurn?.status, "completed");
   assert.match(lastTurn?.blocks?.[0]?.text || "", /Command approved and executed/);
@@ -518,7 +547,9 @@ test("sidecar panel: auth, Phase 1 runs/events/diff/dispose, and Phase 2 app-ser
     body: JSON.stringify({}),
   });
   assert.equal(exportRes.status, 200);
-  const exported = (await exportRes.json()) as { markdown: string };
+  const exported = (await exportRes.json()) as { markdown: string; sections: {key: string; markdown: string}[] };
+  assert.ok(exported.sections.some(s=>s.key==="shareConclusion"));
+  assert.equal(exported.markdown,exported.sections.map(s=>s.markdown).join("\n\n"));
   assert.match(exported.markdown, /Command approved and executed/);
 });
 

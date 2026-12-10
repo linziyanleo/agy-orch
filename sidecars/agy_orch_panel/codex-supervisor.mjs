@@ -1460,13 +1460,13 @@ export class CodexSupervisor {
     let lockOwnerId = null;
     if (nextSandbox !== "read-only") {
       lockOwnerId = `panel-turn-${crypto.randomBytes(4).toString("hex")}`;
-      const lockRes = acquireWriterLock(th.cwd, lockOwnerId, process.pid, null, th.threadId);
-      if (!lockRes.ok) {
+      const lockRes = acquireWriterLock(th.cwd, lockOwnerId, th.threadId, process.pid, null);
+      if (!lockRes.acquired) {
         throw Object.assign(
           new Error(
-            `工作区写锁被占用（持有者: ${lockRes.holder.run_id}），请等待该任务结束或勾选「独立 Worktree」新建会话`
+            `工作区写锁被占用（持有者: ${lockRes.existing.run_id}），请等待该任务结束或勾选「独立 Worktree」新建会话`
           ),
-          { statusCode: 409, code: "WRITER_LOCK_HELD", holder: lockRes.holder }
+          { statusCode: 409, code: "WRITER_LOCK_HELD", holder: lockRes.existing }
         );
       }
     }
@@ -1487,7 +1487,6 @@ export class CodexSupervisor {
     th.turns.push(optimisticUserTurn);
     th.model = nextModel;
     th.effort = nextEffort;
-    th.sandbox = nextSandbox;
     th.approvalPolicy = nextPolicy;
     th.serviceTier = nextServiceTier;
     th.status = "running";
@@ -1499,16 +1498,20 @@ export class CodexSupervisor {
       const params = {
         threadId,
         input: [{ type: "text", text: trimmed, text_elements: [] }],
+        ...(nextSandbox !== th.sandbox ? { sandboxPolicy: {
+          type: { "read-only": "readOnly", "workspace-write": "workspaceWrite", "danger-full-access": "dangerFullAccess" }[nextSandbox],
+        } } : {}),
         ...(nextModel ? { model: nextModel } : {}),
         ...(nextEffort ? { effort: nextEffort } : {}),
         ...(nextServiceTier && nextServiceTier !== "default" ? { serviceTier: nextServiceTier } : {}),
         approvalPolicy: nextPolicy,
       };
       const res = await rpc.request("turn/start", params, 30_000);
+      th.sandbox = nextSandbox;
+      this.#persistThreadMeta(th);
       const turnId = res?.turn?.id;
-      if (turnId) {
+      if (turnId && this.#findOrCreateAssistantTurn(th, turnId).status === "streaming") {
         th.activeTurnId = turnId;
-        this.#findOrCreateAssistantTurn(th, turnId);
         if (lockOwnerId) {
           this.#turnLocks.set(`${threadId}:${turnId}`, { cwd: th.cwd, ownerId: lockOwnerId });
         }
@@ -1666,31 +1669,33 @@ export class CodexSupervisor {
 
     const mdBlocks = (targetTurn?.blocks || []).filter((b) => b.kind === "markdown").map((b) => b.text).join("\n\n").trim();
     const cmdBlocks = (targetTurn?.blocks || []).filter((b) => b.kind === "command");
+    const sections = [{key: "shareIntro", markdown: `[Codex / agy-orch 回传] **${th.title}**`}];
     const lines = [
-      `[Codex / agy-orch 回传] **${th.title}**`,
-      "",
       `- **目录**: \`${th.cwd}\`${th.worktreePath ? " (Worktree)" : ""}`,
       `- **配置**: \`${th.model}\` · effort \`${th.effort}\` · sandbox \`${th.sandbox}\``,
     ];
     if (th.originRun) {
       lines.push(`- **来源任务**: \`${th.originRun.runId}\` (${th.originRun.command})`);
     }
+    sections.push({key:"shareContext", markdown:lines.join("\n")});
     if (mdBlocks) {
-      lines.push("", "### 核心结论", mdBlocks.slice(0, 6000));
+      sections.push({key:"shareConclusion", markdown:`### 核心结论\n${mdBlocks.slice(0,6000)}`});
     }
     if (includeDiffStats && th.touchedFiles.size > 0) {
-      lines.push("", "### 改动文件");
+      const files = ["### 改动文件"];
       for (const f of th.touchedFiles.values()) {
-        lines.push(`- \`${f.status}\` \`${f.path}\` (+${f.additions} / -${f.deletions})`);
+        files.push(`- \`${f.status}\` \`${f.path}\` (+${f.additions} / -${f.deletions})`);
       }
+      sections.push({key:"shareFiles", markdown:files.join("\n")});
     }
     if (cmdBlocks.length > 0) {
-      lines.push("", "### 命令验证");
+      const commands = ["### 命令验证"];
       for (const c of cmdBlocks.slice(-5)) {
-        lines.push(`- \`${c.command}\` → exit \`${c.exitCode ?? "?"}\``);
+        commands.push(`- \`${c.command}\` → exit \`${c.exitCode ?? "?"}\``);
       }
+      sections.push({key:"shareCommands",markdown:commands.join("\n")});
     }
-    return { markdown: lines.join("\n") };
+    return {sections, markdown:sections.map(s=>s.markdown).join("\n\n")};
   }
 
   async shutdown() {

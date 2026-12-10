@@ -98,9 +98,7 @@ function buildStandalonePreloadJs(token, defaultWorkspace) {
     },
     agent: {
       async sendMessage(message) {
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(message).catch(() => {});
-        }
+        await navigator.clipboard.writeText(message);
         return { ok: true, standalone: true, copied: true };
       },
       async startConversation() { return { ok: true, standalone: true }; },

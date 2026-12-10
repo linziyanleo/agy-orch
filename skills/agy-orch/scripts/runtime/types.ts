@@ -282,6 +282,7 @@ export interface RunRecord {
   freshness_status: "fresh" | "stale_by_code_change" | "invalid_boundary" | "not_applicable";
   parsed_output: ReviewOutput | DelegateOutput | DispatchOutput | CustomStructuredOutput | null;
   dispositions: FindingDispositionRecord[];
+  disposition_history?: Array<FindingDispositionRecord & { recorded_at: string | null }>;
   started_at: string;
   ended_at: string | null;
   raw_events_path: string;

@@ -235,6 +235,10 @@ function buildReviewFindingsVM(run) {
       files: Array.isArray(f.files) ? f.files : [],
       ...(f.insufficient_evidence ? { insufficientEvidence: true } : {}),
       ...(f.missing_fields?.length ? { missingFields: f.missing_fields } : {}),
+      history: (run.disposition_history ?? (disp ? [disp] : [])).filter(d => d.finding_id === f.id).map(d => ({
+        action: d.action, reason: d.reason, counterEvidence: d.counter_evidence, accepted: d.accepted,
+        note: d.note, blockingAfter: d.blocking_after, recordedAt: d.recorded_at ?? null,
+      })),
       disposition: disp
         ? {
             action: disp.action,
@@ -882,14 +886,14 @@ export class RunStore {
     };
   }
 
-  async disposeRunById(runId, decisions, ctx = {}) {
+  async disposeRunById(runId, decisions, ctx = {}, mergeExisting = false) {
     if (!runId || !/^[A-Za-z0-9._-]{3,128}$/.test(runId)) {
       return { ok: false, status: 400, error: "Invalid runId" };
     }
     if (!Array.isArray(decisions) || decisions.length === 0) {
       return { ok: false, status: 400, error: "decisions must be a non-empty array" };
     }
-    const res = disposeRun({ run_id: runId }, decisions);
+    const res = disposeRun({ run_id: runId, mergeExisting }, decisions);
     if (!res.ok) {
       return { ok: false, status: 400, error: res.error };
     }
@@ -943,26 +947,31 @@ export class RunStore {
   }
 
   buildShareMarkdown(runId) {
+    return this.buildSharePreview(runId)?.markdown ?? null;
+  }
+
+  buildSharePreview(runId) {
     const run = loadRun(runId);
     if (!run) return null;
     const payload = formatSwarmPost(run);
-    const lines = [
-      `[agy-orch · ${run.command}] ${payload.post}`,
-      "",
+    const sections = [{key: "shareIntro", markdown: `[agy-orch · ${run.command}] ${payload.post}`}];
+    const context = [
       `- **Run**: \`${run.run_id}\` (task \`${run.task_id}\`, backend \`${run.backend}\`${run.model ? ` · ${run.model}` : ""})`,
       `- **目录**: \`${run.effective_cwd}\``,
       `- **状态**: \`${run.execution_status}\` / 验收 \`${run.acceptance_status}\` / 新鲜度 \`${run.freshness_status}\``,
     ];
+    sections.push({key: "shareContext", markdown: context.join("\n")});
     if (run.changed_files?.length) {
-      lines.push(`- **改动文件 (${run.changed_files.length})**: ${run.changed_files.slice(0, 12).map((f) => `\`${f}\``).join(", ")}`);
+      sections.push({key: "shareFiles", markdown: `- **改动文件 (${run.changed_files.length})**: ${run.changed_files.slice(0, 12).map((f) => `\`${f}\``).join(", ")}`});
     }
     if (run.dispositions?.length) {
-      lines.push("", "**Findings 裁决记录**：");
+      const lines = ["**Findings 裁决记录**："];
       for (const d of run.dispositions) {
         lines.push(`- \`${d.finding_id}\` → **${d.action}**${d.reason ? `：${d.reason}` : ""}`);
       }
+      sections.push({key: "shareDecisions", markdown: lines.join("\n")});
     }
-    return lines.join("\n");
+    return {sections, markdown: sections.map(s=>s.markdown).join("\n\n")};
   }
 
   listBackends() {
