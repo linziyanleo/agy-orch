@@ -30,6 +30,7 @@
   },
   "files": [
     "bin/",
+    "scripts/",
     "plugin.json",
     "assets/logo.png",
     "skills/agy-orch/",
