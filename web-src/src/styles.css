@@ -145,15 +145,13 @@ body {
   text-align: center;
 }
 .boot-mark {
-  width: 44px;
-  height: 44px;
-  border-radius: 14px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
-  color: var(--primary);
+  width: 52px;
+  height: 52px;
+  border-radius: 999px;
   display: flex;
   align-items: center;
   justify-content: center;
+  filter: drop-shadow(0 6px 16px rgba(0, 122, 255, 0.24));
 }
 .boot-title {
   font-size: 15px;
@@ -353,9 +351,290 @@ details.disclose > summary::-webkit-details-marker {
   background: transparent;
 }
 
+/* Project Logo & Liquid-Glass 3D Orbit Hover Animation */
+.orch-logo-stage {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  isolation: isolate;
+  overflow: visible;
+}
+.orch-logo-md {
+  width: 36px;
+  height: 36px;
+  --orch-r: 20.5px;
+  --orch-bead: 5.5px;
+}
+.orch-logo-sm {
+  width: 28px;
+  height: 28px;
+  --orch-r: 16px;
+  --orch-bead: 4.5px;
+}
+
+.orch-orbit-aura {
+  position: absolute;
+  inset: -6px;
+  z-index: 0;
+  border-radius: 999px;
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(0.76);
+  background: conic-gradient(
+    from 210deg,
+    rgba(34, 211, 238, 0.42),
+    rgba(0, 122, 255, 0.36),
+    rgba(255, 255, 255, 0.52),
+    rgba(251, 191, 36, 0.45),
+    rgba(34, 211, 238, 0.42)
+  );
+  filter: blur(8px);
+  transition:
+    opacity 0.36s var(--ease-out),
+    transform 0.42s var(--ease-out);
+}
+:root[data-theme='dark'] .orch-orbit-aura {
+  background: conic-gradient(
+    from 210deg,
+    rgba(34, 211, 238, 0.52),
+    rgba(10, 132, 255, 0.48),
+    rgba(224, 242, 254, 0.45),
+    rgba(251, 191, 36, 0.55),
+    rgba(34, 211, 238, 0.52)
+  );
+}
+
+.orch-logo-core {
+  position: relative;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  transition:
+    transform 0.42s cubic-bezier(0.22, 1, 0.36, 1),
+    filter 0.32s var(--ease-out);
+  filter: drop-shadow(0 2px 5px rgba(0, 110, 230, 0.22));
+}
+:root[data-theme='dark'] .orch-logo-core {
+  filter: drop-shadow(0 2px 8px rgba(10, 132, 255, 0.34));
+}
+
+.orch-logo-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
+}
+
+.orch-logo-glint {
+  position: absolute;
+  inset: 14%;
+  border-radius: 999px;
+  pointer-events: none;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 0.25s var(--ease-out);
+}
+.orch-logo-glint::before {
+  content: "";
+  position: absolute;
+  inset: -40%;
+  background: linear-gradient(
+    115deg,
+    transparent 34%,
+    rgba(255, 255, 255, 0.72) 48%,
+    rgba(224, 242, 254, 0.35) 54%,
+    transparent 66%
+  );
+  transform: translateX(-115%) rotate(10deg);
+}
+
+.orch-orbit-svg {
+  position: absolute;
+  inset: -20%;
+  width: 140%;
+  height: 140%;
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(0.84);
+  transition:
+    opacity 0.34s var(--ease-out),
+    transform 0.44s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.orch-orbit-back {
+  z-index: 1;
+}
+.orch-orbit-front {
+  z-index: 20;
+  filter: drop-shadow(0 1px 3px rgba(56, 189, 248, 0.45));
+}
+
+.orch-orbit-bead {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--orch-bead);
+  height: var(--orch-bead);
+  margin-top: calc(var(--orch-bead) * -0.5);
+  margin-left: calc(var(--orch-bead) * -0.5);
+  border-radius: 999px;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: visibility 0.25s;
+}
+.orch-orbit-bead-amber {
+  background: radial-gradient(
+    circle at 30% 26%,
+    rgba(255, 255, 255, 0.98) 0%,
+    rgba(254, 243, 199, 0.92) 26%,
+    rgba(251, 191, 36, 0.82) 58%,
+    rgba(217, 119, 6, 0.72) 100%
+  );
+  border: 0.5px solid rgba(255, 255, 255, 0.75);
+  box-shadow:
+    inset 0 0.75px 1px rgba(255, 255, 255, 0.95),
+    0 0 6px rgba(251, 191, 36, 0.85),
+    0 0 12px rgba(245, 158, 11, 0.45);
+}
+.orch-orbit-bead-cyan {
+  background: radial-gradient(
+    circle at 30% 26%,
+    rgba(255, 255, 255, 0.98) 0%,
+    rgba(224, 242, 254, 0.92) 28%,
+    rgba(34, 211, 238, 0.8) 62%,
+    rgba(2, 132, 199, 0.72) 100%
+  );
+  border: 0.5px solid rgba(255, 255, 255, 0.75);
+  box-shadow:
+    inset 0 0.75px 1px rgba(255, 255, 255, 0.95),
+    0 0 6px rgba(34, 211, 238, 0.85),
+    0 0 12px rgba(56, 189, 248, 0.45);
+}
+
+/* Hover / focus activation on brand lockup */
+.orch-brand-trigger:hover .orch-orbit-aura,
+.orch-brand-trigger:focus-visible .orch-orbit-aura,
+.orch-brand-trigger[data-orch-orbit-active='true'] .orch-orbit-aura {
+  opacity: 0.9;
+  transform: scale(1.06);
+  animation: orch-caustic-spin 4.6s linear infinite;
+}
+
+.orch-brand-trigger:hover .orch-logo-core,
+.orch-brand-trigger:focus-visible .orch-logo-core,
+.orch-brand-trigger[data-orch-orbit-active='true'] .orch-logo-core {
+  transform: scale(1.06);
+  filter: drop-shadow(0 4px 12px rgba(0, 122, 255, 0.36));
+  animation: orch-logo-buoyancy 2.6s ease-in-out infinite;
+}
+
+.orch-brand-trigger:hover .orch-logo-glint,
+.orch-brand-trigger:focus-visible .orch-logo-glint,
+.orch-brand-trigger[data-orch-orbit-active='true'] .orch-logo-glint {
+  opacity: 1;
+}
+.orch-brand-trigger:hover .orch-logo-glint::before,
+.orch-brand-trigger:focus-visible .orch-logo-glint::before,
+.orch-brand-trigger[data-orch-orbit-active='true'] .orch-logo-glint::before {
+  animation: orch-glint-sweep 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.orch-brand-trigger:hover .orch-orbit-svg,
+.orch-brand-trigger:focus-visible .orch-orbit-svg,
+.orch-brand-trigger[data-orch-orbit-active='true'] .orch-orbit-svg {
+  opacity: 1;
+  transform: scale(1);
+}
+.orch-brand-trigger:hover .orch-orbit-sheen,
+.orch-brand-trigger:focus-visible .orch-orbit-sheen,
+.orch-brand-trigger[data-orch-orbit-active='true'] .orch-orbit-sheen {
+  animation: orch-sheen-flow 1.8s linear infinite;
+}
+.orch-brand-trigger:hover .orch-orbit-sheen-front,
+.orch-brand-trigger:focus-visible .orch-orbit-sheen-front,
+.orch-brand-trigger[data-orch-orbit-active='true'] .orch-orbit-sheen-front {
+  animation-direction: reverse;
+}
+
+.orch-brand-trigger:hover .orch-orbit-bead,
+.orch-brand-trigger:focus-visible .orch-orbit-bead,
+.orch-brand-trigger[data-orch-orbit-active='true'] .orch-orbit-bead {
+  visibility: visible;
+  animation: orch-orbit-3d 2.4s linear infinite;
+}
+.orch-brand-trigger:hover .orch-orbit-bead-cyan,
+.orch-brand-trigger:focus-visible .orch-orbit-bead-cyan,
+.orch-brand-trigger[data-orch-orbit-active='true'] .orch-orbit-bead-cyan {
+  animation-delay: -1.2s;
+}
+
+@keyframes orch-caustic-spin {
+  to {
+    transform: scale(1.06) rotate(1turn);
+  }
+}
+
+@keyframes orch-logo-buoyancy {
+  0%,
+  100% {
+    transform: scale(1.06) translateY(0px) rotate(-1.5deg);
+  }
+  50% {
+    transform: scale(1.09) translateY(-1px) rotate(2deg);
+  }
+}
+
+@keyframes orch-glint-sweep {
+  0% {
+    transform: translateX(-120%) rotate(10deg);
+  }
+  55%,
+  100% {
+    transform: translateX(130%) rotate(10deg);
+  }
+}
+
+@keyframes orch-sheen-flow {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -70;
+  }
+}
+
+@keyframes orch-orbit-3d {
+  0% { transform: translate3d(calc(0.9613 * var(--orch-r)), calc(-0.2756 * var(--orch-r)), 0) scale(0.94); opacity: 0.78; z-index: 25; }
+  6.25% { transform: translate3d(calc(0.9324 * var(--orch-r)), calc(-0.1002 * var(--orch-r)), 0) scale(1.032); opacity: 0.864; z-index: 25; }
+  12.5% { transform: translate3d(calc(0.7616 * var(--orch-r)), calc(0.0906 * var(--orch-r)), 0) scale(1.11); opacity: 0.936; z-index: 25; }
+  18.75% { transform: translate3d(calc(0.4748 * var(--orch-r)), calc(0.2675 * var(--orch-r)), 0) scale(1.162); opacity: 0.983; z-index: 25; }
+  25% { transform: translate3d(calc(0.1158 * var(--orch-r)), calc(0.4037 * var(--orch-r)), 0) scale(1.18); opacity: 1; z-index: 25; }
+  31.25% { transform: translate3d(calc(-0.2609 * var(--orch-r)), calc(0.4785 * var(--orch-r)), 0) scale(1.162); opacity: 0.983; z-index: 25; }
+  37.5% { transform: translate3d(calc(-0.5979 * var(--orch-r)), calc(0.4804 * var(--orch-r)), 0) scale(1.11); opacity: 0.936; z-index: 25; }
+  43.75% { transform: translate3d(calc(-0.8438 * var(--orch-r)), calc(0.4092 * var(--orch-r)), 0) scale(1.032); opacity: 0.864; z-index: 25; }
+  50% { transform: translate3d(calc(-0.9613 * var(--orch-r)), calc(0.2756 * var(--orch-r)), 0) scale(0.94); opacity: 0.78; z-index: 25; }
+  56.25% { transform: translate3d(calc(-0.9324 * var(--orch-r)), calc(0.1002 * var(--orch-r)), 0) scale(0.848); opacity: 0.696; z-index: 2; }
+  62.5% { transform: translate3d(calc(-0.7616 * var(--orch-r)), calc(-0.0906 * var(--orch-r)), 0) scale(0.77); opacity: 0.624; z-index: 2; }
+  68.75% { transform: translate3d(calc(-0.4748 * var(--orch-r)), calc(-0.2675 * var(--orch-r)), 0) scale(0.718); opacity: 0.577; z-index: 2; }
+  75% { transform: translate3d(calc(-0.1158 * var(--orch-r)), calc(-0.4037 * var(--orch-r)), 0) scale(0.7); opacity: 0.56; z-index: 2; }
+  81.25% { transform: translate3d(calc(0.2609 * var(--orch-r)), calc(-0.4785 * var(--orch-r)), 0) scale(0.718); opacity: 0.577; z-index: 2; }
+  87.5% { transform: translate3d(calc(0.5979 * var(--orch-r)), calc(-0.4804 * var(--orch-r)), 0) scale(0.77); opacity: 0.624; z-index: 2; }
+  93.75% { transform: translate3d(calc(0.8438 * var(--orch-r)), calc(-0.4092 * var(--orch-r)), 0) scale(0.848); opacity: 0.696; z-index: 2; }
+  100% { transform: translate3d(calc(0.9613 * var(--orch-r)), calc(-0.2756 * var(--orch-r)), 0) scale(0.94); opacity: 0.78; z-index: 25; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .shimmer-text,
-  .status-pulse {
+  .status-pulse,
+  .orch-orbit-aura,
+  .orch-logo-core,
+  .orch-logo-glint::before,
+  .orch-orbit-sheen,
+  .orch-orbit-bead {
     animation: none !important;
   }
 }

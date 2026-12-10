@@ -362,7 +362,14 @@ test("sidecar panel: auth, Phase 1 runs/events/diff/dispose, and Phase 2 app-ser
   const paneHtml = await paneRes.text();
   assert.match(paneHtml, /Orch Console/);
   assert.match(paneHtml, /\/i18n\.js/);
+  assert.match(paneHtml, /\/logo\.png/);
   assert.doesNotMatch(paneHtml, /type="module"/);
+
+  const logoRes = await fetch(`${base}/logo.png`);
+  assert.equal(logoRes.status, 200);
+  assert.match(logoRes.headers.get("content-type") || "", /image\/png/);
+  const logoBytes = Buffer.from(await logoRes.arrayBuffer());
+  assert.deepEqual([...logoBytes.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
 
   const scripts = [...paneHtml.matchAll(/<script src="([^"]+)"/g)].map(match => match[1]);
   assert.deepEqual(scripts.slice(-3), ["/model-picker.js", "/role-form.js", "/app.js"]);

@@ -12,7 +12,7 @@ import {
   GlassButtonGroupItem,
   GlassTabs,
 } from "@/components/liquid-glass";
-import { OrchMark } from "@/lib/brand-icons";
+import { OrchLogo } from "@/components/OrchLogo";
 import type { DomainTab, ThemeMode, UiLang } from "@/types";
 
 export interface TopBarProps {
@@ -104,11 +104,9 @@ export function TopBar({
       <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[var(--border)] px-3.5">
         {/* Leading: Brand title + direct inline 中 / En glass switcher */}
         <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex items-center gap-2 select-none">
-            <span className="grid size-8 shrink-0 place-items-center rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--primary)] shadow-xs">
-              <OrchMark className="size-4" />
-            </span>
-            <span className="truncate text-[14px] font-semibold tracking-[-0.015em] text-[var(--foreground)]">
+          <div className="orch-brand-trigger flex cursor-pointer items-center gap-2.5 select-none">
+            <OrchLogo size="md" />
+            <span className="truncate text-[14px] font-semibold tracking-[-0.015em] text-[var(--foreground)] transition-colors duration-200">
               {tr("appTitle")}
             </span>
           </div>
@@ -185,11 +183,9 @@ export function TopBar({
     <header className="relative z-20 flex shrink-0 flex-col gap-2 border-b border-[var(--border)] px-2.5 py-2">
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <div className="flex min-w-0 items-center gap-1.5 select-none">
-            <span className="grid size-6 shrink-0 place-items-center rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--primary)]">
-              <OrchMark className="size-3.5" />
-            </span>
-            <span className="truncate text-[13px] font-semibold tracking-[-0.015em] text-[var(--foreground)]">
+          <div className="orch-brand-trigger flex min-w-0 cursor-pointer items-center gap-2 select-none">
+            <OrchLogo size="sm" />
+            <span className="truncate text-[13px] font-semibold tracking-[-0.015em] text-[var(--foreground)] transition-colors duration-200">
               {tr("appTitle")}
             </span>
           </div>

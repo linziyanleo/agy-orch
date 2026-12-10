@@ -31,14 +31,17 @@ const STATIC_ASSETS = {
   "/app.js": { file: "app.js", type: "application/javascript; charset=utf-8" },
   "/model-picker.js": { file: "model-picker.js", type: "application/javascript; charset=utf-8" },
   "/role-form.js": { file: "role-form.js", type: "application/javascript; charset=utf-8" },
+  "/logo.png": { file: "logo.png", type: "image/png", binary: true },
 };
 
-function readWebAsset(filename) {
-  return fs.readFileSync(path.join(WEB_DIR, filename), "utf8");
+function readWebAsset(filename, binary = false) {
+  return binary
+    ? fs.readFileSync(path.join(WEB_DIR, filename))
+    : fs.readFileSync(path.join(WEB_DIR, filename), "utf8");
 }
 
 function getWebAssetVersion() {
-  const parts = ["index.html", "styles.css", "i18n.js", "app.js", "model-picker.js", "role-form.js"].map((name) => {
+  const parts = ["index.html", "styles.css", "i18n.js", "app.js", "model-picker.js", "role-form.js", "logo.png"].map((name) => {
     try {
       const st = fs.statSync(path.join(WEB_DIR, name));
       return `${name}:${Math.floor(st.mtimeMs)}:${st.size}`;
@@ -190,7 +193,7 @@ export function createPanelServer({
           "Content-Type": meta.type,
           "Cache-Control": "no-store",
         });
-        res.end(readWebAsset(meta.file));
+        res.end(readWebAsset(meta.file, Boolean(meta.binary)));
         return;
       }
     }
