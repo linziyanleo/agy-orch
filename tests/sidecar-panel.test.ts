@@ -612,3 +612,164 @@ test("sidecar panel CSS: flex-column scroll containers and .exec-block prevent i
     assert.match(css, new RegExp(`${escaped}\\s*>\\s*\\*\\s*\\{[^}]*flex-shrink:\\s*0;`, "s"));
   }
 });
+
+test("sidecar panel archive & clean-stale APIs: archive/restore runs & threads and clean stale reviews", async (t) => {
+  const tmp = makeTempDir("agy-panel-archive-");
+  const stateDir = path.join(tmp, "state");
+  const repoDir = path.join(tmp, "repo");
+  fs.mkdirSync(repoDir, { recursive: true });
+  initGitRepo(repoDir);
+
+  const prevState = process.env.AGY_ORCH_STATE_DIR;
+  process.env.AGY_ORCH_STATE_DIR = stateDir;
+  t.after(() => {
+    if (prevState === undefined) delete process.env.AGY_ORCH_STATE_DIR;
+    else process.env.AGY_ORCH_STATE_DIR = prevState;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const makeRun = (runId: string, freshness: "fresh" | "stale_by_code_change") => {
+    const eventsPath = path.join(stateDir, "runs", `${runId}.events.jsonl`);
+    fs.mkdirSync(path.dirname(eventsPath), { recursive: true });
+    fs.writeFileSync(eventsPath, "", "utf8");
+    saveRunPacket(runId, {
+      original_request: `Goal ${runId}`,
+      goal: `Goal ${runId}`,
+      acceptance_criteria: [],
+      constraints: [],
+      non_goals: [],
+      relevant_files: ["app.ts"],
+    });
+    saveRun({
+      run_id: runId,
+      task_id: `task-${runId}`,
+      conversation_id: "conv-arch-1",
+      conversation_id_source: "host_env",
+      command: "review-changes",
+      role: "reviewer",
+      backend: "codex",
+      model: "gpt-5.4",
+      effort: "high",
+      sandbox: "read-only",
+      timeout_sec: 600,
+      round: 1,
+      max_rounds: 2,
+      resumed_from_session_id: null,
+      cwd: repoDir,
+      effective_cwd: repoDir,
+      worktree_path: null,
+      execution_status: "completed",
+      acceptance_status: freshness === "fresh" ? "approved" : "stale",
+      failure_kind: null,
+      failure_message: null,
+      pid: null,
+      pgid: null,
+      worker_pid: null,
+      exit_code: 0,
+      signal: null,
+      backend_session_id: null,
+      pre_fingerprint: { digest: "a", is_git: true, head: "abc", entries: {}, computed_at: new Date().toISOString() },
+      post_fingerprint: { digest: "a", is_git: true, head: "abc", entries: {}, computed_at: new Date().toISOString() },
+      changed_files: ["app.ts"],
+      boundary_violation: false,
+      boundary_violations: [],
+      verdict_valid: true,
+      freshness_status: freshness,
+      parsed_output: { verdict: "approve", summary: "ok", findings: [] },
+      dispositions: [],
+      started_at: new Date().toISOString(),
+      ended_at: new Date().toISOString(),
+      raw_events_path: eventsPath,
+      stderr_path: path.join(stateDir, "runs", `${runId}.stderr.log`),
+      prompt_path: path.join(stateDir, "runs", `${runId}.prompt.txt`),
+      last_message_path: path.join(stateDir, "runs", `${runId}.last.json`),
+    });
+  };
+
+  makeRun("run-fresh-1", "fresh");
+  makeRun("run-stale-1", "stale_by_code_change");
+  makeRun("run-stale-2", "stale_by_code_change");
+
+  const fakeCodex = writeFakeCodexAppServer(tmp);
+  const panel = createPanelServer({ token: "arch-tok", isStandalone: true, codexBinaryPath: fakeCodex });
+  const port = await panel.listen();
+  t.after(() => panel.close());
+  const base = `http://127.0.0.1:${port}`;
+  const headers = { "X-Sidecar-Token": "arch-tok", "Content-Type": "application/json" };
+
+  // Initial active runs: 3 runs, 2 stale, 0 archived
+  const initRes = await fetch(`${base}/api/runs?scope=all`, { headers });
+  const initData = (await initRes.json()) as { runs: Array<{ runId: string }>; staleCount: number; archivedCount: number };
+  assert.equal(initData.runs.length, 3);
+  assert.equal(initData.staleCount, 2);
+  assert.equal(initData.archivedCount, 0);
+
+  // Clean stale reviews -> moves both stale runs to archived
+  const cleanRes = await fetch(`${base}/api/runs/clean-stale`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ scope: "all" }),
+  });
+  assert.equal(cleanRes.status, 200);
+  const cleanData = (await cleanRes.json()) as { cleanedCount: number };
+  assert.equal(cleanData.cleanedCount, 2);
+
+  const afterClean = (await (await fetch(`${base}/api/runs?scope=all&archived=active`, { headers })).json()) as {
+    runs: Array<{ runId: string }>;
+    staleCount: number;
+    archivedCount: number;
+  };
+  assert.deepEqual(afterClean.runs.map((r) => r.runId), ["run-fresh-1"]);
+  assert.equal(afterClean.staleCount, 0);
+  assert.equal(afterClean.archivedCount, 2);
+
+  const archivedRuns = (await (await fetch(`${base}/api/runs?scope=all&archived=archived`, { headers })).json()) as {
+    runs: Array<{ runId: string; archived: boolean }>;
+  };
+  assert.equal(archivedRuns.runs.length, 2);
+  assert.ok(archivedRuns.runs.every((r) => r.archived === true));
+
+  // Restore one run -> back in active
+  const restoreRes = await fetch(`${base}/api/runs/run-stale-1/archive`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ archived: false }),
+  });
+  assert.equal(restoreRes.status, 200);
+  const afterRestore = (await (await fetch(`${base}/api/runs?scope=all&archived=active`, { headers })).json()) as {
+    runs: Array<{ runId: string }>;
+    archivedCount: number;
+  };
+  assert.equal(afterRestore.runs.length, 2);
+  assert.equal(afterRestore.archivedCount, 1);
+
+  // Thread archive & filter
+  const createTh = await fetch(`${base}/api/codex/threads`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ cwd: repoDir }),
+  });
+  assert.equal(createTh.status, 201);
+  const { thread } = (await createTh.json()) as { thread: { threadId: string } };
+
+  const archTh = await fetch(`${base}/api/codex/threads/${encodeURIComponent(thread.threadId)}/archive`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ archived: true }),
+  });
+  assert.equal(archTh.status, 200);
+
+  const activeThreads = (await (await fetch(`${base}/api/codex/threads?archived=active`, { headers })).json()) as {
+    threads: Array<{ threadId: string }>;
+    archivedCount: number;
+  };
+  assert.equal(activeThreads.threads.some((th) => th.threadId === thread.threadId), false);
+  assert.equal(activeThreads.archivedCount, 1);
+
+  const archivedThreads = (await (await fetch(`${base}/api/codex/threads?archived=archived`, { headers })).json()) as {
+    threads: Array<{ threadId: string; archived: boolean }>;
+  };
+  assert.equal(archivedThreads.threads.length, 1);
+  assert.equal(archivedThreads.threads[0].threadId, thread.threadId);
+  assert.equal(archivedThreads.threads[0].archived, true);
+});

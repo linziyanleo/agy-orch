@@ -11,6 +11,7 @@ import { createIsolatedWorktree } from "../../skills/agy-orch/scripts/runtime/fi
 import { acquireWriterLock, releaseWriterLock } from "../../skills/agy-orch/scripts/runtime/lock.ts";
 import { canonicalizeCwd, ensureDir, getStateDir } from "../../skills/agy-orch/scripts/runtime/paths.ts";
 import { loadRun } from "../../skills/agy-orch/scripts/runtime/store.ts";
+import { ArchiveStore } from "./archive-store.mjs";
 import { CodexRpcClient, probeCodexVersion, resolveCodexBinary } from "./codex-rpc.mjs";
 import { normalizeWorkspaceUris } from "./run-store.mjs";
 
@@ -236,8 +237,10 @@ export class CodexSupervisor {
   #originRunToThread = new Map(); // runId -> threadId
   #turnLocks = new Map(); // `${threadId}:${turnId}` -> { cwd, ownerId }
   #persistedMeta = { links: {}, threads: {} };
+  #archiveStore;
 
-  constructor({ binaryPath, clientVersion } = {}) {
+  constructor({ binaryPath, clientVersion, archiveStore } = {}) {
+    this.#archiveStore = archiveStore || new ArchiveStore();
     this.#binaryPath = binaryPath || resolveCodexBinary();
     this.#clientVersion = clientVersion || "0.1.0";
     this.#binaryVersion = this.#binaryPath ? probeCodexVersion(this.#binaryPath) : null;
@@ -391,14 +394,26 @@ export class CodexSupervisor {
     let pendingApprovalsCount = 0;
     let runningCodexTurnsCount = 0;
     for (const a of this.#approvals.values()) {
-      if (a.status === "pending") pendingApprovalsCount += 1;
+      if (a.status === "pending" && !this.#archiveStore.isThreadArchived(a.threadId)) {
+        pendingApprovalsCount += 1;
+      }
     }
     for (const th of this.#threads.values()) {
+      if (this.#archiveStore.isThreadArchived(th.threadId)) continue;
       if (th.status === "running" || th.status === "waiting_approval") {
         runningCodexTurnsCount += 1;
       }
     }
     return { pendingApprovalsCount, runningCodexTurnsCount };
+  }
+
+  setThreadArchived(threadId, archived) {
+    if (!threadId || typeof threadId !== "string" || threadId.length > 160) {
+      throw Object.assign(new Error("Invalid threadId"), { statusCode: 400 });
+    }
+    const res = this.#archiveStore.setThreadArchived(threadId, Boolean(archived));
+    this.#bumpCursor();
+    return { ok: true, threadId, ...res };
   }
 
   async ensureStarted({ retry = false } = {}) {
@@ -1094,8 +1109,12 @@ export class CodexSupervisor {
 
   #toThreadSummary(th) {
     const pending = this.#getPendingApprovalsForThread(th.threadId);
+    const archivedAt = this.#archiveStore.getThreadArchivedAt(th.threadId);
     return {
       threadId: th.threadId,
+      backend: "codex",
+      archived: Boolean(archivedAt),
+      archivedAt,
       title: th.title,
       cwd: th.cwd,
       worktreePath: th.worktreePath,
@@ -1184,7 +1203,7 @@ export class CodexSupervisor {
     th.loadedFromServer = true;
   }
 
-  async listThreads({ workspaceUris = [], limit = 30, syncServer = false } = {}) {
+  async listThreads({ workspaceUris = [], limit = 30, syncServer = false, archived = "active" } = {}) {
     const roots = normalizeWorkspaceUris(workspaceUris);
     if (syncServer && this.#binaryPath && !this.#rpc?.initialized) {
       await this.ensureStarted().catch(() => {});
@@ -1232,8 +1251,20 @@ export class CodexSupervisor {
       return b.updatedAt.localeCompare(a.updatedAt);
     });
 
+    const archiveMode = archived === "archived" || archived === "all" ? archived : "active";
+    let archivedCount = 0;
+    const filtered = [];
+    for (const t of items) {
+      const isArch = this.#archiveStore.isThreadArchived(t.threadId);
+      if (isArch) archivedCount += 1;
+      if (archiveMode === "active" && isArch) continue;
+      if (archiveMode === "archived" && !isArch) continue;
+      filtered.push(t);
+    }
+
     return {
-      threads: items.slice(0, Math.max(1, Math.min(100, Number(limit) || 30))).map((t) => this.#toThreadSummary(t)),
+      threads: filtered.slice(0, Math.max(1, Math.min(100, Number(limit) || 30))).map((t) => this.#toThreadSummary(t)),
+      archivedCount,
       cursor: String(this.#cursor),
     };
   }

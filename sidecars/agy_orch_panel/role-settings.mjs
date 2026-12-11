@@ -85,9 +85,10 @@ export function buildRolesView() {
       backend: settings.backend,
       model: settings.model ?? null,
       effort: settings.effort ?? null,
-      max_rounds: settings.max_rounds,
+      max_rounds: settings.max_rounds > 0 ? settings.max_rounds : null,
       timeout_sec: settings.timeout_sec,
       builtin,
+      icon: typeof settings.icon === "string" ? settings.icon : "",
       description: typeof settings.description === "string" ? settings.description : "",
       prompt_source: promptSource,
       prompt_text: promptText,
@@ -130,8 +131,9 @@ function buildFieldValidators(knownBackends) {
     backend: (value) => knownBackends.has(value),
     model: (value) => value === null || modelId(value),
     effort: (value) => value === null || (typeof value === "string" && /^[a-z][a-z0-9_-]{0,39}$/i.test(value)),
-    max_rounds: positiveInt,
+    max_rounds: (value) => value === null || positiveInt(value),
     timeout_sec: (value) => positiveInt(value) && value <= 2_147_483,
+    icon: (value) => value === null || (typeof value === "string" && value.length <= 16 && !/[\u0000-\u001f\u007f]/.test(value)),
     description: (value) => value === null || (typeof value === "string" && value.length <= MAX_DESCRIPTION_CHARS && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)),
     prompt_text: (value) => value === null || (typeof value === "string" && value.length <= MAX_PROMPT_CHARS),
     output_schema: (value) => {
@@ -155,7 +157,11 @@ function applyRoleField(updated, role, key, value, validators) {
     throw invalid(`无效的配置项 ${role}.${key}`);
   }
 
-  if (key === "description") {
+  if (key === "icon") {
+    const trimmed = typeof value === "string" ? value.trim() : "";
+    if (!trimmed) delete updated.icon;
+    else updated.icon = trimmed;
+  } else if (key === "description") {
     const trimmed = typeof value === "string" ? value.trim() : "";
     if (!trimmed) delete updated.description;
     else updated.description = trimmed;

@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 
 import { getPanelInstanceDir, writeJsonAtomic } from "../../scripts/install.mjs";
 import { createApiHandler } from "./api-router.mjs";
+import { ArchiveStore } from "./archive-store.mjs";
 import { CodexSupervisor } from "./codex-supervisor.mjs";
 import { RunStore } from "./run-store.mjs";
 import { startSettingsBridge } from "./settings-bridge.mjs";
@@ -136,9 +137,10 @@ export function createPanelServer({
   agyBinaryPath = "",
   onHotReload = null,
 } = {}) {
-  const runStore = new RunStore();
+  const archiveStore = new ArchiveStore();
+  const runStore = new RunStore({ archiveStore });
   const sidecarVersion = readPackageVersion();
-  const codexSupervisor = new CodexSupervisor({ binaryPath: codexBinaryPath, clientVersion: sidecarVersion });
+  const codexSupervisor = new CodexSupervisor({ binaryPath: codexBinaryPath, clientVersion: sidecarVersion, archiveStore });
   const bootId = crypto.randomBytes(6).toString("hex");
   const startedAt = new Date().toISOString();
 
@@ -307,7 +309,7 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
     }
 
     // Zero-restart hot-retire when backend files change on disk (matches chuanban-token-analytics)
-    const watchedFiles = ["main.mjs", "api-router.mjs", "agy-models.mjs", "run-store.mjs", "codex-rpc.mjs", "codex-supervisor.mjs",
+    const watchedFiles = ["main.mjs", "api-router.mjs", "agy-models.mjs", "archive-store.mjs", "backend-settings.mjs", "run-store.mjs", "codex-rpc.mjs", "codex-supervisor.mjs",
       "settings-bridge.mjs", "settings-inject.js", "role-settings.mjs", "web/i18n.js", "web/model-picker.js", "web/role-form.js", "../../scripts/install.mjs"].map(
       (f) => path.join(__dirname, f)
     );

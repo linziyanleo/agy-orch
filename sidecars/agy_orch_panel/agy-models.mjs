@@ -12,7 +12,7 @@ import { resolveBinary } from "../../skills/agy-orch/scripts/runtime/config.ts";
 
 const execFileAsync = promisify(execFile);
 const ANSI_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
-const CACHE_TTL_MS = 60_000;
+const CACHE_TTL_MS = 10 * 60_000;
 
 export function resolveAgyBinary(preferredPath = "") {
   if (preferredPath) {
@@ -179,6 +179,10 @@ export async function getAgyModelCatalog({ binaryPath = "", forceRefresh = false
     }
   }
   return run;
+}
+
+export function getCachedAgyModelCatalog() {
+  return cachedCatalog;
 }
 
 export function clearAgyModelCatalogCache() {

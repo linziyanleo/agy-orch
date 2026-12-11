@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { discoverBackends } from "../../skills/agy-orch/scripts/runtime/config.ts";
+import { ArchiveStore } from "./archive-store.mjs";
 import {
   computeFindingCounts,
   readStderrTail,
@@ -312,6 +313,11 @@ export class RunStore {
   #lastScanAt = 0;
   #cachedRuns = [];
   #changeListeners = new Set();
+  #archiveStore;
+
+  constructor({ archiveStore } = {}) {
+    this.#archiveStore = archiveStore || new ArchiveStore();
+  }
 
   onChange(fn) {
     this.#changeListeners.add(fn);
@@ -584,12 +590,15 @@ export class RunStore {
       Boolean(run.backend_session_id) &&
       run.execution_status !== "running";
     const linkedThreadId = linkedThreadsByRunId?.get(run.run_id) ?? null;
+    const archivedAt = this.#archiveStore.getRunArchivedAt(run.run_id);
 
     return {
       runId: run.run_id,
       taskId: run.task_id,
       conversationId: run.conversation_id ?? null,
       matchSource: matchSource === "other_conversation" ? "global" : matchSource,
+      archived: Boolean(archivedAt),
+      archivedAt,
       command: run.command,
       role: run.role,
       backend: run.backend,
@@ -639,6 +648,7 @@ export class RunStore {
     workspaceUris = [],
     command = "",
     status = "",
+    archived = "active",
     limit = 50,
     linkedThreadsByRunId = null,
     force = false,
@@ -646,8 +656,11 @@ export class RunStore {
     const all = this.#scanAllRuns(force);
     const roots = normalizeWorkspaceUris(workspaceUris);
     const maxItems = Math.max(1, Math.min(200, Number(limit) || 50));
+    const archiveMode = archived === "archived" || archived === "all" ? archived : "active";
 
     const matched = [];
+    let archivedCount = 0;
+    let staleCount = 0;
     for (const run of all) {
       const matchSource = resolveMatchSource(run, conversationId, roots);
       if (scope === "conversation") {
@@ -663,19 +676,70 @@ export class RunStore {
       if (command && command !== "all" && run.command !== command) continue;
       if (status && status !== "all" && run.execution_status !== status) continue;
 
-      matched.push(this.#toListItem(run, matchSource, linkedThreadsByRunId));
-      if (matched.length >= maxItems) break;
+      const isArchived = this.#archiveStore.isRunArchived(run.run_id);
+      if (isArchived) {
+        archivedCount += 1;
+      } else if (
+        run.freshness_status === "stale_by_code_change" ||
+        run.freshness_status === "invalid_boundary"
+      ) {
+        staleCount += 1;
+      }
+
+      if (archiveMode === "active" && isArchived) continue;
+      if (archiveMode === "archived" && !isArchived) continue;
+
+      if (matched.length < maxItems) {
+        matched.push(this.#toListItem(run, matchSource, linkedThreadsByRunId));
+      }
     }
 
-    const digestInput = matched
-      .map(
+    const digestInput = [
+      this.#archiveStore.getVersion(),
+      ...matched.map(
         (r) =>
-          `${r.runId}:${r.executionStatus}:${r.acceptanceStatus}:${r.freshnessStatus}:${r.findingCounts?.unresolvedBlocking ?? 0}:${r.liveActivity?.eventCount ?? 0}:${r.linkedThreadId ?? ""}`
-      )
-      .join("|");
+          `${r.runId}:${r.archived ? 1 : 0}:${r.executionStatus}:${r.acceptanceStatus}:${r.freshnessStatus}:${r.findingCounts?.unresolvedBlocking ?? 0}:${r.liveActivity?.eventCount ?? 0}:${r.linkedThreadId ?? ""}`
+      ),
+    ].join("|");
     const cursor = crypto.createHash("sha256").update(digestInput).digest("hex").slice(0, 16);
 
-    return { runs: matched, cursor };
+    return { runs: matched, archivedCount, staleCount, cursor };
+  }
+
+  setRunArchived(runId, archived) {
+    if (!runId || !/^[A-Za-z0-9._-]{3,128}$/.test(runId)) {
+      return { ok: false, status: 400, error: "Invalid runId" };
+    }
+    const run = loadRun(runId);
+    if (!run) {
+      return { ok: false, status: 404, error: `Run '${runId}' not found` };
+    }
+    const res = this.#archiveStore.setRunArchived(runId, Boolean(archived));
+    this.#notifyChange();
+    return { ok: true, runId, ...res };
+  }
+
+  cleanStaleReviews({
+    scope = "workspace",
+    conversationId = "",
+    workspaceUris = [],
+    linkedThreadsByRunId = null,
+  } = {}) {
+    const { runs } = this.listRuns({
+      scope,
+      conversationId,
+      workspaceUris,
+      archived: "active",
+      limit: 200,
+      linkedThreadsByRunId,
+      force: true,
+    });
+    const staleIds = runs
+      .filter((r) => r.freshnessStatus === "stale_by_code_change" || r.freshnessStatus === "invalid_boundary")
+      .map((r) => r.runId);
+    const { changed } = this.#archiveStore.setRunsArchived(staleIds, true);
+    if (changed > 0) this.#notifyChange();
+    return { ok: true, cleanedCount: staleIds.length, cleanedRunIds: staleIds };
   }
 
   getSummaryCounts({ conversationId = "", workspaceUris = [], linkedThreadsByRunId = null } = {}) {

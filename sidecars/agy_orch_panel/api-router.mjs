@@ -11,7 +11,8 @@ import { promisify } from "node:util";
 import { inspectGitUpdateStatus, pullUpdate } from "../../scripts/install.mjs";
 import { discoverBackends } from "../../skills/agy-orch/scripts/runtime/config.ts";
 import { getStateDir, getUserConfigPath } from "../../skills/agy-orch/scripts/runtime/paths.ts";
-import { getAgyModelCatalog } from "./agy-models.mjs";
+import { getAgyModelCatalog, getCachedAgyModelCatalog } from "./agy-models.mjs";
+import { buildBackendsView, saveBackendSettings } from "./backend-settings.mjs";
 import { buildRolesView, saveRoleSettings } from "./role-settings.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -78,6 +79,7 @@ async function execAgentApi(args, { projectId } = {}) {
 
 const SETTINGS_METHODS = new Map([
   ["/api/config/roles", ["GET", "POST"]],
+  ["/api/config/backends", ["GET", "POST"]],
   ["/api/system/update-status", ["GET"]],
   ["/api/system/hot-update", ["POST"]],
   ["/api/system/hot-reload", ["POST"]],
@@ -142,17 +144,33 @@ export function resolveHostUiLang() {
   return normalizeUiLang(envLocale) || "en";
 }
 
-async function getRoleSettings(codexSupervisor, { agyBinaryPath = "", forceRefresh = false } = {}) {
-  const [, agyCatalog] = await Promise.all([
-    Promise.race([
-      codexSupervisor.ensureModelsLoaded({ forceRefresh }),
-      new Promise((resolve) => setTimeout(resolve, 3500).unref()),
-    ]),
-    Promise.race([
-      getAgyModelCatalog({ binaryPath: agyBinaryPath, forceRefresh }).catch(() => null),
-      new Promise((resolve) => setTimeout(() => resolve(null), 5000).unref()),
-    ]),
-  ]);
+async function getRoleSettings(
+  codexSupervisor,
+  { agyBinaryPath = "", forceRefresh = false, fast = false } = {},
+) {
+  let agyCatalog = null;
+  if (fast && !forceRefresh && !agyBinaryPath) {
+    // Instant non-blocking read: return cached catalogs immediately (<5ms) and warm in background if missing
+    if (!codexSupervisor.modelsLoaded && codexSupervisor.getCapabilities().available) {
+      void codexSupervisor.ensureModelsLoaded({ forceRefresh: false }).catch(() => {});
+    }
+    agyCatalog = getCachedAgyModelCatalog();
+    if (!agyCatalog) {
+      void getAgyModelCatalog({ binaryPath: "", forceRefresh: false }).catch(() => {});
+    }
+  } else {
+    const [, fetchedAgy] = await Promise.all([
+      Promise.race([
+        codexSupervisor.ensureModelsLoaded({ forceRefresh }),
+        new Promise((resolve) => setTimeout(resolve, 3500).unref()),
+      ]),
+      Promise.race([
+        getAgyModelCatalog({ binaryPath: agyBinaryPath, forceRefresh }).catch(() => null),
+        new Promise((resolve) => setTimeout(() => resolve(null), 5000).unref()),
+      ]),
+    ]);
+    agyCatalog = fetchedAgy;
+  }
   const { roles, schemaTemplates } = buildRolesView();
   const codexModels = codexSupervisor.getModels();
   const codexDefaults = codexSupervisor.getDefaults();
@@ -268,12 +286,22 @@ export function createApiHandler({
     try {
       if (pathname === "/api/config/roles" && method === "GET") {
         const forceRefresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
-        sendJson(res, 200, await getRoleSettings(codexSupervisor, { agyBinaryPath, forceRefresh }));
+        const fast = url.searchParams.get("fast") === "1" || url.searchParams.get("fast") === "true";
+        sendJson(res, 200, await getRoleSettings(codexSupervisor, { agyBinaryPath, forceRefresh, fast }));
         return true;
       }
       if (pathname === "/api/config/roles" && method === "POST") {
         saveRoleSettings(await readJsonBody(req), codexSupervisor.getModels(), codexSupervisor.getDefaults());
-        sendJson(res, 200, await getRoleSettings(codexSupervisor, { agyBinaryPath }));
+        sendJson(res, 200, await getRoleSettings(codexSupervisor, { agyBinaryPath, fast: !agyBinaryPath }));
+        return true;
+      }
+      if (pathname === "/api/config/backends" && method === "GET") {
+        sendJson(res, 200, buildBackendsView());
+        return true;
+      }
+      if (pathname === "/api/config/backends" && method === "POST") {
+        saveBackendSettings(await readJsonBody(req));
+        sendJson(res, 200, buildBackendsView());
         return true;
       }
       // --- Official Sidecar SDK Agent API bridges (async, non-blocking) ---
@@ -521,6 +549,7 @@ export function createApiHandler({
         const workspaceUris = url.searchParams.get("workspaceUris") || "";
         const command = url.searchParams.get("command") || "";
         const status = url.searchParams.get("status") || "";
+        const archived = url.searchParams.get("archived") || "active";
         const limit = Number(url.searchParams.get("limit")) || 50;
         const result = runStore.listRuns({
           scope,
@@ -528,6 +557,7 @@ export function createApiHandler({
           workspaceUris,
           command,
           status,
+          archived,
           limit,
           linkedThreadsByRunId: codexSupervisor.linkedThreadsByRunId,
         });
@@ -535,7 +565,22 @@ export function createApiHandler({
         return true;
       }
 
-      const runMatch = /^\/api\/runs\/([^/]+)(?:\/(diff|dispose|check-freshness|cancel|share-preview))?$/.exec(pathname);
+      if (pathname === "/api/runs/clean-stale" && method === "POST") {
+        const body = await readJsonBody(req);
+        const scope = typeof body?.scope === "string" && body.scope ? body.scope : "workspace";
+        const conversationId = typeof body?.conversationId === "string" ? body.conversationId : defaultConversationId || "";
+        const workspaceUris = body?.workspaceUris ?? "";
+        const out = runStore.cleanStaleReviews({
+          scope,
+          conversationId,
+          workspaceUris,
+          linkedThreadsByRunId: codexSupervisor.linkedThreadsByRunId,
+        });
+        sendJson(res, 200, out);
+        return true;
+      }
+
+      const runMatch = /^\/api\/runs\/([^/]+)(?:\/(diff|dispose|check-freshness|cancel|share-preview|archive))?$/.exec(pathname);
       if (runMatch) {
         const runId = decodeURIComponent(runMatch[1]);
         const sub = runMatch[2] || "";
@@ -620,14 +665,26 @@ export function createApiHandler({
           sendJson(res, 200, { run: out.run, killResult: out.killResult });
           return true;
         }
+
+        if (sub === "archive" && method === "POST") {
+          const body = await readJsonBody(req);
+          const out = runStore.setRunArchived(runId, body?.archived !== false);
+          if (!out.ok) {
+            sendJson(res, out.status || 400, { error: out.error });
+            return true;
+          }
+          sendJson(res, 200, out);
+          return true;
+        }
       }
 
       // --- Phase 2: Interactive Codex Threads ---
       if (pathname === "/api/codex/threads" && method === "GET") {
         const workspaceUris = url.searchParams.get("workspaceUris") || "";
         const limit = Number(url.searchParams.get("limit")) || 30;
+        const archived = url.searchParams.get("archived") || "active";
         const syncServer = url.searchParams.get("sync") === "1" || url.searchParams.get("sync") === "true";
-        const result = await codexSupervisor.listThreads({ workspaceUris, limit, syncServer });
+        const result = await codexSupervisor.listThreads({ workspaceUris, limit, syncServer, archived });
         sendJson(res, 200, result);
         return true;
       }
@@ -656,7 +713,7 @@ export function createApiHandler({
         return true;
       }
 
-      const threadMatch = /^\/api\/codex\/threads\/([^/]+)(?:\/(turns|steer|interrupt|export-summary))?$/.exec(pathname);
+      const threadMatch = /^\/api\/codex\/threads\/([^/]+)(?:\/(turns|steer|interrupt|export-summary|archive))?$/.exec(pathname);
       if (threadMatch) {
         const threadId = decodeURIComponent(threadMatch[1]);
         const sub = threadMatch[2] || "";
@@ -692,6 +749,13 @@ export function createApiHandler({
 
         if (sub === "interrupt" && method === "POST") {
           const out = await codexSupervisor.interruptTurn(threadId);
+          sendJson(res, 200, out);
+          return true;
+        }
+
+        if (sub === "archive" && method === "POST") {
+          const body = await readJsonBody(req);
+          const out = codexSupervisor.setThreadArchived(threadId, body?.archived !== false);
           sendJson(res, 200, out);
           return true;
         }

@@ -15,6 +15,7 @@ import { buildSettingsInjection, getRendererSocket } from "../sidecars/agy_orch_
 import { getBackend, resolveRunSettings } from "../skills/agy-orch/scripts/runtime/config.ts";
 import { formatResultSummaryView, formatStatusView } from "../skills/agy-orch/scripts/runtime/disclosure.ts";
 import { runExecutionCommand } from "../skills/agy-orch/scripts/runtime/runner.ts";
+import { applyDispositions } from "../skills/agy-orch/scripts/runtime/schema-validate.ts";
 import { formatSwarmPost } from "../skills/agy-orch/scripts/runtime/swarm.ts";
 
 const exec = promisify(execFile);
@@ -594,4 +595,135 @@ test("runtime: custom role prompt_text and output_schema validate output and rej
   assert.equal(badRun.ok, false);
   assert.equal(badRun.run?.failure_kind, "invalid_output_schema");
   assert.match(badRun.run?.failure_message ?? "", /custom role schema validation/);
+});
+
+test("backends & role icon API: save/delete custom Agent CLI profiles and persist role emoji icon", async (t) => {
+  const home = tempDir(t);
+  const state = path.join(home, ".local/state/agy-orch");
+  const configDir = path.join(home, ".config/agy-orch");
+  const vars = {
+    HOME: home,
+    AGY_ORCH_CONFIG_DIR: configDir,
+    AGY_ORCH_STATE_DIR: state,
+    ANTIGRAVITY_EXECUTABLE_DATA_DIR: state,
+    CODEX_HOME: path.join(home, ".codex"),
+  };
+  const previous = Object.fromEntries(Object.keys(vars).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, vars);
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  const panel = createPanelServer({ token: "panel-token", settingsToken: "settings-token", isStandalone: true });
+  const port = await panel.listen();
+  t.after(() => panel.close());
+  const base = `http://127.0.0.1:${port}`;
+  const headers = { "Content-Type": "application/json", "X-Sidecar-Token": "settings-token" };
+
+  // 1. GET /api/config/backends lists bundled profiles
+  const listRes = await fetch(`${base}/api/config/backends`, { headers });
+  assert.equal(listRes.status, 200);
+  const listData = (await listRes.json()) as { backends: Array<{ name: string; source: string }> };
+  assert.ok(listData.backends.some((b) => b.name === "codex" && b.source === "bundled"));
+
+  // 2. POST /api/config/backends saves custom Agent profile
+  const saveRes = await fetch(`${base}/api/config/backends`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      saveBackend: {
+        name: "my_custom_cli",
+        display_name: "My Custom Agent",
+        binary: process.execPath,
+        output_protocol: "plain-text",
+        exec: { base_args: ["--version"], prompt_mode: "arg", model_flag: "--model" },
+        defaults: { model: "custom-v1", timeout_sec: 900 },
+      },
+    }),
+  });
+  assert.equal(saveRes.status, 200);
+  const savedData = (await saveRes.json()) as {
+    backends: Array<{ name: string; display_name: string; source: string; available: boolean }>;
+  };
+  const created = savedData.backends.find((b) => b.name === "my_custom_cli");
+  assert.ok(created);
+  assert.equal(created.display_name, "My Custom Agent");
+  assert.equal(created.source, "user");
+  assert.equal(created.available, true);
+  assert.ok(fs.existsSync(path.join(configDir, "backends", "my_custom_cli.json")));
+
+  // 3. Role emoji icon persists via POST /api/config/roles
+  const iconRes = await fetch(`${base}/api/config/roles`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ roles: { reviewer: { icon: "🧪", backend: "my_custom_cli" } } }),
+  });
+  assert.equal(iconRes.status, 200);
+  const iconData = (await iconRes.json()) as { roles: Record<string, { icon?: string; backend?: string }> };
+  assert.equal(iconData.roles.reviewer.icon, "🧪");
+  assert.equal(iconData.roles.reviewer.backend, "my_custom_cli");
+
+  // 4. Built-in Agent cannot be deleted, custom Agent deletes cleanly
+  const badDelete = await fetch(`${base}/api/config/backends`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ deleteBackend: "codex" }),
+  });
+  assert.equal(badDelete.status, 404);
+
+  const delRes = await fetch(`${base}/api/config/backends`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ deleteBackend: "my_custom_cli" }),
+  });
+  assert.equal(delRes.status, 200);
+  const afterDel = (await delRes.json()) as { backends: Array<{ name: string }> };
+  assert.equal(afterDel.backends.some((b) => b.name === "my_custom_cli"), false);
+  assert.equal(fs.existsSync(path.join(configDir, "backends", "my_custom_cli.json")), false);
+
+  // 5. Unlimited max_rounds (null -> 0) persists and never blocks on round cap
+  const unlimRes = await fetch(`${base}/api/config/roles`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ roles: { reviewer: { max_rounds: null } } }),
+  });
+  assert.equal(unlimRes.status, 200);
+  const unlimData = (await unlimRes.json()) as { roles: Record<string, { max_rounds: number | null }> };
+  assert.equal(unlimData.roles.reviewer.max_rounds, null);
+
+  const resolved = resolveRunSettings({ command: "review-changes", role: "reviewer" });
+  assert.equal(resolved.max_rounds, 0);
+
+  const disp = applyDispositions(
+    {
+      round: 5,
+      max_rounds: 0,
+      execution_status: "completed",
+      freshness_status: "fresh",
+      boundary_violation: false,
+      parsed_output: {
+        verdict: "changes_requested",
+        summary: "1 defect",
+        findings: [
+          {
+            id: "D1",
+            category: "real_defect",
+            blocking: true,
+            title: "Defect",
+            evidence: "a.ts:1",
+            trigger: "always",
+            impact: "bug",
+            minimal_fix: "fix",
+            files: ["a.ts"],
+          },
+        ],
+      },
+    } as Parameters<typeof applyDispositions>[0],
+    [],
+  );
+  assert.equal(disp.ok, true);
+  assert.equal(disp.acceptance_status, "changes_requested");
 });
