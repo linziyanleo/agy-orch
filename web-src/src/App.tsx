@@ -1244,17 +1244,13 @@ export function App() {
   const waitForRespawn = useCallback(
     async (previousBootId: string) => {
       setHotUpdateMsg(tr("msgWaitingRespawn"));
-      const deadline = Date.now() + 18_000;
+      const deadline = Date.now() + 25_000;
       while (Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 350));
         try {
           const health = await fetch(`/api/health?_t=${Date.now()}`, { cache: "no-store" }).then((r) => r.json());
           const bootChanged = !previousBootId || (health?.bootId && health.bootId !== previousBootId);
-          const assetChangedNow =
-            Boolean(initialAssetVersionRef.current) &&
-            Boolean(health?.assetVersion) &&
-            health.assetVersion !== initialAssetVersionRef.current;
-          if (health?.ok && (bootChanged || assetChangedNow)) {
+          if (health?.ok && bootChanged) {
             setHotUpdateMsg(tr("msgReloadReady"));
             const bust = String(health.bootId || health.assetVersion || Date.now());
             setTimeout(() => hardReloadPanel(bust), 180);
