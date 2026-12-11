@@ -71,7 +71,7 @@ export interface RoleConfig {
   backend?: string;
   model?: string | null;
   effort?: string;
-  max_rounds?: number;
+  max_rounds?: number | null;
   timeout_sec?: number;
   description?: string;
   prompt_text?: string | null;
@@ -82,7 +82,7 @@ export interface ProjectConfig {
   roles?: Record<string, Partial<RoleConfig>>;
   defaults?: {
     timeout_sec?: number;
-    max_rounds?: number;
+    max_rounds?: number | null;
     scope?: Partial<PacketScope>;
   };
 }
@@ -91,7 +91,7 @@ export interface UserConfig {
   roles?: Record<string, RoleConfig>;
   defaults?: {
     timeout_sec?: number;
-    max_rounds?: number;
+    max_rounds?: number | null;
   };
 }
 

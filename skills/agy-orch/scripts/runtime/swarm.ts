@@ -128,7 +128,8 @@ export function formatSwarmPost(
   const prefixParts: string[] = [];
   if (mention && /^[^\s@]+$/.test(mention)) prefixParts.push(`@${mention}`);
   if (opts.done) prefixParts.push("[done]");
-  const header = `${run.backend} model=${run.model ?? "default"} effort=${run.effort ?? "default"} cmd=${run.command} round=${run.round}/${run.max_rounds} run_id=${run.run_id}`;
+  const roundPart = run.max_rounds > 0 ? `${run.round}/${run.max_rounds}` : String(run.round);
+  const header = `${run.backend} model=${run.model ?? "default"} effort=${run.effort ?? "default"} cmd=${run.command} round=${roundPart} run_id=${run.run_id}`;
   const lines = [
     prefixParts.length ? `${prefixParts.join(" ")} ${header}` : header,
     `execution=${run.execution_status} acceptance=${run.acceptance_status} freshness=${run.freshness_status} verdict_valid=${run.verdict_valid}`,

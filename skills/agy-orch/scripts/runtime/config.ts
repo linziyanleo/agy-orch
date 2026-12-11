@@ -156,7 +156,7 @@ function sanitizeProjectConfig(
       for (const [dk, dv] of Object.entries(raw.defaults)) {
         if (dk === "timeout_sec" && typeof dv === "number") {
           defs.timeout_sec = dv;
-        } else if (dk === "max_rounds" && typeof dv === "number") {
+        } else if (dk === "max_rounds" && (typeof dv === "number" || dv === null)) {
           defs.max_rounds = dv;
         } else if (dk === "scope" && isPlainObject(dv)) {
           defs.scope = dv as ProjectConfig["defaults"] extends infer D
@@ -200,9 +200,11 @@ function mergeRole(
   const userPromptText = Object.hasOwn(user, "prompt_text") ? user.prompt_text : undefined;
   const userOutputSchema = Object.hasOwn(user, "output_schema") ? user.output_schema : undefined;
   const userDescription = typeof user.description === "string" ? user.description : undefined;
+  const userIcon = typeof (user as Record<string, unknown>).icon === "string" ? String((user as Record<string, unknown>).icon) : undefined;
   return {
     ...role,
     prompt: skill.prompt,
+    ...(userIcon !== undefined ? { icon: userIcon } : {}),
     ...(userDescription !== undefined ? { description: userDescription } : {}),
     ...(userPromptText !== undefined ? { prompt_text: userPromptText } : {}),
     ...(userOutputSchema !== undefined ? { output_schema: userOutputSchema } : {}),
@@ -238,9 +240,15 @@ export function loadMergedConfig(cwd?: string, skillRoles = loadSkillRoles()): R
       userCfg.defaults?.timeout_sec ??
       DEFAULT_LIMITS.timeout_sec,
     max_rounds:
-      projectCfg.defaults?.max_rounds ??
-      userCfg.defaults?.max_rounds ??
-      DEFAULT_LIMITS.max_rounds,
+      projectCfg.defaults?.max_rounds === null
+        ? 0
+        : projectCfg.defaults?.max_rounds !== undefined
+          ? projectCfg.defaults.max_rounds
+          : userCfg.defaults?.max_rounds === null
+            ? 0
+            : userCfg.defaults?.max_rounds !== undefined
+              ? userCfg.defaults.max_rounds
+              : DEFAULT_LIMITS.max_rounds,
   };
 
   return {
@@ -368,7 +376,14 @@ export function resolveRunSettings(input: ResolveRunInput): ResolvedRunSettings 
     roleCfg.timeout_sec ??
     backendDefaults?.timeout_sec ??
     merged.defaults.timeout_sec;
-  const max_rounds = input.max_rounds ?? roleCfg.max_rounds ?? merged.defaults.max_rounds;
+  const max_rounds =
+    input.max_rounds !== undefined
+      ? input.max_rounds
+      : roleCfg.max_rounds === null
+        ? 0
+        : roleCfg.max_rounds !== undefined
+          ? roleCfg.max_rounds
+          : merged.defaults.max_rounds;
 
   return {
     role,

@@ -1250,9 +1250,11 @@ export async function steerRun(opts: SteerRunOptions): Promise<{
     };
   }
 
+  const hasRoundCap = typeof prevRun.max_rounds === "number" && prevRun.max_rounds > 0;
   if (
     (prevRun.command === "review-plan" || prevRun.command === "review-changes") &&
     prevRun.execution_status === "completed" &&
+    hasRoundCap &&
     prevRun.round >= prevRun.max_rounds
   ) {
     return {

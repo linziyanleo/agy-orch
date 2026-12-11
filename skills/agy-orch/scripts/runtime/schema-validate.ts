@@ -568,7 +568,9 @@ export function applyDispositions(
     acceptance_status = "stale";
   } else if (unresolvedBlockingIds.length > 0) {
     // Round cap NEVER auto-approves an unresolved real_defect or requirement_gap.
-    acceptance_status = run.round >= run.max_rounds ? "blocked" : "changes_requested";
+    // max_rounds <= 0 means unlimited rounds.
+    const hasRoundCap = typeof run.max_rounds === "number" && run.max_rounds > 0;
+    acceptance_status = hasRoundCap && run.round >= run.max_rounds ? "blocked" : "changes_requested";
   } else if (findings.length === 0 && verdict !== "approve") {
     acceptance_status = verdict;
   } else {
