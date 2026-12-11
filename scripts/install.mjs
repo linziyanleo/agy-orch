@@ -539,28 +539,38 @@ function parseCompatibilityFromReleaseBody(body) {
 }
 
 function rollbackSkillSnapshots(snapshots) {
+  const failedFiles = [];
   for (const snap of snapshots) {
-    try {
-      const originalSet = new Set(snap.originalFiles);
-      for (const rel of collectSkillFiles(snap.targetDir)) {
-        if (originalSet.has(rel)) continue;
-        const target = path.resolve(snap.targetDir, rel);
-        if (target.startsWith(`${snap.targetDir}${path.sep}`)) {
-          fs.rmSync(target, { force: true });
-          pruneEmptyParents(path.dirname(target), snap.targetDir);
-        }
+    for (const rel of snap.createdFiles || []) {
+      const target = path.resolve(snap.targetDir, rel);
+      if (!target.startsWith(`${snap.targetDir}${path.sep}`)) continue;
+      try {
+        fs.rmSync(target, { force: true });
+        pruneEmptyParents(path.dirname(target), snap.targetDir);
+      } catch {
+        if (lstat(target)) failedFiles.push(target);
       }
-      for (const rel of snap.originalFiles) {
-        const backupFile = path.join(snap.backupPath, rel);
-        const target = path.resolve(snap.targetDir, rel);
-        if (lstat(backupFile) && target.startsWith(`${snap.targetDir}${path.sep}`)) {
-          copyFileAtomic(backupFile, target);
+    }
+    for (const rel of snap.modifiedFiles || []) {
+      const backupFile = path.join(snap.backupPath, rel);
+      const target = path.resolve(snap.targetDir, rel);
+      if (!lstat(backupFile) || !target.startsWith(`${snap.targetDir}${path.sep}`)) continue;
+      try {
+        copyFileAtomic(backupFile, target);
+      } catch {
+        let unchanged = false;
+        try {
+          if (lstat(target)?.isFile() && lstat(backupFile)?.isFile()) {
+            unchanged = sha256File(target) === sha256File(backupFile);
+          }
+        } catch {
+          unchanged = false;
         }
+        if (!unchanged) failedFiles.push(target);
       }
-    } catch {
-      // continue rolling back remaining skill targets
     }
   }
+  return { complete: failedFiles.length === 0, failedFiles };
 }
 
 function syncInstalledSkillsInternal(pluginRoot, home = os.homedir(), { backupDir = "", snapshots = null } = {}) {
@@ -606,14 +616,24 @@ function syncInstalledSkillsInternal(pluginRoot, home = os.homedir(), { backupDi
       continue;
     }
 
+    let snap = null;
+    let originalSet = null;
     if (backupDir && Array.isArray(snapshots)) {
       const originalFiles = collectSkillFiles(realTarget);
+      originalSet = new Set(originalFiles);
       const backupPath = path.join(backupDir, `skill-${snapIdx++}`);
       fs.mkdirSync(backupPath, { recursive: true });
       for (const rel of originalFiles) {
         copyFileAtomic(path.join(realTarget, rel), path.join(backupPath, rel));
       }
-      snapshots.push({ targetDir: realTarget, backupPath, originalFiles });
+      snap = {
+        targetDir: realTarget,
+        backupPath,
+        originalFiles,
+        createdFiles: new Set(),
+        modifiedFiles: new Set(),
+      };
+      snapshots.push(snap);
     }
 
     try {
@@ -621,12 +641,19 @@ function syncInstalledSkillsInternal(pluginRoot, home = os.homedir(), { backupDi
         const to = path.resolve(realTarget, rel);
         if (to !== realTarget && !to.startsWith(`${realTarget}${path.sep}`)) continue;
         copyFileAtomic(path.join(sourceSkillDir, rel), to);
+        if (snap) {
+          if (originalSet.has(rel)) snap.modifiedFiles.add(rel);
+          else snap.createdFiles.add(rel);
+        }
       }
       for (const rel of collectSkillFiles(realTarget)) {
         if (sourceSet.has(rel)) continue;
         const stale = path.resolve(realTarget, rel);
         if (stale.startsWith(`${realTarget}${path.sep}`)) {
           fs.rmSync(stale, { force: true });
+          if (snap && originalSet.has(rel)) {
+            snap.modifiedFiles.add(rel);
+          }
         }
       }
     } catch (err) {
@@ -768,15 +795,15 @@ async function syncNonGitInstall(before, { canPull, onBeforeCommit = null }) {
       for (const rel of nextFiles) {
         const target = path.resolve(realRoot, rel);
         if (target !== realRoot && !target.startsWith(`${realRoot}${path.sep}`)) continue;
-        if (!backedUpSet.has(rel)) createdFiles.push(rel);
         copyFileAtomic(path.join(temp, rel), target);
-        modifiedFiles.add(rel);
+        if (!backedUpSet.has(rel)) createdFiles.push(rel);
+        else modifiedFiles.add(rel);
       }
       for (const rel of staleFiles) {
         const target = path.resolve(realRoot, rel);
         if (target.startsWith(`${realRoot}${path.sep}`)) {
-          modifiedFiles.add(rel);
           fs.rmSync(target, { force: true });
+          modifiedFiles.add(rel);
           pruneEmptyParents(path.dirname(target), realRoot);
         }
       }
@@ -795,7 +822,8 @@ async function syncNonGitInstall(before, { canPull, onBeforeCommit = null }) {
         await onBeforeCommit({ pluginRoot: realRoot, appliedVia: "archive-sync" });
       }
     } catch (applyErr) {
-      rollbackSkillSnapshots(skillSnapshots);
+      const skillRollback = rollbackSkillSnapshots(skillSnapshots);
+      let pluginRollbackOk = true;
       for (const rel of createdFiles) {
         try {
           const target = path.resolve(realRoot, rel);
@@ -804,7 +832,7 @@ async function syncNonGitInstall(before, { canPull, onBeforeCommit = null }) {
             pruneEmptyParents(path.dirname(target), realRoot);
           }
         } catch {
-          // continue rollback
+          pluginRollbackOk = false;
         }
       }
       for (const rel of backedUpFiles) {
@@ -814,7 +842,7 @@ async function syncNonGitInstall(before, { canPull, onBeforeCommit = null }) {
           const target = path.resolve(realRoot, rel);
           if (lstat(backupFile)) copyFileAtomic(backupFile, target);
         } catch {
-          // continue rollback
+          pluginRollbackOk = false;
         }
       }
       try {
@@ -824,13 +852,16 @@ async function syncNonGitInstall(before, { canPull, onBeforeCommit = null }) {
           fs.rmSync(metaPath, { force: true });
         }
       } catch {
-        // ignore
+        pluginRollbackOk = false;
       }
+      const rolledBack = pluginRollbackOk && skillRollback.complete;
       const wrapped = fail(
         applyErr.code || "PULL_FAILED",
-        `${applyErr.message || "Sync failed"} (rolled back cleanly)`,
+        rolledBack
+          ? `${applyErr.message || "Sync failed"} (rolled back cleanly)`
+          : `${applyErr.message || "Sync failed"} (partial rollback)`,
       );
-      wrapped.rolledBack = true;
+      wrapped.rolledBack = rolledBack;
       throw wrapped;
     }
 
@@ -888,21 +919,29 @@ export async function pullUpdate(root, { force = false, canPull = () => true, on
     }
     return { before, after, pulled, pullOutput, syncedSkills };
   } catch (applyErr) {
-    rollbackSkillSnapshots(skillSnapshots);
-    let rolledBack = false;
-    if (pulled && before.localHead && !before.dirty) {
+    const skillRollback = rollbackSkillSnapshots(skillSnapshots);
+    let gitRolledBack = !pulled;
+    if (pulled && before.localHead) {
       try {
-        await git(before.pluginRoot, ["reset", "--hard", before.localHead], 15_000);
-        rolledBack = true;
+        await git(before.pluginRoot, ["reset", "--keep", before.localHead], 15_000);
+        gitRolledBack = (await git(before.pluginRoot, ["rev-parse", "HEAD"])) === before.localHead;
       } catch {
-        // leave rolledBack false if git reset failed
+        if (!before.dirty) {
+          try {
+            await git(before.pluginRoot, ["reset", "--hard", before.localHead], 15_000);
+            gitRolledBack = (await git(before.pluginRoot, ["rev-parse", "HEAD"])) === before.localHead;
+          } catch {
+            gitRolledBack = false;
+          }
+        }
       }
-    } else if (!pulled) {
-      rolledBack = true;
     }
+    const rolledBack = gitRolledBack && skillRollback.complete;
     const wrapped = fail(
       applyErr.code || "PULL_FAILED",
-      rolledBack ? `${applyErr.message || "Update failed"} (rolled back cleanly)` : applyErr.message || "Update failed",
+      rolledBack
+        ? `${applyErr.message || "Update failed"} (rolled back cleanly)`
+        : `${applyErr.message || "Update failed"} (partial rollback)`,
     );
     wrapped.rolledBack = rolledBack;
     throw wrapped;
@@ -1519,17 +1558,18 @@ export async function applyReleaseHotUpdate(
         for (const rel of nextFiles) {
           const src = path.join(payloadRoot, rel);
           const target = path.resolve(realRoot, rel);
+          copyFileAtomic(src, target);
           if (!backedUpSet.has(rel)) {
             createdFiles.push(rel);
+          } else {
+            modifiedFiles.add(rel);
           }
-          copyFileAtomic(src, target);
-          modifiedFiles.add(rel);
         }
         for (const rel of staleFiles) {
           const target = path.resolve(realRoot, rel);
           if (target.startsWith(`${realRoot}${path.sep}`)) {
-            modifiedFiles.add(rel);
             fs.rmSync(target, { force: true });
+            modifiedFiles.add(rel);
             pruneEmptyParents(path.dirname(target), realRoot);
           }
         }
@@ -1583,12 +1623,23 @@ export async function applyReleaseHotUpdate(
         });
       }
     } catch (applyErr) {
-      rollbackSkillSnapshots(skillSnapshots);
+      const skillRollback = rollbackSkillSnapshots(skillSnapshots);
+      let pluginRollbackOk = true;
       if (appliedVia === "git-tag" && beforeGit.localHead) {
         try {
-          await git(realRoot, ["reset", "--hard", beforeGit.localHead], 15_000);
+          await git(realRoot, ["reset", "--keep", beforeGit.localHead], 15_000);
+          pluginRollbackOk = (await git(realRoot, ["rev-parse", "HEAD"])) === beforeGit.localHead;
         } catch {
-          // continue restoring metadata
+          if (!beforeGit.dirty) {
+            try {
+              await git(realRoot, ["reset", "--hard", beforeGit.localHead], 15_000);
+              pluginRollbackOk = (await git(realRoot, ["rev-parse", "HEAD"])) === beforeGit.localHead;
+            } catch {
+              pluginRollbackOk = false;
+            }
+          } else {
+            pluginRollbackOk = false;
+          }
         }
       } else {
         for (const rel of createdFiles) {
@@ -1599,7 +1650,7 @@ export async function applyReleaseHotUpdate(
               pruneEmptyParents(path.dirname(target), realRoot);
             }
           } catch {
-            // continue rolling back remaining files
+            pluginRollbackOk = false;
           }
         }
         for (const rel of backedUpFiles) {
@@ -1611,7 +1662,7 @@ export async function applyReleaseHotUpdate(
               copyFileAtomic(backupFile, target);
             }
           } catch {
-            // continue rolling back remaining files
+            pluginRollbackOk = false;
           }
         }
       }
@@ -1622,13 +1673,16 @@ export async function applyReleaseHotUpdate(
           fs.rmSync(metaPath, { force: true });
         }
       } catch {
-        // ignore
+        pluginRollbackOk = false;
       }
+      const rolledBack = pluginRollbackOk && skillRollback.complete;
       const wrapped = fail(
         applyErr.code || "RELEASE_APPLY_FAILED",
-        `${applyErr.message || "Release apply failed"} (rolled back cleanly)`,
+        rolledBack
+          ? `${applyErr.message || "Release apply failed"} (rolled back cleanly)`
+          : `${applyErr.message || "Release apply failed"} (partial rollback)`,
       );
-      wrapped.rolledBack = true;
+      wrapped.rolledBack = rolledBack;
       throw wrapped;
     }
 

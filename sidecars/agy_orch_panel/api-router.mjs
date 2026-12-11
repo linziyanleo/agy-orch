@@ -548,49 +548,43 @@ export function createApiHandler({
           });
           return true;
         }
-        if (reloadCoordinator) {
+        if (reloadCoordinator?.swap) {
           retiring = true;
-          const prep = await reloadCoordinator.prepare({ reason: "hot-reload", force });
-          if (!prep.ok) {
+          const swapped = await reloadCoordinator.swap({ reason: "hot-reload", force });
+          if (!swapped.ok) {
             clearRetiring();
+            if (swapped.code === "ACTIVE_WORK_IN_PROGRESS") {
+              sendJson(res, 409, {
+                error: "当前有活跃的对话或待审批操作，请结束后再热重载，或勾选强制热重载。",
+                code: "ACTIVE_WORK_IN_PROGRESS",
+              });
+              return true;
+            }
             sendJson(res, 502, {
-              error: `热重载失败：新版本 Worker 启动失败（${prep.error}）`,
+              error: `热重载失败：新版本 Worker 切换失败（${swapped.error}）`,
               code: "HOT_RELOAD_FAILED",
             });
             return true;
           }
-          if (!force && hasAnyActiveWork()) {
-            reloadCoordinator.abort(prep.requestId);
-            clearRetiring();
-            sendJson(res, 409, {
-              error: "当前有活跃的对话或待审批操作，请结束后再热重载，或勾选强制热重载。",
-              code: "ACTIVE_WORK_IN_PROGRESS",
-            });
-            return true;
-          }
           armRetiringSafetyReset();
-          let committed = false;
-          const commitOnce = () => {
-            if (committed) return;
-            committed = true;
+          let retired = false;
+          const finishRetire = () => {
+            if (retired) return;
+            retired = true;
             clearTimeout(fallbackTimer);
-            if (!force && hasAnyActiveWork()) {
-              reloadCoordinator.abort(prep.requestId);
-              clearRetiring();
-              return;
-            }
-            reloadCoordinator.commit(prep.requestId);
+            reloadCoordinator.retireDone?.(swapped.requestId);
           };
-          const fallbackTimer = setTimeout(commitOnce, 160);
+          const fallbackTimer = setTimeout(finishRetire, 160);
           res.once("finish", () => {
-            setTimeout(commitOnce, 20).unref?.();
+            setTimeout(finishRetire, 20).unref?.();
           });
           sendJson(res, 200, {
             ok: true,
             restarting: true,
+            swapped: true,
             previousBootId: bootId,
-            nextBootId: prep.bootId || undefined,
-            message: "正在原地热重启 Sidecar 后端，无需重启 Antigravity 客户端…",
+            nextBootId: swapped.bootId || undefined,
+            message: "已完成 Sidecar 后端原地热切，无需重启 Antigravity 客户端…",
           });
           return true;
         }
@@ -613,20 +607,20 @@ export function createApiHandler({
           return true;
         }
         updateInProgress = true;
-        let preparedReload = null;
+        let completedSwap = null;
         try {
           const canPull = () => force || !hasAnyActiveWork();
-          const prepareReplacementWorker = async () => {
+          const swapReplacementWorker = async () => {
             const willRestart = Boolean(requestHotReload && (force || !hasAnyActiveWork()));
-            if (!willRestart || preparedReload) return;
-            if (reloadCoordinator) {
-              const prep = await reloadCoordinator.prepare({ reason: "hot-update", force });
-              if (!prep.ok) {
-                const err = new Error(`新版本 Sidecar Worker 启动失败，已自动回滚：${prep.error}`);
-                err.code = "HOT_RELOAD_FAILED";
+            if (!willRestart || completedSwap) return;
+            if (reloadCoordinator?.swap) {
+              const swapped = await reloadCoordinator.swap({ reason: "hot-update", force });
+              if (!swapped.ok) {
+                const err = new Error(`新版本 Sidecar Worker 切换失败，已自动回滚：${swapped.error}`);
+                err.code = swapped.code === "ACTIVE_WORK_IN_PROGRESS" ? "ACTIVE_WORK_IN_PROGRESS" : "HOT_RELOAD_FAILED";
                 throw err;
               }
-              preparedReload = prep;
+              completedSwap = swapped;
             } else if (typeof verifyWorkerBoot === "function") {
               const probe = await verifyWorkerBoot();
               if (!probe.ok) {
@@ -647,14 +641,14 @@ export function createApiHandler({
               result = await applyReleaseHotUpdate(pluginRoot, {
                 canPull,
                 force,
-                onBeforeCommit: prepareReplacementWorker,
+                onBeforeCommit: swapReplacementWorker,
               });
             } catch (err) {
               if (err.code === "NO_RELEASE_FOUND" && mode === "auto" && !hasExplicitReleaseEnv) {
                 result = await pullUpdate(pluginRoot, {
                   canPull,
                   force,
-                  onBeforeCommit: prepareReplacementWorker,
+                  onBeforeCommit: swapReplacementWorker,
                 });
               } else {
                 throw err;
@@ -664,13 +658,13 @@ export function createApiHandler({
             result = await pullUpdate(pluginRoot, {
               canPull,
               force,
-              onBeforeCommit: prepareReplacementWorker,
+              onBeforeCommit: swapReplacementWorker,
             });
           }
           cachedReleaseStatus = null;
-          const restarting = Boolean(preparedReload || (requestHotReload && (force || !hasAnyActiveWork())));
-          if (restarting && !preparedReload && reloadCoordinator) {
-            await prepareReplacementWorker();
+          const restarting = Boolean(completedSwap || (requestHotReload && (force || !hasAnyActiveWork())));
+          if (restarting && !completedSwap && reloadCoordinator?.swap) {
+            await swapReplacementWorker();
           }
           if (restarting) {
             retiring = true;
@@ -678,29 +672,23 @@ export function createApiHandler({
           }
           const latestPluginJson = readJsonQuiet(path.join(pluginRoot, "plugin.json"));
           const newVersion = result.newVersion || latestPluginJson?.version || sidecarVersion;
-          const nextBootId = preparedReload?.bootId || undefined;
+          const nextBootId = completedSwap?.bootId || undefined;
           if (restarting) {
-            const reqId = preparedReload?.requestId || null;
-            preparedReload = null;
-            let committed = false;
-            const commitOnce = () => {
-              if (committed) return;
-              committed = true;
+            const reqId = completedSwap?.requestId || null;
+            let finished = false;
+            const finalizeOnce = () => {
+              if (finished) return;
+              finished = true;
               clearTimeout(fallbackTimer);
-              if (!force && hasAnyActiveWork()) {
-                if (reqId && reloadCoordinator) reloadCoordinator.abort(reqId);
-                clearRetiring();
-                return;
-              }
-              if (reqId && reloadCoordinator) {
-                reloadCoordinator.commit(reqId);
+              if (reqId && reloadCoordinator?.retireDone) {
+                reloadCoordinator.retireDone(reqId);
               } else {
                 scheduleReload(force, "hot-update");
               }
             };
-            const fallbackTimer = setTimeout(commitOnce, 160);
+            const fallbackTimer = setTimeout(finalizeOnce, 160);
             res.once("finish", () => {
-              setTimeout(commitOnce, 20).unref?.();
+              setTimeout(finalizeOnce, 20).unref?.();
             });
           }
           sendJson(res, 200, {
@@ -715,6 +703,7 @@ export function createApiHandler({
             sha256: result.sha256 || null,
             pullOutput: result.pullOutput,
             restarting,
+            ...(completedSwap?.swapped ? { swapped: true } : {}),
             reloadDeferred: Boolean(requestHotReload && !restarting),
             previousBootId: bootId,
             ...(nextBootId ? { nextBootId } : {}),
@@ -723,9 +712,8 @@ export function createApiHandler({
             syncedSkills: result.syncedSkills || [],
           });
         } catch (err) {
-          if (preparedReload && reloadCoordinator) {
-            reloadCoordinator.abort(preparedReload.requestId);
-            preparedReload = null;
+          if (completedSwap?.requestId && reloadCoordinator?.retireDone) {
+            reloadCoordinator.retireDone(completedSwap.requestId);
           }
           reloadCoordinator?.syncWatchedSignature?.();
           clearRetiring();
@@ -751,7 +739,7 @@ export function createApiHandler({
           sendJson(res, status, {
             error: err.message,
             code: err.code,
-            ...(err.rolledBack ? { rolledBack: true } : {}),
+            ...(typeof err.rolledBack === "boolean" ? { rolledBack: err.rolledBack } : {}),
           });
         } finally {
           updateInProgress = false;

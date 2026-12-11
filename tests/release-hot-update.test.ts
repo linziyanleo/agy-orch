@@ -1140,10 +1140,10 @@ test("live Sidecar hot-update rolls back cleanly on broken replacement worker or
 });
 
 test("draining worker rejects new work (turns/threads/runs) with 503 SIDECAR_RELOADING during reload window", async (t) => {
-  let resolvePrepare!: (res: { ok: boolean; requestId: string; error?: string }) => void;
-  const prepareStarted = new Promise<void>((resolve) => {
-    const orig = resolve;
-    (globalThis as Record<string, unknown>).__prepReady = orig;
+  let resolveSwap!: (res: { ok: boolean; requestId: string; error?: string }) => void;
+  let markSwapStarted!: () => void;
+  const swapStarted = new Promise<void>((resolve) => {
+    markSwapStarted = resolve;
   });
 
   const panel = createPanelServer({
@@ -1151,22 +1151,18 @@ test("draining worker rejects new work (turns/threads/runs) with 503 SIDECAR_REL
     isStandalone: true,
     onHotReload: () => {},
     reloadCoordinator: {
-      prepare: async () => {
-        ((globalThis as Record<string, unknown>).__prepReady as () => void)();
+      swap: async () => {
+        markSwapStarted();
         return await new Promise((resolve) => {
-          resolvePrepare = resolve;
+          resolveSwap = resolve;
         });
       },
-      commit: () => {},
-      abort: () => {},
+      retireDone: () => {},
       syncWatchedSignature: () => {},
     },
   });
   const port = await panel.listen();
-  t.after(() => {
-    delete (globalThis as Record<string, unknown>).__prepReady;
-    return panel.close();
-  });
+  t.after(() => panel.close());
 
   const base = `http://127.0.0.1:${port}`;
   const headers = { "X-Sidecar-Token": panel.token, "Content-Type": "application/json" };
@@ -1177,7 +1173,7 @@ test("draining worker rejects new work (turns/threads/runs) with 503 SIDECAR_REL
     headers,
     body: "{}",
   });
-  await prepareStarted;
+  await swapStarted;
 
   const [turnRes, threadRes, runRes] = await Promise.all([
     fetch(`${base}/api/codex/threads/t-1/turns`, {
@@ -1205,11 +1201,262 @@ test("draining worker rejects new work (turns/threads/runs) with 503 SIDECAR_REL
   assert.equal((await runRes.json()).code, "SIDECAR_RELOADING");
 
   // Simulate replacement boot failure -> hot-reload returns 502 and worker clears retiring state cleanly
-  resolvePrepare({ ok: false, requestId: "req-1", error: "simulated boot failure" });
+  resolveSwap({ ok: false, requestId: "req-1", error: "simulated boot failure" });
   const reloadRes = await reloadPromise;
   assert.equal(reloadRes.status, 502);
   assert.equal((await reloadRes.json()).code, "HOT_RELOAD_FAILED");
 
   const health = await (await fetch(`${base}/api/health`)).json();
   assert.equal(health.reloading, false);
+});
+
+test("live Sidecar hot-update rolls back completely when new worker exits right after ready or skill subdir is partially read-only", async (t) => {
+  const base = tempDir(t, "agy-postready-partialskill-");
+  const home = path.join(base, "home");
+  const pluginDir = path.join(home, ".gemini/config/plugins/agy-orch");
+  const configDir = path.join(home, ".config/agy-orch");
+  const stateDir = path.join(home, ".local/state/agy-orch");
+  const skillCopyDir = path.join(home, ".agents/skills/agy-orch");
+
+  copyPluginTree(pluginDir);
+  setRepoVersion(pluginDir, "0.2.0", { skillMarker: "orig-skill-0.2.0" });
+  fs.mkdirSync(path.dirname(skillCopyDir), { recursive: true });
+  fs.cpSync(path.join(pluginDir, "skills/agy-orch"), skillCopyDir, { recursive: true });
+
+  const server = await startLoopbackReleaseServer(t);
+
+  // 1. Build v0.2.1 bundle whose worker emits `ready` and IMMEDIATELY exits before serving traffic
+  const crashAfterReadySrc = path.join(base, "crash-after-ready-src");
+  const crashAfterReadyDist = path.join(base, "crash-after-ready-dist");
+  copyPluginTree(crashAfterReadySrc);
+  setRepoVersion(crashAfterReadySrc, "0.2.1", { skillMarker: "crash-after-ready-0.2.1" });
+  writeFile(
+    path.join(crashAfterReadySrc, "sidecars/agy_orch_panel/worker.mjs"),
+    [
+      'import http from "node:http";',
+      'const server = http.createServer((_req, res) => { res.writeHead(200); res.end("{}"); });',
+      'server.listen(0, "127.0.0.1", () => {',
+      '  const addr = server.address();',
+      '  process.send?.({ type: "ready", port: addr.port, bootId: "crash-boot", pid: process.pid });',
+      '  process.exit(1);',
+      '});',
+      "",
+    ].join("\n"),
+  );
+  const crashPacked = await packRelease({
+    root: crashAfterReadySrc,
+    outDir: crashAfterReadyDist,
+    skipWebBuild: true,
+    baseUrl: `${server.origin}/releases/download/v0.2.1`,
+    releaseUrl: `${server.origin}/releases/tag/v0.2.1`,
+  });
+
+  // 2. Build valid v0.2.1 bundle for partial skill-dir read-only rollback test & final retry
+  const goodSrc = path.join(base, "good-0.2.1-src");
+  const goodDist = path.join(base, "good-0.2.1-dist");
+  copyPluginTree(goodSrc);
+  setRepoVersion(goodSrc, "0.2.1", { appMarker: "good-0.2.1-web", skillMarker: "good-skill-0.2.1" });
+  const goodPacked = await packRelease({
+    root: goodSrc,
+    outDir: goodDist,
+    skipWebBuild: true,
+    baseUrl: `${server.origin}/releases/download/v0.2.1`,
+    releaseUrl: `${server.origin}/releases/tag/v0.2.1`,
+  });
+
+  const port = await getFreePort();
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    XDG_CONFIG_HOME: path.join(home, ".config"),
+    AGY_ORCH_CONFIG_DIR: configDir,
+    AGY_ORCH_STATE_DIR: stateDir,
+    ANTIGRAVITY_SIDECAR_WEB_PORT: String(port),
+    ANTIGRAVITY_SIDECAR_UI_TOKEN: "",
+    AGY_ORCH_PANEL_NO_LISTEN: "",
+    AGY_ORCH_LOOPBACK_UPDATE_ORIGIN: server.origin,
+  };
+
+  const supervisor = spawn(process.execPath, [path.join(pluginDir, "sidecars/agy_orch_panel/main.mjs")], {
+    cwd: home,
+    env,
+    stdio: "ignore",
+  });
+  t.after(async () => {
+    if (supervisor.exitCode === null && supervisor.signalCode === null) {
+      const exited = once(supervisor, "exit");
+      supervisor.kill("SIGTERM");
+      await exited;
+    }
+  });
+
+  const instanceDir = path.join(stateDir, "panel-instances");
+  const getInstance = async () => {
+    const entry = fs.existsSync(instanceDir) && fs.readdirSync(instanceDir).find((name) => name.endsWith(".json"));
+    return entry ? readJson(path.join(instanceDir, entry)) : undefined;
+  };
+
+  const first = await waitFor(getInstance);
+  const headers = { Origin: "null", "X-Sidecar-Token": first.token, "Content-Type": "application/json" };
+
+  // Case A: worker exits immediately after sending `ready` -> MUST fail with 502 and roll back disk + skills
+  server.setRelease({
+    manifest: crashPacked.manifest,
+    tarballBuffer: fs.readFileSync(crashPacked.tarballPath),
+    tarballFilename: crashPacked.manifest.releaseBundle.filename,
+  });
+  const crashRes = await fetch(`http://127.0.0.1:${port}/api/system/hot-update`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  });
+  assert.equal(crashRes.status, 502);
+  const crashBody = await crashRes.json();
+  assert.equal(crashBody.code, "HOT_RELOAD_FAILED");
+  assert.equal(crashBody.rolledBack, true);
+  assert.equal(readJson(path.join(pluginDir, "plugin.json")).version, "0.2.0");
+  assert.match(fs.readFileSync(path.join(skillCopyDir, "SKILL.md"), "utf8"), /orig-skill-0\.2\.0/);
+  assert.doesNotMatch(fs.readFileSync(path.join(skillCopyDir, "SKILL.md"), "utf8"), /crash-after-ready-0\.2\.1/);
+  const healthAfterCrash = await (await fetch(`http://127.0.0.1:${port}/api/health`)).json();
+  assert.equal(healthAfterCrash.bootId, first.bootId);
+  assert.equal(healthAfterCrash.sidecarVersion, "0.2.0");
+
+  // Case B: skill root writable (SKILL.md updated first), but a stale file sits inside a read-only subdir ->
+  // unlink fails -> SKILL.md MUST ALSO roll back to 0.2.0 (not stay at 0.2.1!)
+  server.setRelease({
+    manifest: goodPacked.manifest,
+    tarballBuffer: fs.readFileSync(goodPacked.tarballPath),
+    tarballFilename: goodPacked.manifest.releaseBundle.filename,
+  });
+  if (typeof process.getuid === "function" && process.getuid() !== 0) {
+    const lockedSubdir = path.join(skillCopyDir, "references/00-locked-old");
+    const lockedStale = path.join(lockedSubdir, "stale.md");
+    writeFile(lockedStale, "old stale file\n");
+    fs.chmodSync(lockedSubdir, 0o555);
+    try {
+      const partialRes = await fetch(`http://127.0.0.1:${port}/api/system/hot-update`, {
+        method: "POST",
+        headers,
+        body: "{}",
+      });
+      assert.equal(partialRes.status, 500);
+      const partialBody = await partialRes.json();
+      assert.equal(partialBody.code, "SKILL_SYNC_FAILED");
+      assert.equal(partialBody.rolledBack, true);
+      assert.equal(readJson(path.join(pluginDir, "plugin.json")).version, "0.2.0");
+      const skillMdAfter = fs.readFileSync(path.join(skillCopyDir, "SKILL.md"), "utf8");
+      assert.match(skillMdAfter, /orig-skill-0\.2\.0/, "SKILL.md must be restored even when another subdir is read-only");
+      assert.doesNotMatch(skillMdAfter, /good-skill-0\.2\.1/);
+      assert.equal(fs.existsSync(lockedStale), true);
+    } finally {
+      fs.chmodSync(lockedSubdir, 0o755);
+      fs.rmSync(lockedSubdir, { recursive: true, force: true });
+    }
+  }
+
+  // Case C: retry after restoring permissions succeeds immediately and live /api/health already reflects 0.2.1
+  const okRes = await fetch(`http://127.0.0.1:${port}/api/system/hot-update`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  });
+  assert.equal(okRes.status, 200);
+  const okBody = await okRes.json();
+  assert.equal(okBody.ok, true);
+  assert.equal(okBody.swapped, true);
+  assert.equal(okBody.newVersion, "0.2.1");
+  const healthFinal = await (await fetch(`http://127.0.0.1:${port}/api/health`)).json();
+  assert.equal(healthFinal.sidecarVersion, "0.2.1");
+  assert.equal(healthFinal.bootId, okBody.nextBootId);
+  assert.notEqual(healthFinal.bootId, first.bootId);
+});
+
+test("forced git hot-update with local edits rolls back broken upstream commit while preserving user edits", async (t) => {
+  const base = tempDir(t, "agy-dirty-force-git-");
+  const home = path.join(base, "home");
+  const upstreamDir = path.join(base, "upstream.git");
+  const workDir = path.join(base, "work");
+  const checkoutDir = path.join(home, ".gemini/antigravity/agy-orch-repo");
+  const configDir = path.join(home, ".config/agy-orch");
+  const stateDir = path.join(home, ".local/state/agy-orch");
+  const gitEnv = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" };
+
+  // Seed bare upstream with v0.2.0
+  copyPluginTree(workDir);
+  setRepoVersion(workDir, "0.2.0");
+  execFileSync("git", ["init", "-q", "--bare", upstreamDir], { env: gitEnv });
+  execFileSync("git", ["init", "-q", "--initial-branch=main"], { cwd: workDir, env: gitEnv });
+  execFileSync("git", ["config", "user.email", "release-test@example.test"], { cwd: workDir, env: gitEnv });
+  execFileSync("git", ["config", "user.name", "Release Test"], { cwd: workDir, env: gitEnv });
+  execFileSync("git", ["add", "."], { cwd: workDir, env: gitEnv });
+  execFileSync("git", ["commit", "-q", "-m", "v0.2.0"], { cwd: workDir, env: gitEnv });
+  execFileSync("git", ["remote", "add", "origin", upstreamDir], { cwd: workDir, env: gitEnv });
+  execFileSync("git", ["push", "-q", "-u", "origin", "main"], { cwd: workDir, env: gitEnv });
+  const goodHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: workDir, env: gitEnv, encoding: "utf8" }).trim();
+
+  // Clone installed checkout at v0.2.0 and add an unrelated local edit to README.md
+  fs.mkdirSync(path.dirname(checkoutDir), { recursive: true });
+  execFileSync("git", ["clone", "-q", "--branch", "main", upstreamDir, checkoutDir], { env: gitEnv });
+  const origReadme = fs.readFileSync(path.join(checkoutDir, "README.md"), "utf8");
+  const editedReadme = `${origReadme}\n<!-- local user note -->\n`;
+  writeFile(path.join(checkoutDir, "README.md"), editedReadme);
+
+  // Advance upstream to a broken v0.2.1 commit whose worker throws immediately on boot
+  setRepoVersion(workDir, "0.2.1");
+  writeFile(path.join(workDir, "sidecars/agy_orch_panel/worker.mjs"), 'throw new Error("broken git upstream worker");\n');
+  execFileSync("git", ["add", "."], { cwd: workDir, env: gitEnv });
+  execFileSync("git", ["commit", "-q", "-m", "broken v0.2.1"], { cwd: workDir, env: gitEnv });
+  execFileSync("git", ["push", "-q", "origin", "main"], { cwd: workDir, env: gitEnv });
+
+  const port = await getFreePort();
+  const uiToken = "test-force-git-ui-token";
+  const env = {
+    ...gitEnv,
+    USERPROFILE: home,
+    XDG_CONFIG_HOME: path.join(home, ".config"),
+    AGY_ORCH_CONFIG_DIR: configDir,
+    AGY_ORCH_STATE_DIR: stateDir,
+    ANTIGRAVITY_SIDECAR_WEB_PORT: String(port),
+    ANTIGRAVITY_SIDECAR_UI_TOKEN: uiToken,
+    AGY_ORCH_PANEL_NO_LISTEN: "",
+  };
+  const supervisor = spawn(process.execPath, [path.join(checkoutDir, "sidecars/agy_orch_panel/main.mjs")], {
+    cwd: home,
+    env,
+    stdio: "ignore",
+  });
+  t.after(async () => {
+    if (supervisor.exitCode === null && supervisor.signalCode === null) {
+      const exited = once(supervisor, "exit");
+      supervisor.kill("SIGTERM");
+      await exited;
+    }
+  });
+
+  const instanceDir = path.join(stateDir, "panel-instances");
+  const getInstance = async () => {
+    const entry = fs.existsSync(instanceDir) && fs.readdirSync(instanceDir).find((name) => name.endsWith(".json"));
+    return entry ? readJson(path.join(instanceDir, entry)) : undefined;
+  };
+  const first = await waitFor(getInstance);
+
+  // Force git update with local README.md edit -> new worker fails -> MUST roll back HEAD to goodHead AND keep README.md edit!
+  const res = await fetch(`http://127.0.0.1:${port}/api/system/hot-update`, {
+    method: "POST",
+    headers: { "X-Sidecar-Token": uiToken, "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "git", force: true }),
+  });
+  assert.equal(res.status, 502);
+  const body = await res.json();
+  assert.equal(body.code, "HOT_RELOAD_FAILED");
+  assert.equal(body.rolledBack, true);
+
+  const headAfter = execFileSync("git", ["rev-parse", "HEAD"], { cwd: checkoutDir, env: gitEnv, encoding: "utf8" }).trim();
+  assert.equal(headAfter, goodHead, "git HEAD must roll back to pre-update commit even with dirty local edits");
+  assert.equal(readJson(path.join(checkoutDir, "plugin.json")).version, "0.2.0");
+  assert.equal(fs.readFileSync(path.join(checkoutDir, "README.md"), "utf8"), editedReadme, "local README.md edits must be preserved");
+  const health = await (await fetch(`http://127.0.0.1:${port}/api/health`)).json();
+  assert.equal(health.bootId, first.bootId);
+  assert.equal(health.sidecarVersion, "0.2.0");
 });

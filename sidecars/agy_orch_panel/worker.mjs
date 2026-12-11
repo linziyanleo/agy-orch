@@ -330,7 +330,33 @@ function probeWorkerBoot({ isStandalone, token, settingsToken, defaultWorkspace 
     }, 12_000);
     child.on("message", (msg) => {
       if (msg && msg.type === "ready" && Number.isInteger(msg.port) && msg.port > 0) {
-        finish({ ok: true, bootId: String(msg.bootId || ""), pid: msg.pid || child.pid });
+        const probePort = msg.port;
+        const probeBootId = String(msg.bootId || "");
+        void (async () => {
+          try {
+            if (child.connected) child.send({ type: "activate", publicPort: 0 });
+            const checkHealth = async () => {
+              const res = await fetch(`http://${BIND_HOST}:${probePort}/api/health`, {
+                signal: AbortSignal.timeout(2000),
+              });
+              if (!res.ok) return false;
+              const data = await res.json();
+              return Boolean(data?.ok && data?.bootId === probeBootId);
+            };
+            if (!(await checkHealth()) || child.exitCode !== null || child.signalCode !== null) {
+              finish({ ok: false, error: "Replacement worker probe failed initial /api/health check" });
+              return;
+            }
+            await new Promise((r) => setTimeout(r, 80));
+            if (child.exitCode !== null || child.signalCode !== null || !(await checkHealth())) {
+              finish({ ok: false, error: "Replacement worker probe exited right after ready" });
+              return;
+            }
+            finish({ ok: true, bootId: probeBootId, pid: msg.pid || child.pid });
+          } catch (err) {
+            finish({ ok: false, error: err?.message || "Replacement worker probe health check failed" });
+          }
+        })();
       }
     });
     child.once("error", (err) => {
@@ -352,50 +378,47 @@ if (isWorkerDirectEntry) {
   const defaultWorkspace = process.env.AGY_ORCH_DEFAULT_WORKSPACE || "";
 
   let shuttingDown = false;
-  const pendingPrepared = new Map();
+  const pendingSwaps = new Map();
   const supportsProtocolV2 =
     typeof process.send === "function" && process.env.AGY_ORCH_SUPERVISOR_PROTOCOL === "2";
 
   const reloadCoordinator = supportsProtocolV2
     ? {
-        prepare({ reason = "hot-reload", force = false } = {}) {
+        swap({ reason = "hot-reload", force = false } = {}) {
           const requestId = crypto.randomBytes(8).toString("hex");
           return new Promise((resolve) => {
             const timer = setTimeout(() => {
-              pendingPrepared.delete(requestId);
+              pendingSwaps.delete(requestId);
               resolve({
                 ok: false,
                 requestId,
-                error: "Timed out waiting for replacement sidecar worker to boot",
+                error: "Timed out waiting for replacement sidecar worker swap",
               });
             }, 18_000);
-            pendingPrepared.set(requestId, (msg) => {
+            pendingSwaps.set(requestId, (msg) => {
               clearTimeout(timer);
               resolve({
                 ok: Boolean(msg?.ok),
+                swapped: Boolean(msg?.swapped),
                 requestId,
                 bootId: typeof msg?.bootId === "string" ? msg.bootId : "",
                 pid: msg?.pid || null,
+                code: typeof msg?.code === "string" ? msg.code : "",
                 error: typeof msg?.error === "string" && msg.error ? msg.error : "Replacement sidecar worker failed to boot",
               });
             });
             try {
-              process.send({ type: "prepare-reload", requestId, reason, force: Boolean(force) });
+              process.send({ type: "swap-reload", requestId, reason, force: Boolean(force) });
             } catch (err) {
               clearTimeout(timer);
-              pendingPrepared.delete(requestId);
+              pendingSwaps.delete(requestId);
               resolve({ ok: false, requestId, error: err?.message || String(err) });
             }
           });
         },
-        commit(requestId) {
+        retireDone(requestId) {
           if (typeof process.send === "function" && requestId) {
-            try { process.send({ type: "commit-reload", requestId }); } catch { /* ignore */ }
-          }
-        },
-        abort(requestId) {
-          if (typeof process.send === "function" && requestId) {
-            try { process.send({ type: "abort-reload", requestId }); } catch { /* ignore */ }
+            try { process.send({ type: "retire-done", requestId }); } catch { /* ignore */ }
           }
         },
         syncWatchedSignature() {
@@ -432,8 +455,8 @@ if (isWorkerDirectEntry) {
   const gracefulShutdown = async (reason = "shutdown") => {
     if (shuttingDown) return;
     shuttingDown = true;
-    for (const [id, resolver] of pendingPrepared.entries()) {
-      pendingPrepared.delete(id);
+    for (const [id, resolver] of pendingSwaps.entries()) {
+      pendingSwaps.delete(id);
       resolver({ ok: false, error: `Worker shutting down (${reason})` });
     }
     try {
@@ -448,10 +471,10 @@ if (isWorkerDirectEntry) {
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "shutdown") {
       void gracefulShutdown("supervisor-shutdown");
-    } else if (msg.type === "prepare-reload-result" && typeof msg.requestId === "string") {
-      const resolver = pendingPrepared.get(msg.requestId);
+    } else if (msg.type === "swap-reload-result" && typeof msg.requestId === "string") {
+      const resolver = pendingSwaps.get(msg.requestId);
       if (resolver) {
-        pendingPrepared.delete(msg.requestId);
+        pendingSwaps.delete(msg.requestId);
         resolver(msg);
       }
     } else if (msg.type === "reload-result" && msg.ok === false) {
