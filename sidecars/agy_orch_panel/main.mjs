@@ -15,6 +15,8 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { getPanelInstanceDir, writeJsonAtomic } from "../../scripts/install.mjs";
+import { stopAllCatalogProbes } from "./acp-catalog.mjs";
+import { AcpSupervisor } from "./acp-supervisor.mjs";
 import { createApiHandler } from "./api-router.mjs";
 import { ArchiveStore } from "./archive-store.mjs";
 import { CodexSupervisor } from "./codex-supervisor.mjs";
@@ -141,6 +143,7 @@ export function createPanelServer({
   const runStore = new RunStore({ archiveStore });
   const sidecarVersion = readPackageVersion();
   const codexSupervisor = new CodexSupervisor({ binaryPath: codexBinaryPath, clientVersion: sidecarVersion, archiveStore });
+  const acpSupervisor = new AcpSupervisor({ clientVersion: sidecarVersion, archiveStore });
   const bootId = crypto.randomBytes(6).toString("hex");
   const startedAt = new Date().toISOString();
 
@@ -150,6 +153,7 @@ export function createPanelServer({
   const handleApi = createApiHandler({
     runStore,
     codexSupervisor,
+    acpSupervisor,
     token,
     settingsToken,
     sidecarVersion,
@@ -213,6 +217,7 @@ export function createPanelServer({
     server,
     runStore,
     codexSupervisor,
+    acpSupervisor,
     token,
     bootId,
     async listen() {
@@ -227,7 +232,12 @@ export function createPanelServer({
       return typeof addr === "object" && addr ? addr.port : port;
     },
     async close() {
-      await codexSupervisor.shutdown();
+      await Promise.all([
+        codexSupervisor.shutdown(),
+        acpSupervisor.shutdown(),
+        stopAllCatalogProbes(),
+      ]);
+      server.closeIdleConnections?.();
       await new Promise((resolve) => server.close(() => resolve()));
     },
   };
@@ -309,7 +319,7 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
     }
 
     // Zero-restart hot-retire when backend files change on disk (matches chuanban-token-analytics)
-    const watchedFiles = ["main.mjs", "api-router.mjs", "agy-models.mjs", "archive-store.mjs", "backend-settings.mjs", "run-store.mjs", "codex-rpc.mjs", "codex-supervisor.mjs",
+    const watchedFiles = ["main.mjs", "api-router.mjs", "acp-client.mjs", "acp-catalog.mjs", "acp-supervisor.mjs", "agy-models.mjs", "archive-store.mjs", "backend-settings.mjs", "run-store.mjs", "codex-rpc.mjs", "codex-supervisor.mjs",
       "settings-bridge.mjs", "settings-inject.js", "role-settings.mjs", "web/i18n.js", "web/model-picker.js", "web/role-form.js", "../../scripts/install.mjs"].map(
       (f) => path.join(__dirname, f)
     );
@@ -327,7 +337,7 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
     const bootSig = readSig();
     const timer = setInterval(() => {
       const curSig = readSig();
-      if (curSig !== bootSig && !curSig.includes("missing") && !panel.codexSupervisor.hasActiveWork) {
+      if (curSig !== bootSig && !curSig.includes("missing") && !panel.codexSupervisor.hasActiveWork && !panel.acpSupervisor.hasActiveWork) {
         const settled = watchedFiles.every((p) => {
           try {
             return Date.now() - fs.statSync(p).mtimeMs >= 300;

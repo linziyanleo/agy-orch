@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { discoverBackends } from "../../skills/agy-orch/scripts/runtime/config.ts";
+import { resolveAcpLaunch } from "./acp-client.mjs";
 import { ArchiveStore } from "./archive-store.mjs";
 import {
   computeFindingCounts,
@@ -1040,12 +1041,18 @@ export class RunStore {
 
   listBackends() {
     try {
-      return discoverBackends().map((b) => ({
-        name: b.name,
-        displayName: b.display_name,
-        available: b.available,
-        canResume: Boolean(b.capabilities?.resume),
-      }));
+      return discoverBackends().map((b) => {
+        const acpLaunch = resolveAcpLaunch(b);
+        return {
+          name: b.name,
+          displayName: b.display_name,
+          available: b.available,
+          canResume: Boolean(b.capabilities?.resume),
+          acpAvailable: Boolean(acpLaunch),
+          supportsComputerUse: Boolean(b.capabilities?.computer_use),
+          supportsImage: Boolean(b.capabilities?.image),
+        };
+      });
     } catch {
       return [];
     }

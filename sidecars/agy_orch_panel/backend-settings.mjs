@@ -6,6 +6,7 @@ import { writeJsonAtomic } from "../../scripts/install.mjs";
 import { discoverBackends } from "../../skills/agy-orch/scripts/runtime/config.ts";
 import { acquireWriterLock, releaseWriterLock } from "../../skills/agy-orch/scripts/runtime/lock.ts";
 import { ensureDir, getUserBackendsDir } from "../../skills/agy-orch/scripts/runtime/paths.ts";
+import { resolveAcpLaunch } from "./acp-client.mjs";
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const BACKEND_NAME_RE = /^[a-z][a-z0-9_-]{0,47}$/i;
@@ -27,21 +28,27 @@ function safeArgList(list) {
 
 export function buildBackendsView() {
   const userBackendsDir = getUserBackendsDir();
-  const backends = discoverBackends().map((b) => ({
-    name: b.name,
-    display_name: b.display_name,
-    active: b.active,
-    binary: b.binary,
-    resolved_binary: b.resolved_binary,
-    available: b.available,
-    source: b.source,
-    profile_path: b.profile_path,
-    capabilities: b.capabilities || {},
-    defaults: b.profile?.defaults ?? {},
-    output_protocol: b.profile?.output_protocol || "jsonl-generic",
-    exec: b.profile?.exec || {},
-    resume: b.profile?.resume || { supported: false },
-  }));
+  const backends = discoverBackends().map((b) => {
+    const acpLaunch = resolveAcpLaunch(b);
+    return {
+      name: b.name,
+      display_name: b.display_name,
+      active: b.active,
+      binary: b.binary,
+      resolved_binary: b.resolved_binary,
+      available: b.available,
+      source: b.source,
+      profile_path: b.profile_path,
+      capabilities: { ...(b.capabilities || {}), acp: Boolean(b.capabilities?.acp || b.profile?.acp) },
+      defaults: b.profile?.defaults ?? {},
+      output_protocol: b.profile?.output_protocol || "jsonl-generic",
+      exec: b.profile?.exec || {},
+      resume: b.profile?.resume || { supported: false },
+      acp: b.profile?.acp || null,
+      acp_available: Boolean(acpLaunch),
+      acp_binary: acpLaunch?.binaryPath || null,
+    };
+  });
   return { backends, userBackendsDir };
 }
 
@@ -134,6 +141,25 @@ function validateAndNormalizeProfile(payload) {
   }
   defaults.timeout_sec = timeoutSec;
 
+  const acpIn = isObject(payload.acp) ? payload.acp : null;
+  let acp = undefined;
+  if (acpIn) {
+    const acpBinary = typeof acpIn.binary === "string" && acpIn.binary.trim() ? acpIn.binary.trim() : undefined;
+    if (acpBinary && !safeStr(acpBinary, 256)) {
+      throw invalid("无效的 acp.binary。");
+    }
+    const acpArgsRaw = acpIn.args === undefined ? [] : acpIn.args;
+    if (!safeArgList(acpArgsRaw)) {
+      throw invalid("acp.args 必须是非空字符串数组（最多 32 项）。");
+    }
+    if (acpBinary || acpArgsRaw.length > 0 || acpIn.enabled === true) {
+      acp = {
+        ...(acpBinary ? { binary: acpBinary } : {}),
+        args: acpArgsRaw.map((s) => s.trim()),
+      };
+    }
+  }
+
   const capsIn = isObject(payload.capabilities) ? payload.capabilities : {};
   const capabilities = {
     model: capsIn.model !== undefined ? Boolean(capsIn.model) : Boolean(exec.model_flag),
@@ -143,6 +169,8 @@ function validateAndNormalizeProfile(payload) {
     output_schema: capsIn.output_schema !== undefined ? Boolean(capsIn.output_schema) : Boolean(exec.output_schema_flag),
     worktree: Boolean(capsIn.worktree),
     image: capsIn.image !== undefined ? Boolean(capsIn.image) : Boolean(exec.image_flag),
+    acp: capsIn.acp !== undefined ? Boolean(capsIn.acp) : Boolean(acp),
+    ...(capsIn.computer_use ? { computer_use: true } : {}),
   };
 
   const resumeIn = isObject(payload.resume) ? payload.resume : {};
@@ -167,6 +195,7 @@ function validateAndNormalizeProfile(payload) {
     defaults,
     exec,
     resume,
+    ...(acp ? { acp } : {}),
   };
 }
 

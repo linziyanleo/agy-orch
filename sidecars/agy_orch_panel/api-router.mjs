@@ -9,14 +9,58 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { inspectGitUpdateStatus, pullUpdate } from "../../scripts/install.mjs";
-import { discoverBackends } from "../../skills/agy-orch/scripts/runtime/config.ts";
-import { getStateDir, getUserConfigPath } from "../../skills/agy-orch/scripts/runtime/paths.ts";
+import { discoverBackends, getBackend } from "../../skills/agy-orch/scripts/runtime/config.ts";
+import { ensureDir, getStateDir, getUserConfigPath } from "../../skills/agy-orch/scripts/runtime/paths.ts";
+import { runExecutionCommand } from "../../skills/agy-orch/scripts/runtime/runner.ts";
+import { clearAcpCatalogCache, getAllBackendCatalogs, getBackendCatalog, mergeCodexCatalog } from "./acp-catalog.mjs";
+import { resolveAcpLaunch } from "./acp-client.mjs";
 import { getAgyModelCatalog, getCachedAgyModelCatalog } from "./agy-models.mjs";
 import { buildBackendsView, saveBackendSettings } from "./backend-settings.mjs";
 import { buildRolesView, saveRoleSettings } from "./role-settings.mjs";
 
 const execFileAsync = promisify(execFile);
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+const MAX_ATTACHMENT_BODY_BYTES = 28 * 1024 * 1024;
+const IMAGE_EXT_MIME = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".bmp": "image/bmp",
+  ".svg": "image/svg+xml",
+  ".avif": "image/avif",
+};
+const EXTRA_MIME = {
+  ".pdf": "application/pdf",
+  ".txt": "text/plain; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".csv": "text/csv; charset=utf-8",
+  ".log": "text/plain; charset=utf-8",
+  ".yaml": "text/yaml; charset=utf-8",
+  ".yml": "text/yaml; charset=utf-8",
+};
+
+function getAttachmentsDir() {
+  const dir = path.join(getStateDir(), "attachments");
+  ensureDir(dir);
+  return dir;
+}
+
+function guessMimeAndKind(filePath, explicitMime = "") {
+  const ext = path.extname(String(filePath || "")).toLowerCase();
+  const cleanExplicit = typeof explicitMime === "string" ? explicitMime.trim().toLowerCase() : "";
+  const isImage = cleanExplicit.startsWith("image/") || Boolean(IMAGE_EXT_MIME[ext]);
+  const mimeType = cleanExplicit || IMAGE_EXT_MIME[ext] || EXTRA_MIME[ext] || "application/octet-stream";
+  return { kind: isImage ? "image" : "file", mimeType };
+}
+
+function sanitizeAttachmentName(name) {
+  const base = path.basename(String(name || "attachment")).replace(/[^A-Za-z0-9._\-\u4e00-\u9fff]+/g, "_");
+  return base.slice(0, 96) || "attachment";
+}
 
 function constantTimeEqual(a, b) {
   if (typeof a !== "string" || typeof b !== "string") return false;
@@ -35,14 +79,14 @@ function sendJson(res, status, payload) {
   res.end(body);
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
     req.on("data", (chunk) => {
       total += chunk.length;
-      if (total > MAX_BODY_BYTES) {
-        reject(Object.assign(new Error("Request body exceeds 2 MiB limit"), { statusCode: 413 }));
+      if (total > maxBytes) {
+        reject(Object.assign(new Error(`Request body exceeds ${Math.round(maxBytes / (1024 * 1024))} MiB limit`), { statusCode: 413 }));
         req.destroy();
         return;
       }
@@ -146,47 +190,30 @@ export function resolveHostUiLang() {
 
 async function getRoleSettings(
   codexSupervisor,
-  { agyBinaryPath = "", forceRefresh = false, fast = false } = {},
+  { agyBinaryPath = "", forceRefresh = false, fast = false, warm = true } = {},
 ) {
-  let agyCatalog = null;
-  if (fast && !forceRefresh && !agyBinaryPath) {
-    // Instant non-blocking read: return cached catalogs immediately (<5ms) and warm in background if missing
-    if (!codexSupervisor.modelsLoaded && codexSupervisor.getCapabilities().available) {
-      void codexSupervisor.ensureModelsLoaded({ forceRefresh: false }).catch(() => {});
-    }
-    agyCatalog = getCachedAgyModelCatalog();
-    if (!agyCatalog) {
-      void getAgyModelCatalog({ binaryPath: "", forceRefresh: false }).catch(() => {});
-    }
-  } else {
+  let backends;
+  let catalogs;
+  if (agyBinaryPath && !forceRefresh) {
+    // Fast unit-test path when explicit agyBinaryPath override is supplied:
+    // probe Codex + overridden agy directly without spawning unrelated host CLIs.
     const [, fetchedAgy] = await Promise.all([
       Promise.race([
-        codexSupervisor.ensureModelsLoaded({ forceRefresh }),
+        codexSupervisor.ensureModelsLoaded({ forceRefresh: false }),
         new Promise((resolve) => setTimeout(resolve, 3500).unref()),
       ]),
       Promise.race([
-        getAgyModelCatalog({ binaryPath: agyBinaryPath, forceRefresh }).catch(() => null),
+        getAgyModelCatalog({ binaryPath: agyBinaryPath, forceRefresh: false }).catch(() => null),
         new Promise((resolve) => setTimeout(() => resolve(null), 5000).unref()),
       ]),
     ]);
-    agyCatalog = fetchedAgy;
-  }
-  const { roles, schemaTemplates } = buildRolesView();
-  const codexModels = codexSupervisor.getModels();
-  const codexDefaults = codexSupervisor.getDefaults();
-  const agyData = agyCatalog || { available: false, models: [], efforts: [], defaults: {}, error: null };
-  return {
-    uiLang: resolveHostUiLang(),
-    roles,
-    schemaTemplates,
-    backends: discoverBackends().map(({ name, display_name, active, available, capabilities, profile }) =>
-      ({ name, display_name, active, available, capabilities, defaults: profile.defaults ?? {} })),
-    models: codexModels,
-    defaults: codexDefaults,
-    catalogs: {
+    backends = discoverBackends();
+    const agyData = fetchedAgy || getCachedAgyModelCatalog() || { available: false, models: [], efforts: [], defaults: {}, error: null };
+    catalogs = {
       codex: {
-        models: codexModels,
-        defaults: codexDefaults,
+        available: codexSupervisor.getCapabilities().available,
+        models: codexSupervisor.getModels(),
+        defaults: codexSupervisor.getDefaults(),
       },
       agy: {
         available: Boolean(agyData.available),
@@ -195,7 +222,41 @@ async function getRoleSettings(
         defaults: agyData.defaults || {},
         error: agyData.error || null,
       },
-    },
+    };
+  } else {
+    const res = await getAllBackendCatalogs({
+      codexSupervisor,
+      forceRefresh,
+      fast,
+      warm,
+      agyBinaryPath,
+    });
+    backends = res.backends;
+    catalogs = res.catalogs;
+  }
+
+  const { roles, schemaTemplates } = buildRolesView();
+  const codexModels = catalogs.codex?.models || codexSupervisor.getModels();
+  const codexDefaults = codexSupervisor.getDefaults();
+  return {
+    uiLang: resolveHostUiLang(),
+    roles,
+    schemaTemplates,
+    backends: backends.map((b) => {
+      const acpLaunch = resolveAcpLaunch(b);
+      return {
+        name: b.name,
+        display_name: b.display_name,
+        active: b.active,
+        available: b.available,
+        acp_available: Boolean(acpLaunch),
+        capabilities: { ...(b.capabilities || {}), acp: Boolean(b.capabilities?.acp || b.profile?.acp) },
+        defaults: b.profile?.defaults ?? {},
+      };
+    }),
+    models: codexModels,
+    defaults: codexDefaults,
+    catalogs,
     userConfigPath: getUserConfigPath(),
   };
 }
@@ -203,6 +264,7 @@ async function getRoleSettings(
 export function createApiHandler({
   runStore,
   codexSupervisor,
+  acpSupervisor = null,
   token = "",
   settingsToken = "",
   sidecarVersion = "0.1.0",
@@ -218,10 +280,12 @@ export function createApiHandler({
   let updateInProgress = false;
   let retiring = false;
 
+  const hasAnyActiveWork = () => Boolean(codexSupervisor.hasActiveWork || acpSupervisor?.hasActiveWork);
+
   function scheduleReload(force) {
     retiring = true;
     setTimeout(() => {
-      if (force || !codexSupervisor.hasActiveWork) requestHotReload({ force });
+      if (force || !hasAnyActiveWork()) requestHotReload({ force });
       else retiring = false;
     }, 120);
   }
@@ -292,7 +356,7 @@ export function createApiHandler({
       }
       if (pathname === "/api/config/roles" && method === "POST") {
         saveRoleSettings(await readJsonBody(req), codexSupervisor.getModels(), codexSupervisor.getDefaults());
-        sendJson(res, 200, await getRoleSettings(codexSupervisor, { agyBinaryPath, fast: !agyBinaryPath }));
+        sendJson(res, 200, await getRoleSettings(codexSupervisor, { agyBinaryPath, fast: !agyBinaryPath, warm: false }));
         return true;
       }
       if (pathname === "/api/config/backends" && method === "GET") {
@@ -301,6 +365,7 @@ export function createApiHandler({
       }
       if (pathname === "/api/config/backends" && method === "POST") {
         saveBackendSettings(await readJsonBody(req));
+        clearAcpCatalogCache();
         sendJson(res, 200, buildBackendsView());
         return true;
       }
@@ -356,7 +421,7 @@ export function createApiHandler({
           nodeVersion: process.version,
           pluginRoot,
           stateDir: getStateDir(),
-          hasActiveWork: codexSupervisor.hasActiveWork,
+          hasActiveWork: hasAnyActiveWork(),
           codexAppServer: codexSupervisor.getCapabilities(),
         });
         return true;
@@ -373,7 +438,7 @@ export function createApiHandler({
           pid: process.pid,
           assetVersion: getAssetVersion(),
           stateDir: getStateDir(),
-          hasActiveWork: codexSupervisor.hasActiveWork,
+          hasActiveWork: hasAnyActiveWork(),
           canHotReload: typeof requestHotReload === "function" && !isStandalone,
           git,
         });
@@ -383,9 +448,9 @@ export function createApiHandler({
       if (pathname === "/api/system/hot-reload" && method === "POST") {
         const body = await readJsonBody(req);
         const force = !fromSettings && body?.force === true;
-        if (updateInProgress || retiring || (codexSupervisor.hasActiveWork && !force)) {
+        if (updateInProgress || retiring || (hasAnyActiveWork() && !force)) {
           sendJson(res, 409, {
-            error: "当前有活跃的 Codex 对话或待审批操作，请结束后再热重载，或勾选强制热重载。",
+            error: "当前有活跃的对话或待审批操作，请结束后再热重载，或勾选强制热重载。",
             code: "ACTIVE_WORK_IN_PROGRESS",
           });
           return true;
@@ -412,14 +477,14 @@ export function createApiHandler({
       if (pathname === "/api/system/hot-update" && method === "POST") {
         const body = await readJsonBody(req);
         const force = !fromSettings && body?.force === true;
-        if (updateInProgress || retiring || (codexSupervisor.hasActiveWork && !force)) {
+        if (updateInProgress || retiring || (hasAnyActiveWork() && !force)) {
           sendJson(res, 409, { error: "请等待当前操作结束后再热更新。", code: "ACTIVE_WORK_IN_PROGRESS" });
           return true;
         }
         updateInProgress = true;
         try {
-          const result = await pullUpdate(pluginRoot, { canPull: () => force || !codexSupervisor.hasActiveWork });
-          const restarting = Boolean(requestHotReload && !isStandalone && (force || !codexSupervisor.hasActiveWork));
+          const result = await pullUpdate(pluginRoot, { canPull: () => force || !hasAnyActiveWork() });
+          const restarting = Boolean(requestHotReload && !isStandalone && (force || !hasAnyActiveWork()));
           sendJson(res, 200, {
             ok: true,
             pulled: result.pulled,
@@ -450,6 +515,12 @@ export function createApiHandler({
             new Promise((r) => setTimeout(r, 3500)),
           ]);
         }
+        const { catalogs } = await getAllBackendCatalogs({
+          codexSupervisor,
+          forceRefresh: refreshModels,
+          fast: !refreshModels,
+          agyBinaryPath,
+        });
         const defaults = codexSupervisor.getDefaults();
         sendJson(res, 200, {
           uiLang: resolveHostUiLang(),
@@ -457,13 +528,15 @@ export function createApiHandler({
           bootId,
           assetVersion: getAssetVersion(),
           codexAppServer: codexSupervisor.getCapabilities(),
-          models: codexSupervisor.getModels(),
-          modelsLoaded: codexSupervisor.modelsLoaded,
+          models: catalogs.codex?.models || codexSupervisor.getModels(),
+          modelsLoaded: codexSupervisor.modelsLoaded || Boolean(catalogs.codex?.models?.length),
           defaults,
           options: codexSupervisor.getOptionsCatalog(),
           backends: runStore.listBackends(),
+          catalogs,
           computerUse: {
-            enabled: false,
+            enabled: Boolean(defaults.computerUseConfigured),
+            supported: true,
             configuredInCodex: Boolean(defaults.computerUseConfigured),
             permissions: {
               screenRecording: "unknown",
@@ -476,13 +549,58 @@ export function createApiHandler({
 
       if (pathname === "/api/codex/models" && method === "GET") {
         const forceRefresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+        const targetBackend = (url.searchParams.get("backend") || "").trim();
+        if (targetBackend === "all") {
+          const { catalogs } = await getAllBackendCatalogs({
+            codexSupervisor,
+            forceRefresh: true,
+            fast: false,
+            agyBinaryPath,
+          });
+          sendJson(res, 200, {
+            models: catalogs.codex?.models || codexSupervisor.getModels(),
+            modelsLoaded: codexSupervisor.modelsLoaded || Boolean(catalogs.codex?.models?.length),
+            defaults: codexSupervisor.getDefaults(),
+            options: codexSupervisor.getOptionsCatalog(),
+            codexAppServer: codexSupervisor.getCapabilities(),
+            catalogs,
+          });
+          return true;
+        }
+        if (targetBackend && targetBackend !== "codex") {
+          const found = getBackend(targetBackend);
+          if (!found) {
+            sendJson(res, 404, { error: `Unknown backend '${targetBackend}'`, code: "BACKEND_NOT_FOUND" });
+            return true;
+          }
+          const catalog = await getBackendCatalog(found, {
+            forceRefresh,
+            agyBinaryPath: targetBackend === "agy" ? agyBinaryPath : "",
+          });
+          sendJson(res, 200, {
+            backend: targetBackend,
+            catalog,
+            catalogs: { [targetBackend]: catalog },
+            models: catalog.models || [],
+          });
+          return true;
+        }
         const models = await codexSupervisor.ensureModelsLoaded({ forceRefresh });
+        const codexBackend = getBackend("codex");
+        const codexAcpCat = codexBackend && resolveAcpLaunch(codexBackend)
+          ? await Promise.race([
+              getBackendCatalog(codexBackend, { forceRefresh }).catch(() => null),
+              new Promise((r) => setTimeout(() => r(null), 5000).unref()),
+            ])
+          : null;
+        const mergedCodex = mergeCodexCatalog(models, codexSupervisor.getDefaults(), codexAcpCat);
         sendJson(res, 200, {
-          models,
-          modelsLoaded: codexSupervisor.modelsLoaded,
+          models: mergedCodex.models,
+          modelsLoaded: codexSupervisor.modelsLoaded || mergedCodex.models.length > 0,
           defaults: codexSupervisor.getDefaults(),
           options: codexSupervisor.getOptionsCatalog(),
           codexAppServer: codexSupervisor.getCapabilities(),
+          catalogs: { codex: mergedCodex },
         });
         return true;
       }
@@ -510,13 +628,16 @@ export function createApiHandler({
             linkedThreadsByRunId: codexSupervisor.linkedThreadsByRunId,
           });
           const codexSummary = codexSupervisor.getSummaryCounts();
+          const acpSummary = acpSupervisor
+            ? acpSupervisor.getSummaryCounts()
+            : { pendingApprovalsCount: 0, runningTurnsCount: 0 };
           return {
-            pendingApprovalsCount: codexSummary.pendingApprovalsCount,
+            pendingApprovalsCount: codexSummary.pendingApprovalsCount + acpSummary.pendingApprovalsCount,
             runningSkillRunsCount: runSummary.runningSkillRunsCount,
-            runningCodexTurnsCount: codexSummary.runningCodexTurnsCount,
+            runningCodexTurnsCount: codexSummary.runningCodexTurnsCount + acpSummary.runningTurnsCount,
             unresolvedBlockingFindingsCount: runSummary.unresolvedBlockingFindingsCount,
             staleReviewsCount: runSummary.staleReviewsCount,
-            cursor: `${runSummary.runsCursor}:${codexSupervisor.cursor}`,
+            cursor: `${runSummary.runsCursor}:${codexSupervisor.cursor}:${acpSupervisor?.cursor || 0}`,
             bootId,
             assetVersion: getAssetVersion(),
             uiLang: resolveHostUiLang(),
@@ -526,10 +647,101 @@ export function createApiHandler({
         let summary = buildSummary();
         if (waitMs > 0 && sinceCursor && summary.cursor === sinceCursor) {
           const prevCodexCursor = codexSupervisor.cursor;
-          await codexSupervisor.waitForChange(prevCodexCursor, Math.min(waitMs, 4000));
+          const prevAcpCursor = acpSupervisor?.cursor || 0;
+          const cap = Math.min(waitMs, 4000);
+          await Promise.race([
+            codexSupervisor.waitForChange(prevCodexCursor, cap),
+            ...(acpSupervisor ? [acpSupervisor.waitForChange(prevAcpCursor, cap)] : []),
+          ]);
           summary = buildSummary();
         }
         sendJson(res, 200, summary);
+        return true;
+      }
+
+      // --- Attachments Upload & Serving ---
+      if (pathname === "/api/attachments/upload" && method === "POST") {
+        const body = await readJsonBody(req, MAX_ATTACHMENT_BODY_BYTES);
+        // Mode A: Reference an existing local file path
+        if (typeof body?.path === "string" && body.path.trim() && !body.dataBase64) {
+          const rawPath = body.path.trim();
+          const baseCwd = typeof body.cwd === "string" && body.cwd.trim() ? body.cwd.trim() : process.cwd();
+          const candidate = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseCwd, rawPath);
+          let st;
+          try {
+            st = fs.statSync(candidate);
+          } catch {
+            sendJson(res, 400, { error: `文件不存在或无法访问: ${rawPath}`, code: "ATTACHMENT_NOT_FOUND" });
+            return true;
+          }
+          if (!st.isFile()) {
+            sendJson(res, 400, { error: `附件必须是普通文件: ${rawPath}`, code: "ATTACHMENT_NOT_FILE" });
+            return true;
+          }
+          const realPath = fs.realpathSync(candidate);
+          const { kind, mimeType } = guessMimeAndKind(realPath, body.mimeType);
+          sendJson(res, 201, {
+            attachment: {
+              id: `local-${crypto.randomBytes(4).toString("hex")}`,
+              name: path.basename(realPath),
+              path: realPath,
+              kind,
+              mimeType,
+              size: st.size,
+            },
+          });
+          return true;
+        }
+
+        // Mode B: Upload base64 payload from browser file picker / drag-and-drop / paste
+        const rawB64 = typeof body?.dataBase64 === "string" ? body.dataBase64.trim() : "";
+        if (!rawB64) {
+          sendJson(res, 400, { error: "请提供文件数据（dataBase64）或本地文件路径（path）", code: "INVALID_ATTACHMENT" });
+          return true;
+        }
+        const stripped = rawB64.includes(",") && rawB64.startsWith("data:") ? rawB64.slice(rawB64.indexOf(",") + 1) : rawB64;
+        const buf = Buffer.from(stripped, "base64");
+        if (buf.length === 0 || buf.length > MAX_ATTACHMENT_BYTES) {
+          sendJson(res, 413, { error: "附件大小需在 1B ~ 20MiB 之间", code: "ATTACHMENT_TOO_LARGE" });
+          return true;
+        }
+        const safeName = sanitizeAttachmentName(body.name || "attachment");
+        const { kind, mimeType } = guessMimeAndKind(safeName, body.mimeType);
+        const id = `att-${crypto.randomBytes(6).toString("hex")}`;
+        const dir = getAttachmentsDir();
+        const savedPath = path.join(dir, `${id}__${safeName}`);
+        fs.writeFileSync(savedPath, buf);
+        sendJson(res, 201, {
+          attachment: {
+            id,
+            name: safeName,
+            path: savedPath,
+            kind,
+            mimeType,
+            size: buf.length,
+            url: `/api/attachments/${id}`,
+          },
+        });
+        return true;
+      }
+
+      const attMatch = /^\/api\/attachments\/(att-[a-f0-9]{12})$/.exec(pathname);
+      if (attMatch && method === "GET") {
+        const id = attMatch[1];
+        const dir = getAttachmentsDir();
+        const files = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+        const matchFile = files.find((f) => f.startsWith(`${id}__`));
+        if (!matchFile) {
+          sendJson(res, 404, { error: "Attachment not found", code: "ATTACHMENT_NOT_FOUND" });
+          return true;
+        }
+        const full = path.join(dir, matchFile);
+        const { mimeType } = guessMimeAndKind(matchFile);
+        res.writeHead(200, {
+          "Content-Type": mimeType,
+          "Cache-Control": "private, max-age=3600",
+        });
+        fs.createReadStream(full).pipe(res);
         return true;
       }
 
@@ -562,6 +774,112 @@ export function createApiHandler({
           linkedThreadsByRunId: codexSupervisor.linkedThreadsByRunId,
         });
         sendJson(res, 200, result);
+        return true;
+      }
+
+      if (pathname === "/api/runs/start" && method === "POST") {
+        const body = await readJsonBody(req);
+        const command = ["delegate", "review-plan", "review-changes", "dispatch"].includes(body?.command)
+          ? body.command
+          : "delegate";
+        const cwd = typeof body?.cwd === "string" && body.cwd.trim() ? body.cwd.trim() : process.cwd();
+        const promptText = typeof body?.prompt === "string" ? body.prompt.trim() : "";
+        const rawAttachments = Array.isArray(body?.attachments)
+          ? body.attachments.filter((a) => a && typeof a.path === "string" && a.path.trim())
+          : [];
+        if (!promptText && rawAttachments.length === 0) {
+          sendJson(res, 400, { error: "请填写任务描述或添加附件", code: "INVALID_PARAMETER" });
+          return true;
+        }
+        const backendName = typeof body?.backend === "string" && body.backend.trim() ? body.backend.trim() : undefined;
+        const backendInfo = backendName ? getBackend(backendName) : null;
+        const supportsImageFlag = Boolean(backendInfo?.capabilities?.image);
+        const images = [];
+        const relevantFiles = [];
+        for (const att of rawAttachments) {
+          if (att.kind === "image" && supportsImageFlag) {
+            images.push(att.path.trim());
+          } else {
+            relevantFiles.push(att.path.trim());
+          }
+        }
+        const computerUse = Boolean(body?.computerUse && (!backendName || backendName === "codex"));
+        const conversationId = typeof body?.conversationId === "string" && body.conversationId.trim()
+          ? body.conversationId.trim()
+          : defaultConversationId || undefined;
+
+        let runOpts;
+        if (command === "dispatch") {
+          const fileSection = relevantFiles.length > 0
+            ? `\n\nAttached files:\n${relevantFiles.map((f) => `- ${f}`).join("\n")}`
+            : "";
+          runOpts = {
+            command: "dispatch",
+            cwd,
+            conversation_id: conversationId,
+            prompt_text: `${promptText || "Please inspect the attached files/images."}${fileSection}`,
+            write: Boolean(body?.write),
+            worktree: Boolean(body?.worktree),
+            role: typeof body?.role === "string" && body.role.trim() ? body.role.trim() : undefined,
+            backend: backendName,
+            model: typeof body?.model === "string" && body.model.trim() ? body.model.trim() : undefined,
+            effort: typeof body?.effort === "string" && body.effort.trim() ? body.effort.trim() : undefined,
+            computer_use: computerUse,
+            images: images.length > 0 ? images : undefined,
+            background: true,
+          };
+        } else {
+          const goalLine = (promptText || rawAttachments[0]?.name || "Panel task").split("\n")[0].slice(0, 140);
+          const packet = {
+            original_request: promptText || "Inspect the attached files/images.",
+            goal: goalLine,
+            acceptance_criteria: Array.isArray(body?.acceptanceCriteria) && body.acceptanceCriteria.length > 0
+              ? body.acceptanceCriteria.map(String)
+              : ["Fulfill the task request accurately and verify results."],
+            constraints: [],
+            non_goals: [],
+            relevant_files: relevantFiles,
+            ...(images.length > 0 ? { images } : {}),
+            ...(computerUse ? { computer_use: true } : {}),
+            ...(command === "delegate"
+              ? {
+                  scope: {
+                    allowed_paths: Array.isArray(body?.allowedPaths) && body.allowedPaths.length > 0
+                      ? body.allowedPaths.map(String)
+                      : ["**"],
+                  },
+                }
+              : {}),
+          };
+          runOpts = {
+            command,
+            cwd,
+            conversation_id: conversationId,
+            packet_inline: packet,
+            worktree: Boolean(body?.worktree),
+            role: typeof body?.role === "string" && body.role.trim() ? body.role.trim() : undefined,
+            backend: backendName,
+            model: typeof body?.model === "string" && body.model.trim() ? body.model.trim() : undefined,
+            effort: typeof body?.effort === "string" && body.effort.trim() ? body.effort.trim() : undefined,
+            computer_use: computerUse,
+            background: true,
+          };
+        }
+
+        const started = await runExecutionCommand(runOpts);
+        if (!started.ok || !started.run) {
+          sendJson(res, 400, {
+            error: started.error?.failure_message || "启动任务失败",
+            code: started.error?.failure_kind || "RUN_START_FAILED",
+          });
+          return true;
+        }
+        const detail = await runStore.getRunDetail(started.run.run_id, {
+          conversationId: conversationId || "",
+          workspaceUris: "",
+          linkedThreadsByRunId: codexSupervisor.linkedThreadsByRunId,
+        });
+        sendJson(res, 201, { ok: true, runId: started.run.run_id, run: detail });
         return true;
       }
 
@@ -678,19 +996,46 @@ export function createApiHandler({
         }
       }
 
-      // --- Phase 2: Interactive Codex Threads ---
+      // --- Phase 2: Interactive Multi-Agent Threads (Codex App-Server + Universal ACP) ---
       if (pathname === "/api/codex/threads" && method === "GET") {
         const workspaceUris = url.searchParams.get("workspaceUris") || "";
         const limit = Number(url.searchParams.get("limit")) || 30;
         const archived = url.searchParams.get("archived") || "active";
         const syncServer = url.searchParams.get("sync") === "1" || url.searchParams.get("sync") === "true";
-        const result = await codexSupervisor.listThreads({ workspaceUris, limit, syncServer, archived });
-        sendJson(res, 200, result);
+        const codexRes = await codexSupervisor.listThreads({ workspaceUris, limit, syncServer, archived });
+        const acpRes = acpSupervisor
+          ? acpSupervisor.listThreads({ workspaceUris, limit, archived })
+          : { threads: [], archivedCount: 0 };
+        const merged = [...codexRes.threads, ...acpRes.threads].sort((a, b) => {
+          const prio = (s) => (s === "waiting_approval" ? 3 : s === "running" ? 2 : 1);
+          const dp = prio(b.status) - prio(a.status);
+          if (dp !== 0) return dp;
+          return String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
+        });
+        sendJson(res, 200, {
+          threads: merged.slice(0, Math.max(1, Math.min(100, Number(limit) || 30))),
+          archivedCount: (codexRes.archivedCount || 0) + (acpRes.archivedCount || 0),
+          cursor: `${codexRes.cursor}:${acpSupervisor?.cursor || 0}`,
+        });
         return true;
       }
 
       if (pathname === "/api/codex/threads" && method === "POST") {
         const body = await readJsonBody(req);
+        const backendName = typeof body?.backend === "string" && body.backend.trim() ? body.backend.trim() : "codex";
+        const useAcp =
+          backendName !== "codex" ||
+          body?.protocol === "acp" ||
+          (!codexSupervisor.getCapabilities().available && Boolean(acpSupervisor));
+        if (useAcp) {
+          if (!acpSupervisor) {
+            sendJson(res, 503, { error: "ACP Supervisor 未启用", code: "ACP_UNAVAILABLE" });
+            return true;
+          }
+          const thread = await acpSupervisor.createThread({ ...body, backend: backendName });
+          sendJson(res, 201, { thread });
+          return true;
+        }
         const thread = await codexSupervisor.createThread(body);
         sendJson(res, 201, { thread });
         return true;
@@ -708,7 +1053,9 @@ export function createApiHandler({
         const threadId = decodeURIComponent(approvalMatch[1]);
         const approvalId = decodeURIComponent(approvalMatch[2]);
         const body = await readJsonBody(req);
-        const out = await codexSupervisor.respondApproval(threadId, approvalId, body);
+        const out = acpSupervisor?.hasThread(threadId)
+          ? await acpSupervisor.respondApproval(threadId, approvalId, body)
+          : await codexSupervisor.respondApproval(threadId, approvalId, body);
         sendJson(res, 200, out);
         return true;
       }
@@ -717,14 +1064,21 @@ export function createApiHandler({
       if (threadMatch) {
         const threadId = decodeURIComponent(threadMatch[1]);
         const sub = threadMatch[2] || "";
+        const isAcpThread = Boolean(acpSupervisor?.hasThread(threadId));
 
         if (!sub && method === "GET") {
           const afterCursor = Number(url.searchParams.get("afterCursor")) || 0;
           const waitMs = Math.min(12_000, Math.max(0, Number(url.searchParams.get("waitMs")) || 0));
           if (waitMs > 0 && afterCursor > 0) {
-            await codexSupervisor.waitForChange(afterCursor, waitMs);
+            if (isAcpThread) {
+              await acpSupervisor.waitForChange(afterCursor, waitMs);
+            } else {
+              await codexSupervisor.waitForChange(afterCursor, waitMs);
+            }
           }
-          const thread = await codexSupervisor.getThreadDetail(threadId);
+          const thread = isAcpThread
+            ? acpSupervisor.getThreadDetail(threadId)
+            : await codexSupervisor.getThreadDetail(threadId);
           if (!thread) {
             sendJson(res, 404, { error: `Thread '${threadId}' not found`, code: "THREAD_NOT_FOUND" });
             return true;
@@ -735,34 +1089,46 @@ export function createApiHandler({
 
         if (sub === "turns" && method === "POST") {
           const body = await readJsonBody(req);
-          const out = await codexSupervisor.startTurn(threadId, body);
+          const out = isAcpThread
+            ? await acpSupervisor.startTurn(threadId, body)
+            : await codexSupervisor.startTurn(threadId, body);
           sendJson(res, 200, out);
           return true;
         }
 
         if (sub === "steer" && method === "POST") {
           const body = await readJsonBody(req);
+          if (isAcpThread) {
+            sendJson(res, 409, { error: "当前 ACP 会话不支持运行中插话，请等待本轮结束或先急停", code: "STEER_UNSUPPORTED" });
+            return true;
+          }
           const out = await codexSupervisor.steerTurn(threadId, body);
           sendJson(res, 200, out);
           return true;
         }
 
         if (sub === "interrupt" && method === "POST") {
-          const out = await codexSupervisor.interruptTurn(threadId);
+          const out = isAcpThread
+            ? await acpSupervisor.interruptTurn(threadId)
+            : await codexSupervisor.interruptTurn(threadId);
           sendJson(res, 200, out);
           return true;
         }
 
         if (sub === "archive" && method === "POST") {
           const body = await readJsonBody(req);
-          const out = codexSupervisor.setThreadArchived(threadId, body?.archived !== false);
+          const out = isAcpThread
+            ? acpSupervisor.setThreadArchived(threadId, body?.archived !== false)
+            : codexSupervisor.setThreadArchived(threadId, body?.archived !== false);
           sendJson(res, 200, out);
           return true;
         }
 
         if (sub === "export-summary" && method === "POST") {
           const body = await readJsonBody(req);
-          const out = codexSupervisor.exportSummary(threadId, body);
+          const out = isAcpThread
+            ? acpSupervisor.exportSummary(threadId, body)
+            : codexSupervisor.exportSummary(threadId, body);
           sendJson(res, 200, out);
           return true;
         }

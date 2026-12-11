@@ -89,6 +89,41 @@ function extractTextFromUserItem(item) {
   return "";
 }
 
+function buildCodexUserInput(text, attachments) {
+  const trimmed = typeof text === "string" ? text.trim() : "";
+  const safeAttachments = Array.isArray(attachments)
+    ? attachments
+        .filter((a) => a && typeof a.path === "string" && a.path.trim())
+        .map((a) => ({
+          id: typeof a.id === "string" ? a.id : "",
+          name: typeof a.name === "string" && a.name.trim() ? a.name.trim() : path.basename(a.path),
+          path: a.path.trim(),
+          kind: a.kind === "image" ? "image" : "file",
+          mimeType: typeof a.mimeType === "string" ? a.mimeType : "",
+          size: typeof a.size === "number" ? a.size : 0,
+          ...(typeof a.url === "string" && a.url ? { url: a.url } : {}),
+        }))
+    : [];
+  const input = [];
+  const fileNotes = [];
+  for (const att of safeAttachments) {
+    if (att.kind === "image") {
+      input.push({ type: "localImage", path: att.path });
+    } else {
+      input.push({ type: "mention", name: att.name, path: att.path });
+      fileNotes.push(`- ${att.name}: ${att.path}`);
+    }
+  }
+  const baseText = trimmed || (safeAttachments.length > 0 ? "请查看附件内容" : "");
+  const effectiveText = fileNotes.length > 0
+    ? `${baseText}${baseText ? "\n\n" : ""}Attached files:\n${fileNotes.join("\n")}`
+    : baseText;
+  if (effectiveText) {
+    input.unshift({ type: "text", text: effectiveText, text_elements: [] });
+  }
+  return { trimmed, safeAttachments, input };
+}
+
 function mapProtocolItemToBlock(item) {
   if (!item || typeof item !== "object") return null;
   const id = String(item.id || crypto.randomBytes(4).toString("hex"));
@@ -97,11 +132,12 @@ function mapProtocolItemToBlock(item) {
   if (type === "reasoning") {
     const summaryArr = Array.isArray(item.summary) ? item.summary : [];
     const contentArr = Array.isArray(item.content) ? item.content : [];
-    const summaryText = summaryArr.map((x) => (typeof x === "string" ? x : x?.text || "")).filter(Boolean).join(" ");
-    const fullText =
+    const summaryText = summaryArr.map((x) => (typeof x === "string" ? x : x?.text || "")).filter(Boolean).join(" ").trim();
+    const bodyText =
       typeof item.text === "string"
-        ? item.text
-        : contentArr.map((x) => (typeof x === "string" ? x : x?.text || "")).filter(Boolean).join("\n") || summaryText;
+        ? item.text.trim()
+        : contentArr.map((x) => (typeof x === "string" ? x : x?.text || "")).filter(Boolean).join("\n").trim();
+    const fullText = bodyText || (summaryText.includes("\n") || summaryText.length > 140 ? summaryText : "");
     return {
       id,
       kind: "reasoning",
@@ -110,7 +146,7 @@ function mapProtocolItemToBlock(item) {
         typeof item.startedAtMs === "number" && typeof item.completedAtMs === "number"
           ? Math.max(0, item.completedAtMs - item.startedAtMs)
           : undefined,
-      summary: summaryText.slice(0, 140) || fullText.slice(0, 140) || "思考中…",
+      summary: summaryText.slice(0, 140) || bodyText.slice(0, 140) || "思考中…",
       fullText: fullText.slice(0, 24_000),
     };
   }
@@ -597,6 +633,7 @@ export class CodexSupervisor {
         sandbox: normalizeSandboxOut(defaults.sandbox || persisted.sandbox || this.#codexDefaults.sandbox),
         approvalPolicy: normalizeApprovalPolicy(defaults.approvalPolicy || persisted.approvalPolicy || this.#codexDefaults.approvalPolicy),
         serviceTier: defaults.serviceTier || persisted.serviceTier || this.#codexDefaults.serviceTier || "default",
+        computerUse: defaults.computerUse !== undefined ? Boolean(defaults.computerUse) : Boolean(persisted.computerUse),
         status: "idle",
         activeTurnId: null,
         originRun: defaults.originRun ?? persisted.originRun ?? null,
@@ -614,6 +651,7 @@ export class CodexSupervisor {
       if (defaults.sandbox) th.sandbox = normalizeSandboxOut(defaults.sandbox);
       if (defaults.approvalPolicy) th.approvalPolicy = normalizeApprovalPolicy(defaults.approvalPolicy);
       if (defaults.serviceTier) th.serviceTier = defaults.serviceTier;
+      if (defaults.computerUse !== undefined) th.computerUse = Boolean(defaults.computerUse);
       if (defaults.originRun) th.originRun = defaults.originRun;
       if (defaults.title && th.title === "Codex 会话") th.title = defaults.title;
     }
@@ -630,6 +668,7 @@ export class CodexSupervisor {
       sandbox: th.sandbox,
       approvalPolicy: th.approvalPolicy,
       serviceTier: th.serviceTier || "default",
+      computerUse: Boolean(th.computerUse),
       originRun: th.originRun,
       approvalHistory: th.approvalHistory.slice(-40),
     };
@@ -661,7 +700,15 @@ export class CodexSupervisor {
     if (!block) return;
     const idx = turn.blocks.findIndex((b) => b.id === block.id);
     if (idx >= 0) {
-      turn.blocks[idx] = { ...turn.blocks[idx], ...block };
+      const prev = turn.blocks[idx];
+      const merged = { ...prev, ...block };
+      if (merged.kind === "reasoning") {
+        if (!block.fullText && prev.fullText) merged.fullText = prev.fullText;
+        if ((!block.summary || block.summary === "思考中…") && prev.summary && prev.summary !== "思考中…") {
+          merged.summary = prev.summary;
+        }
+      }
+      turn.blocks[idx] = merged;
     } else {
       turn.blocks.push(block);
     }
@@ -838,10 +885,18 @@ export class CodexSupervisor {
         turn.blocks.push(existing);
       }
       if (method === "item/reasoning/summaryTextDelta") {
-        existing.summary = (existing.summary + delta).slice(0, 200);
+        existing._rawSummary = `${existing._rawSummary || ""}${delta}`.slice(0, 24_000);
+        existing.summary = existing._rawSummary.slice(0, 140);
+        if (!existing._hasBodyDelta && (existing._rawSummary.includes("\n") || existing._rawSummary.length > 140)) {
+          existing.fullText = existing._rawSummary;
+        }
+      } else {
+        existing._hasBodyDelta = true;
+        existing.fullText = `${existing.fullText || ""}${delta}`.slice(0, 24_000);
+        if (!existing.summary || existing.summary === "思考中…") {
+          existing.summary = existing.fullText.slice(0, 120);
+        }
       }
-      existing.fullText = (existing.fullText + delta).slice(0, 24_000);
-      if (!existing.summary) existing.summary = existing.fullText.slice(0, 120);
       th.updatedAt = new Date().toISOString();
       this.#bumpCursor();
       return;
@@ -1123,6 +1178,8 @@ export class CodexSupervisor {
       sandbox: th.sandbox,
       approvalPolicy: th.approvalPolicy,
       serviceTier: th.serviceTier || "default",
+      computerUse: Boolean(th.computerUse),
+      protocol: "app-server",
       status: pending.length > 0 ? "waiting_approval" : th.status,
       pendingApprovalsCount: pending.length,
       originRun: th.originRun,
@@ -1142,6 +1199,7 @@ export class CodexSupervisor {
         createdAt: t.createdAt,
         durationMs: t.durationMs ?? null,
         ...(t.userText !== undefined ? { userText: t.userText } : {}),
+        ...(t.attachments?.length ? { attachments: t.attachments } : {}),
         blocks: t.blocks || [],
       })),
       pendingApprovals: this.#getPendingApprovalsForThread(th.threadId),
@@ -1277,6 +1335,7 @@ export class CodexSupervisor {
     sandbox,
     approvalPolicy,
     serviceTier,
+    computerUse = false,
     title,
   } = {}) {
     if (!cwd || typeof cwd !== "string" || !cwd.trim()) {
@@ -1304,13 +1363,18 @@ export class CodexSupervisor {
     const normSandbox = normalizeSandboxIn(sandbox || defs.sandbox);
     const normPolicy = normalizeApprovalPolicy(approvalPolicy || defs.approvalPolicy);
     const effModel = model || defs.model;
+    const explicitEffort = typeof effort === "string" ? effort.trim() : "";
     const effTier = serviceTier && serviceTier !== "default" ? serviceTier : undefined;
+    const threadConfig = {};
+    if (explicitEffort) threadConfig.model_reasoning_effort = explicitEffort;
+    if (computerUse) threadConfig.features = { computer_use: true };
     const params = {
       cwd: effectiveCwd,
       sandbox: normSandbox,
       approvalPolicy: normPolicy,
       ...(effModel ? { model: effModel } : {}),
       ...(effTier ? { serviceTier: effTier } : {}),
+      ...(Object.keys(threadConfig).length > 0 ? { config: threadConfig } : {}),
     };
 
     const res = await rpc.request("thread/start", params, 25_000);
@@ -1323,11 +1387,12 @@ export class CodexSupervisor {
       title: title?.trim() || `${path.basename(baseCwd)} · 新会话`,
       cwd: effectiveCwd,
       worktreePath,
-      model: res.model || effModel,
-      effort: res.reasoningEffort || effort || defs.effort,
+      model: effModel || res.model || defs.model,
+      effort: explicitEffort || res.reasoningEffort || defs.effort,
       sandbox: normalizeSandboxOut(res.sandbox || normSandbox),
       approvalPolicy: normalizeApprovalPolicy(res.approvalPolicy || normPolicy),
-      serviceTier: res.serviceTier || serviceTier || defs.serviceTier || "default",
+      serviceTier: serviceTier || res.serviceTier || defs.serviceTier || "default",
+      computerUse: Boolean(computerUse),
     });
     th.loadedFromServer = true;
     this.#persistThreadMeta(th);
@@ -1464,10 +1529,10 @@ export class CodexSupervisor {
     return this.#toThreadDetail(th);
   }
 
-  async startTurn(threadId, { text, model, effort, sandbox, approvalPolicy, serviceTier } = {}) {
-    const trimmed = typeof text === "string" ? text.trim() : "";
-    if (!trimmed) {
-      throw Object.assign(new Error("消息内容不能为空"), { statusCode: 400 });
+  async startTurn(threadId, { text, attachments = [], model, effort, sandbox, approvalPolicy, serviceTier, computerUse } = {}) {
+    const { trimmed, safeAttachments, input } = buildCodexUserInput(text, attachments);
+    if (!trimmed && safeAttachments.length === 0) {
+      throw Object.assign(new Error("消息内容或附件不能为空"), { statusCode: 400 });
     }
     const th = this.#threads.get(threadId);
     if (!th) {
@@ -1486,6 +1551,7 @@ export class CodexSupervisor {
     const nextModel = model || th.model;
     const nextEffort = effort || th.effort;
     const nextServiceTier = serviceTier || th.serviceTier || "default";
+    const nextComputerUse = computerUse !== undefined ? Boolean(computerUse) : Boolean(th.computerUse);
 
     // Acquire agy-orch writer lock if writing to workspace
     let lockOwnerId = null;
@@ -1504,7 +1570,7 @@ export class CodexSupervisor {
 
     // Update thread title from first user message if still default
     if (th.turns.length === 0 && (th.title === "Codex 会话" || th.title.endsWith("· 新会话"))) {
-      th.title = trimmed.split("\n")[0].slice(0, 48);
+      th.title = (trimmed || safeAttachments[0]?.name || th.title).split("\n")[0].slice(0, 48);
     }
 
     const optimisticUserTurn = {
@@ -1513,6 +1579,7 @@ export class CodexSupervisor {
       status: "completed",
       createdAt: new Date().toISOString(),
       userText: trimmed,
+      ...(safeAttachments.length > 0 ? { attachments: safeAttachments } : {}),
       blocks: [],
     };
     th.turns.push(optimisticUserTurn);
@@ -1520,6 +1587,7 @@ export class CodexSupervisor {
     th.effort = nextEffort;
     th.approvalPolicy = nextPolicy;
     th.serviceTier = nextServiceTier;
+    th.computerUse = nextComputerUse;
     th.status = "running";
     th.updatedAt = new Date().toISOString();
     this.#persistThreadMeta(th);
@@ -1528,7 +1596,7 @@ export class CodexSupervisor {
     try {
       const params = {
         threadId,
-        input: [{ type: "text", text: trimmed, text_elements: [] }],
+        input,
         ...(nextSandbox !== th.sandbox ? { sandboxPolicy: {
           type: { "read-only": "readOnly", "workspace-write": "workspaceWrite", "danger-full-access": "dangerFullAccess" }[nextSandbox],
         } } : {}),
@@ -1560,10 +1628,10 @@ export class CodexSupervisor {
     }
   }
 
-  async steerTurn(threadId, { text } = {}) {
-    const trimmed = typeof text === "string" ? text.trim() : "";
-    if (!trimmed) {
-      throw Object.assign(new Error("插话内容不能为空"), { statusCode: 400 });
+  async steerTurn(threadId, { text, attachments = [] } = {}) {
+    const { trimmed, safeAttachments, input } = buildCodexUserInput(text, attachments);
+    if (!trimmed && safeAttachments.length === 0) {
+      throw Object.assign(new Error("插话内容或附件不能为空"), { statusCode: 400 });
     }
     const th = this.#threads.get(threadId);
     if (!th || !th.activeTurnId) {
@@ -1576,7 +1644,7 @@ export class CodexSupervisor {
       {
         threadId,
         expectedTurnId,
-        input: [{ type: "text", text: trimmed, text_elements: [] }],
+        input,
       },
       15_000
     );
@@ -1588,6 +1656,7 @@ export class CodexSupervisor {
       status: "completed",
       createdAt: new Date().toISOString(),
       userText: trimmed,
+      ...(safeAttachments.length > 0 ? { attachments: safeAttachments } : {}),
       blocks: [],
     });
     th.updatedAt = new Date().toISOString();
