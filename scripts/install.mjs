@@ -884,6 +884,22 @@ async function syncNonGitInstall(before, { canPull, onBeforeCommit = null }) {
   }
 }
 
+async function rollbackGitFastForward(repoRoot, targetHead, { allowHard = false } = {}) {
+  try {
+    await git(repoRoot, ["read-tree", "-m", "-u", "HEAD", targetHead], 15_000);
+    await git(repoRoot, ["update-ref", "-m", "agy-orch rollback", "HEAD", targetHead], 10_000);
+    return (await git(repoRoot, ["rev-parse", "HEAD"])) === targetHead;
+  } catch {
+    if (!allowHard) return false;
+    try {
+      await git(repoRoot, ["reset", "--hard", targetHead], 15_000);
+      return (await git(repoRoot, ["rev-parse", "HEAD"])) === targetHead;
+    } catch {
+      return false;
+    }
+  }
+}
+
 export async function pullUpdate(root, { force = false, canPull = () => true, onBeforeCommit = null } = {}) {
   const before = await inspectGitUpdateStatus(root);
   if (!before.isGitRepo) {
@@ -922,19 +938,9 @@ export async function pullUpdate(root, { force = false, canPull = () => true, on
     const skillRollback = rollbackSkillSnapshots(skillSnapshots);
     let gitRolledBack = !pulled;
     if (pulled && before.localHead) {
-      try {
-        await git(before.pluginRoot, ["reset", "--keep", before.localHead], 15_000);
-        gitRolledBack = (await git(before.pluginRoot, ["rev-parse", "HEAD"])) === before.localHead;
-      } catch {
-        if (!before.dirty) {
-          try {
-            await git(before.pluginRoot, ["reset", "--hard", before.localHead], 15_000);
-            gitRolledBack = (await git(before.pluginRoot, ["rev-parse", "HEAD"])) === before.localHead;
-          } catch {
-            gitRolledBack = false;
-          }
-        }
-      }
+      gitRolledBack = await rollbackGitFastForward(before.pluginRoot, before.localHead, {
+        allowHard: !before.dirty,
+      });
     }
     const rolledBack = gitRolledBack && skillRollback.complete;
     const wrapped = fail(
@@ -1626,21 +1632,9 @@ export async function applyReleaseHotUpdate(
       const skillRollback = rollbackSkillSnapshots(skillSnapshots);
       let pluginRollbackOk = true;
       if (appliedVia === "git-tag" && beforeGit.localHead) {
-        try {
-          await git(realRoot, ["reset", "--keep", beforeGit.localHead], 15_000);
-          pluginRollbackOk = (await git(realRoot, ["rev-parse", "HEAD"])) === beforeGit.localHead;
-        } catch {
-          if (!beforeGit.dirty) {
-            try {
-              await git(realRoot, ["reset", "--hard", beforeGit.localHead], 15_000);
-              pluginRollbackOk = (await git(realRoot, ["rev-parse", "HEAD"])) === beforeGit.localHead;
-            } catch {
-              pluginRollbackOk = false;
-            }
-          } else {
-            pluginRollbackOk = false;
-          }
-        }
+        pluginRollbackOk = await rollbackGitFastForward(realRoot, beforeGit.localHead, {
+          allowHard: !beforeGit.dirty,
+        });
       } else {
         for (const rel of createdFiles) {
           try {
@@ -1804,7 +1798,7 @@ async function reloadPanels(root) {
   return Promise.all(instances.map(async (instance) => {
     const { port } = instance;
     try {
-      const { response, data } = await panelRequest(instance, "/api/system/hot-reload", {}, { timeoutMs: 20_000 });
+      const { response, data } = await panelRequest(instance, "/api/system/hot-reload", {}, { timeoutMs: 22_000 });
       if (data.code === "ACTIVE_WORK_IN_PROGRESS") return { port, status: "active_work" };
       if (!response.ok) return { port, status: "failed", error: data.error };
       if (!data.restarting) return { port, status: "frontend_only" };

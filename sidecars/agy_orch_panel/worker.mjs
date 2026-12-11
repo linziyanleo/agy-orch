@@ -382,6 +382,11 @@ if (isWorkerDirectEntry) {
   const supportsProtocolV2 =
     typeof process.send === "function" && process.env.AGY_ORCH_SUPERVISOR_PROTOCOL === "2";
 
+  const swapTimeoutMs = (() => {
+    const raw = Number(process.env.AGY_ORCH_SWAP_TIMEOUT_MS);
+    return Number.isFinite(raw) && raw >= 200 ? Math.floor(raw) : 15_000;
+  })();
+
   const reloadCoordinator = supportsProtocolV2
     ? {
         swap({ reason = "hot-reload", force = false } = {}) {
@@ -389,12 +394,17 @@ if (isWorkerDirectEntry) {
           return new Promise((resolve) => {
             const timer = setTimeout(() => {
               pendingSwaps.delete(requestId);
+              try {
+                process.send({ type: "cancel-swap", requestId });
+              } catch {
+                // ignore if IPC closed
+              }
               resolve({
                 ok: false,
                 requestId,
                 error: "Timed out waiting for replacement sidecar worker swap",
               });
-            }, 18_000);
+            }, swapTimeoutMs + 5_000);
             pendingSwaps.set(requestId, (msg) => {
               clearTimeout(timer);
               resolve({
@@ -408,7 +418,7 @@ if (isWorkerDirectEntry) {
               });
             });
             try {
-              process.send({ type: "swap-reload", requestId, reason, force: Boolean(force) });
+              process.send({ type: "swap-reload", requestId, reason, force: Boolean(force), timeoutMs: swapTimeoutMs });
             } catch (err) {
               clearTimeout(timer);
               pendingSwaps.delete(requestId);
@@ -457,6 +467,9 @@ if (isWorkerDirectEntry) {
     shuttingDown = true;
     for (const [id, resolver] of pendingSwaps.entries()) {
       pendingSwaps.delete(id);
+      if (typeof process.send === "function") {
+        try { process.send({ type: "cancel-swap", requestId: id }); } catch { /* ignore */ }
+      }
       resolver({ ok: false, error: `Worker shutting down (${reason})` });
     }
     try {

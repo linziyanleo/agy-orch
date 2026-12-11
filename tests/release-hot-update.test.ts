@@ -1395,12 +1395,20 @@ test("forced git hot-update with local edits rolls back broken upstream commit w
   execFileSync("git", ["push", "-q", "-u", "origin", "main"], { cwd: workDir, env: gitEnv });
   const goodHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: workDir, env: gitEnv, encoding: "utf8" }).trim();
 
-  // Clone installed checkout at v0.2.0 and add an unrelated local edit to README.md
+  // Clone installed checkout at v0.2.0 and stage a local edit to README.md plus an unstaged file edit
   fs.mkdirSync(path.dirname(checkoutDir), { recursive: true });
   execFileSync("git", ["clone", "-q", "--branch", "main", upstreamDir, checkoutDir], { env: gitEnv });
   const origReadme = fs.readFileSync(path.join(checkoutDir, "README.md"), "utf8");
-  const editedReadme = `${origReadme}\n<!-- local user note -->\n`;
+  const editedReadme = `${origReadme}\n<!-- local user staged note -->\n`;
   writeFile(path.join(checkoutDir, "README.md"), editedReadme);
+  execFileSync("git", ["add", "README.md"], { cwd: checkoutDir, env: gitEnv });
+  writeFile(path.join(checkoutDir, "untracked-note.txt"), "keep untracked\n");
+  const statusBefore = execFileSync("git", ["status", "--porcelain"], {
+    cwd: checkoutDir,
+    env: gitEnv,
+    encoding: "utf8",
+  });
+  assert.match(statusBefore, /^M  README\.md$/m);
 
   // Advance upstream to a broken v0.2.1 commit whose worker throws immediately on boot
   setRepoVersion(workDir, "0.2.1");
@@ -1453,10 +1461,180 @@ test("forced git hot-update with local edits rolls back broken upstream commit w
   assert.equal(body.rolledBack, true);
 
   const headAfter = execFileSync("git", ["rev-parse", "HEAD"], { cwd: checkoutDir, env: gitEnv, encoding: "utf8" }).trim();
+  const statusAfter = execFileSync("git", ["status", "--porcelain"], {
+    cwd: checkoutDir,
+    env: gitEnv,
+    encoding: "utf8",
+  });
   assert.equal(headAfter, goodHead, "git HEAD must roll back to pre-update commit even with dirty local edits");
   assert.equal(readJson(path.join(checkoutDir, "plugin.json")).version, "0.2.0");
   assert.equal(fs.readFileSync(path.join(checkoutDir, "README.md"), "utf8"), editedReadme, "local README.md edits must be preserved");
+  assert.equal(statusAfter, statusBefore, "staged README.md and untracked files must keep exact git status after rollback");
   const health = await (await fetch(`http://127.0.0.1:${port}/api/health`)).json();
   assert.equal(health.bootId, first.bootId);
   assert.equal(health.sidecarVersion, "0.2.0");
+});
+
+test("live Sidecar hot-update cancels timed-out swaps without late cutover and aborts when panel-instances is read-only", async (t) => {
+  const base = tempDir(t, "agy-timeout-readonly-inst-");
+  const home = path.join(base, "home");
+  const pluginDir = path.join(home, ".gemini/config/plugins/agy-orch");
+  const configDir = path.join(home, ".config/agy-orch");
+  const stateDir = path.join(home, ".local/state/agy-orch");
+
+  copyPluginTree(pluginDir);
+  setRepoVersion(pluginDir, "0.2.0");
+
+  const server = await startLoopbackReleaseServer(t);
+
+  // 1. Slow-probing v0.2.1 bundle: emits ready after 350ms, then delays /api/health by 700ms (exceeding 750ms swap budget)
+  const slowSrc = path.join(base, "slow-src");
+  const slowDist = path.join(base, "slow-dist");
+  copyPluginTree(slowSrc);
+  setRepoVersion(slowSrc, "0.2.1");
+  writeFile(
+    path.join(slowSrc, "sidecars/agy_orch_panel/worker.mjs"),
+    [
+      'import http from "node:http";',
+      'const bootId = "late-slow-boot";',
+      'const server = http.createServer((req, res) => {',
+      '  if (req.url === "/api/health") {',
+      '    setTimeout(() => {',
+      '      res.writeHead(200, { "Content-Type": "application/json" });',
+      '      res.end(JSON.stringify({ ok: true, bootId, sidecarVersion: "0.2.1" }));',
+      '    }, 700);',
+      '    return;',
+      '  }',
+      '  res.writeHead(200); res.end("ok");',
+      '});',
+      'server.listen(0, "127.0.0.1", () => {',
+      '  const addr = server.address();',
+      '  setTimeout(() => {',
+      '    process.send?.({ type: "ready", port: addr.port, bootId, pid: process.pid });',
+      '  }, 350);',
+      '});',
+      "",
+    ].join("\n"),
+  );
+  const slowPacked = await packRelease({
+    root: slowSrc,
+    outDir: slowDist,
+    skipWebBuild: true,
+    baseUrl: `${server.origin}/releases/download/v0.2.1`,
+    releaseUrl: `${server.origin}/releases/tag/v0.2.1`,
+  });
+
+  // 2. Healthy v0.2.1 bundle
+  const goodSrc = path.join(base, "good-src");
+  const goodDist = path.join(base, "good-dist");
+  copyPluginTree(goodSrc);
+  setRepoVersion(goodSrc, "0.2.1", { appMarker: "good-0.2.1-inst" });
+  const goodPacked = await packRelease({
+    root: goodSrc,
+    outDir: goodDist,
+    skipWebBuild: true,
+    baseUrl: `${server.origin}/releases/download/v0.2.1`,
+    releaseUrl: `${server.origin}/releases/tag/v0.2.1`,
+  });
+
+  const port = await getFreePort();
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    XDG_CONFIG_HOME: path.join(home, ".config"),
+    AGY_ORCH_CONFIG_DIR: configDir,
+    AGY_ORCH_STATE_DIR: stateDir,
+    ANTIGRAVITY_SIDECAR_WEB_PORT: String(port),
+    ANTIGRAVITY_SIDECAR_UI_TOKEN: "",
+    AGY_ORCH_PANEL_NO_LISTEN: "",
+    AGY_ORCH_LOOPBACK_UPDATE_ORIGIN: server.origin,
+    AGY_ORCH_SWAP_TIMEOUT_MS: "750",
+  };
+
+  const supervisor = spawn(process.execPath, [path.join(pluginDir, "sidecars/agy_orch_panel/main.mjs")], {
+    cwd: home,
+    env,
+    stdio: "ignore",
+  });
+  t.after(async () => {
+    if (supervisor.exitCode === null && supervisor.signalCode === null) {
+      const exited = once(supervisor, "exit");
+      supervisor.kill("SIGTERM");
+      await exited;
+    }
+  });
+
+  const instanceDir = path.join(stateDir, "panel-instances");
+  const getInstance = async () => {
+    const entry = fs.existsSync(instanceDir) && fs.readdirSync(instanceDir).find((name) => name.endsWith(".json"));
+    return entry ? readJson(path.join(instanceDir, entry)) : undefined;
+  };
+  const first = await waitFor(getInstance);
+  const headers = { Origin: "null", "X-Sidecar-Token": first.token, "Content-Type": "application/json" };
+
+  // Case 1: Slow replacement worker exceeds swap deadline -> 502 + rollback + NO late cutover after waiting 1s
+  server.setRelease({
+    manifest: slowPacked.manifest,
+    tarballBuffer: fs.readFileSync(slowPacked.tarballPath),
+    tarballFilename: slowPacked.manifest.releaseBundle.filename,
+  });
+  const slowRes = await fetch(`http://127.0.0.1:${port}/api/system/hot-update`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  });
+  assert.equal(slowRes.status, 502);
+  const slowBody = await slowRes.json();
+  assert.equal(slowBody.code, "HOT_RELOAD_FAILED");
+  assert.equal(slowBody.rolledBack, true);
+  assert.equal(readJson(path.join(pluginDir, "plugin.json")).version, "0.2.0");
+
+  await delay(1000);
+  const healthAfterWait = await (await fetch(`http://127.0.0.1:${port}/api/health`)).json();
+  assert.equal(healthAfterWait.bootId, first.bootId, "timed-out replacement worker must never cut over late");
+  assert.equal(healthAfterWait.sidecarVersion, "0.2.0");
+  assert.equal((await getInstance())?.bootId, first.bootId);
+
+  // Case 2: Read-only panel-instances dir prevents instance file update -> MUST fail with 502 & roll back (NOT 200!)
+  server.setRelease({
+    manifest: goodPacked.manifest,
+    tarballBuffer: fs.readFileSync(goodPacked.tarballPath),
+    tarballFilename: goodPacked.manifest.releaseBundle.filename,
+  });
+  if (typeof process.getuid === "function" && process.getuid() !== 0) {
+    fs.chmodSync(instanceDir, 0o555);
+    try {
+      const roRes = await fetch(`http://127.0.0.1:${port}/api/system/hot-update`, {
+        method: "POST",
+        headers,
+        body: "{}",
+      });
+      assert.equal(roRes.status, 502);
+      const roBody = await roRes.json();
+      assert.equal(roBody.code, "HOT_RELOAD_FAILED");
+      assert.equal(roBody.rolledBack, true);
+      assert.equal(readJson(path.join(pluginDir, "plugin.json")).version, "0.2.0");
+      const healthRo = await (await fetch(`http://127.0.0.1:${port}/api/health`)).json();
+      assert.equal(healthRo.bootId, first.bootId);
+      assert.equal((await getInstance())?.bootId, first.bootId);
+    } finally {
+      fs.chmodSync(instanceDir, 0o755);
+    }
+  }
+
+  // Case 3: Once panel-instances is writable again, retry succeeds cleanly with matching bootId everywhere
+  const okRes = await fetch(`http://127.0.0.1:${port}/api/system/hot-update`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  });
+  assert.equal(okRes.status, 200);
+  const okBody = await okRes.json();
+  assert.equal(okBody.swapped, true);
+  assert.equal(okBody.newVersion, "0.2.1");
+  const healthFinal = await (await fetch(`http://127.0.0.1:${port}/api/health`)).json();
+  assert.equal(healthFinal.bootId, okBody.nextBootId);
+  assert.equal(healthFinal.sidecarVersion, "0.2.1");
+  assert.equal((await getInstance())?.bootId, okBody.nextBootId);
 });

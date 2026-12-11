@@ -22,6 +22,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, "../..");
 const WORKER_PATH = path.join(__dirname, "worker.mjs");
 const BIND_HOST = "127.0.0.1";
+const DEFAULT_SWAP_TIMEOUT_MS = (() => {
+  const raw = Number(process.env.AGY_ORCH_SWAP_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw >= 200 ? Math.floor(raw) : 15_000;
+})();
 
 const SKIP_WATCH_REL = new Set([
   path.join("web", "app.js"),
@@ -77,7 +81,14 @@ function readWatchedSignature() {
   return { sig, newestMtime };
 }
 
-function spawnWorkerProcess({ publicPort, token, settingsToken, isStandalone, defaultWorkspace }) {
+function spawnWorkerProcess({
+  publicPort,
+  token,
+  settingsToken,
+  isStandalone,
+  defaultWorkspace,
+  readyTimeoutMs = DEFAULT_SWAP_TIMEOUT_MS,
+}) {
   const workerExecArgv = process.execArgv.filter((arg) => !/^--(inspect|debug)/.test(arg));
   const child = spawn(process.execPath, [...workerExecArgv, WORKER_PATH], {
     cwd: process.cwd(),
@@ -97,7 +108,7 @@ function spawnWorkerProcess({ publicPort, token, settingsToken, isStandalone, de
   const readyPromise = new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       reject(new Error("Timed out waiting for sidecar worker to boot"));
-    }, 15_000);
+    }, Math.max(100, readyTimeoutMs));
     const onMessage = (msg) => {
       if (msg && msg.type === "ready" && Number.isInteger(msg.port) && msg.port > 0) {
         cleanup();
@@ -159,11 +170,11 @@ async function stopWorkerGracefully(worker) {
   });
 }
 
-async function fetchWorkerHealth(worker) {
+async function fetchWorkerHealth(worker, timeoutMs = 2000) {
   if (!worker?.port) return null;
   try {
     const res = await fetch(`http://${BIND_HOST}:${worker.port}/api/health`, {
-      signal: AbortSignal.timeout(2000),
+      signal: AbortSignal.timeout(Math.max(50, timeoutMs)),
     });
     if (!res.ok) return null;
     return await res.json();
@@ -177,15 +188,25 @@ async function checkWorkerIdle(worker) {
   return Boolean(data?.ok && !data?.hasActiveWork);
 }
 
-async function checkWorkerHasRunningWork(worker) {
-  const data = await fetchWorkerHealth(worker);
+async function checkWorkerHasRunningWork(worker, timeoutMs = 2000) {
+  const data = await fetchWorkerHealth(worker, timeoutMs);
   if (!data?.ok) return false;
   return Boolean(data.hasRunningWork ?? data.hasActiveWork);
 }
 
-async function verifyReplacementWorkerAlive(worker, publicPort) {
+async function verifyReplacementWorkerAlive(
+  worker,
+  publicPort,
+  { deadline = Date.now() + DEFAULT_SWAP_TIMEOUT_MS, cancelPromise = null, isCancelled = () => false } = {},
+) {
   const { child } = worker;
   let exitedMsg = "";
+  const remaining = () => deadline - Date.now();
+  const abortedError = () => {
+    if (isCancelled()) return "Replacement worker swap was cancelled";
+    if (remaining() <= 0) return "Timed out waiting for replacement sidecar worker liveness check";
+    return null;
+  };
   const exitPromise = new Promise((resolve) => {
     if (child.exitCode !== null || child.signalCode !== null) {
       resolve(`exited immediately (code=${child.exitCode}, signal=${child.signalCode})`);
@@ -196,10 +217,37 @@ async function verifyReplacementWorkerAlive(worker, publicPort) {
     });
   });
 
+  const raceWithAbort = (workPromise) => {
+    const rem = remaining();
+    if (rem <= 0) {
+      return Promise.resolve({ aborted: true, error: "Timed out waiting for replacement sidecar worker liveness check" });
+    }
+    let timer;
+    const timeoutPromise = new Promise((resolve) => {
+      timer = setTimeout(
+        () => resolve({ aborted: true, error: "Timed out waiting for replacement sidecar worker liveness check" }),
+        rem,
+      );
+    });
+    const racers = [
+      workPromise.then((value) => ({ aborted: false, value })),
+      timeoutPromise,
+    ];
+    if (cancelPromise) {
+      racers.push(cancelPromise.then((reason) => ({ aborted: true, error: reason || "Replacement worker swap was cancelled" })));
+    }
+    return Promise.race(racers).finally(() => clearTimeout(timer));
+  };
+
   const probeHealth = async () => {
-    const data = await fetchWorkerHealth(worker);
+    const rem = remaining();
+    if (rem <= 0) return false;
+    const data = await fetchWorkerHealth(worker, Math.min(2000, rem));
     return Boolean(data?.ok && data?.bootId === worker.bootId);
   };
+
+  const earlyAbort = abortedError();
+  if (earlyAbort) return { ok: false, error: earlyAbort };
 
   try {
     if (child.connected) child.send({ type: "activate", publicPort });
@@ -208,39 +256,54 @@ async function verifyReplacementWorkerAlive(worker, publicPort) {
     return { ok: false, error: `Failed to activate replacement worker: ${err?.message || err}` };
   }
 
-  const probe1 = await Promise.race([
-    probeHealth(),
-    exitPromise.then((msg) => {
-      exitedMsg = msg;
-      return false;
-    }),
-  ]);
-  if (!probe1 || exitedMsg || child.exitCode !== null || child.signalCode !== null) {
+  const probe1Res = await raceWithAbort(
+    Promise.race([
+      probeHealth(),
+      exitPromise.then((msg) => {
+        exitedMsg = msg;
+        return false;
+      }),
+    ]),
+  );
+  if (probe1Res.aborted) return { ok: false, error: probe1Res.error };
+  if (!probe1Res.value || exitedMsg || child.exitCode !== null || child.signalCode !== null) {
     return { ok: false, error: exitedMsg || "Replacement worker failed initial /api/health probe" };
   }
 
-  const settle = await Promise.race([
-    new Promise((resolve) => setTimeout(() => resolve("alive"), 80)),
-    exitPromise.then((msg) => {
-      exitedMsg = msg;
-      return "exited";
-    }),
-  ]);
-  if (settle !== "alive" || exitedMsg || child.exitCode !== null || child.signalCode !== null) {
+  const settleMs = Math.min(80, Math.max(0, remaining()));
+  let settleTimer;
+  const settleRes = await raceWithAbort(
+    Promise.race([
+      new Promise((resolve) => {
+        settleTimer = setTimeout(() => resolve("alive"), settleMs);
+      }),
+      exitPromise.then((msg) => {
+        exitedMsg = msg;
+        return "exited";
+      }),
+    ]).finally(() => clearTimeout(settleTimer)),
+  );
+  if (settleRes.aborted) return { ok: false, error: settleRes.error };
+  if (settleRes.value !== "alive" || exitedMsg || child.exitCode !== null || child.signalCode !== null) {
     return { ok: false, error: exitedMsg || "Replacement worker exited during startup verification" };
   }
 
-  const probe2 = await Promise.race([
-    probeHealth(),
-    exitPromise.then((msg) => {
-      exitedMsg = msg;
-      return false;
-    }),
-  ]);
-  if (!probe2 || exitedMsg || child.exitCode !== null || child.signalCode !== null) {
+  const probe2Res = await raceWithAbort(
+    Promise.race([
+      probeHealth(),
+      exitPromise.then((msg) => {
+        exitedMsg = msg;
+        return false;
+      }),
+    ]),
+  );
+  if (probe2Res.aborted) return { ok: false, error: probe2Res.error };
+  if (!probe2Res.value || exitedMsg || child.exitCode !== null || child.signalCode !== null) {
     return { ok: false, error: exitedMsg || "Replacement worker failed post-settle /api/health probe" };
   }
 
+  const finalAbort = abortedError();
+  if (finalAbort) return { ok: false, error: finalAbort };
   return { ok: true };
 }
 
@@ -264,22 +327,25 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
   let actualPort = requestedPort;
   let activeWorker = null; // { child, port, bootId, pid, retiring }
   const retiringWorkers = new Map(); // requestId -> { worker, timer }
+  let activeSwap = null; // { requestId, cancelled, child, cancel(reason) }
   let swapPromise = null;
   let instanceFile = "";
   let crashTimestamps = [];
   let lastWatchedSig = readWatchedSignature().sig;
 
   const persistInstanceFile = (bootId) => {
+    const targetFile = path.join(getPanelInstanceDir(), `${process.pid}.json`);
     try {
-      instanceFile = path.join(getPanelInstanceDir(), `${process.pid}.json`);
-      writeJsonAtomic(instanceFile, {
+      writeJsonAtomic(targetFile, {
         port: actualPort,
         bootId,
         pluginRoot: PLUGIN_ROOT,
         token: settingsToken,
       });
-    } catch {
-      instanceFile = "";
+      instanceFile = targetFile;
+      return { ok: true, file: targetFile };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
     }
   };
 
@@ -299,7 +365,10 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
     await stopWorkerGracefully(entry.worker);
   };
 
-  const performCoordinatedSwap = (requestingWorker, { requestId, reason = "hot-reload", force = false } = {}) => {
+  const performCoordinatedSwap = (
+    requestingWorker,
+    { requestId, reason = "hot-reload", force = false, timeoutMs = DEFAULT_SWAP_TIMEOUT_MS } = {},
+  ) => {
     if (!requestId) return Promise.resolve(false);
     if (shuttingDown || swapPromise || requestingWorker !== activeWorker) {
       sendWorkerMessage(requestingWorker, {
@@ -310,72 +379,161 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
       });
       return Promise.resolve(false);
     }
+
+    const budgetMs =
+      Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) >= 200
+        ? Math.floor(Number(timeoutMs))
+        : DEFAULT_SWAP_TIMEOUT_MS;
+    const deadline = Date.now() + budgetMs;
+
+    let resolveCancel;
+    const cancelPromise = new Promise((resolve) => {
+      resolveCancel = resolve;
+    });
+    const swapState = {
+      requestId,
+      cancelled: false,
+      cancelReason: "",
+      child: null,
+      cancel(cancelReason = "Replacement worker swap was cancelled") {
+        if (this.cancelled) return;
+        this.cancelled = true;
+        this.cancelReason = cancelReason;
+        if (this.child && this.child.exitCode === null && this.child.signalCode === null) {
+          try { this.child.kill("SIGKILL"); } catch { /* ignore */ }
+        }
+        resolveCancel(cancelReason);
+      },
+    };
+    activeSwap = swapState;
+
+    const deadlineTimer = setTimeout(() => {
+      swapState.cancel("Timed out waiting for replacement sidecar worker swap");
+    }, budgetMs);
+    deadlineTimer.unref?.();
+
+    const isAborted = () =>
+      shuttingDown || swapState.cancelled || Date.now() >= deadline || requestingWorker !== activeWorker;
+    const abortReason = () =>
+      swapState.cancelReason ||
+      (Date.now() >= deadline ? "Timed out waiting for replacement sidecar worker swap" : "Sidecar worker swap aborted");
+
     const runSwap = (async () => {
+      const failSwap = (error, code = "") => {
+        if (swapState.child && swapState.child.exitCode === null && swapState.child.signalCode === null) {
+          try { swapState.child.kill("SIGKILL"); } catch { /* ignore */ }
+        }
+        lastWatchedSig = readWatchedSignature().sig;
+        sendWorkerMessage(requestingWorker, {
+          type: "swap-reload-result",
+          requestId,
+          ok: false,
+          ...(code ? { code } : {}),
+          error,
+        });
+        return false;
+      };
+
       const { child, readyPromise } = spawnWorkerProcess({
         publicPort: actualPort,
         token,
         settingsToken,
         isStandalone,
         defaultWorkspace,
+        readyTimeoutMs: Math.max(100, deadline - Date.now()),
       });
+      swapState.child = child;
+
       let info;
       try {
-        info = await readyPromise;
+        info = await Promise.race([
+          readyPromise,
+          cancelPromise.then((cancelMsg) => {
+            throw new Error(cancelMsg);
+          }),
+        ]);
       } catch (err) {
         const message = err?.message || String(err);
         console.error(`[sidecar] failed to boot replacement worker (${reason}):`, message);
-        try { child.kill("SIGKILL"); } catch { /* ignore */ }
-        lastWatchedSig = readWatchedSignature().sig;
-        sendWorkerMessage(requestingWorker, {
-          type: "swap-reload-result",
-          requestId,
-          ok: false,
-          error: message,
-        });
-        return false;
-      }
-      if (shuttingDown || requestingWorker !== activeWorker) {
-        await stopWorkerGracefully({ child });
-        return false;
-      }
-      const next = { child, port: info.port, bootId: info.bootId, pid: info.pid, retiring: false };
-      const verified = await verifyReplacementWorkerAlive(next, actualPort);
-      if (!verified.ok) {
-        console.error(`[sidecar] replacement worker failed liveness check (${reason}):`, verified.error);
-        try { child.kill("SIGKILL"); } catch { /* ignore */ }
-        lastWatchedSig = readWatchedSignature().sig;
-        sendWorkerMessage(requestingWorker, {
-          type: "swap-reload-result",
-          requestId,
-          ok: false,
-          error: verified.error,
-        });
-        return false;
-      }
-      if (shuttingDown || requestingWorker !== activeWorker) {
-        await stopWorkerGracefully(next);
-        return false;
-      }
-      if (!force && (await checkWorkerHasRunningWork(requestingWorker))) {
-        console.warn(`[sidecar] aborted swap (${reason}): active work detected on current worker`);
-        next.retiring = true;
-        await stopWorkerGracefully(next);
-        sendWorkerMessage(requestingWorker, {
-          type: "swap-reload-result",
-          requestId,
-          ok: false,
-          code: "ACTIVE_WORK_IN_PROGRESS",
-          error: "Active work detected on current worker before cutover.",
-        });
-        return false;
+        return failSwap(message);
       }
 
-      // Cut over traffic and instance metadata BEFORE acknowledging swap-reload-result so the
-      // caller only receives HTTP 200 after the replacement worker is already active and healthy.
+      if (isAborted()) {
+        await stopWorkerGracefully({ child });
+        return failSwap(abortReason());
+      }
+
+      const next = { child, port: info.port, bootId: info.bootId, pid: info.pid, retiring: false };
+      const verified = await verifyReplacementWorkerAlive(next, actualPort, {
+        deadline,
+        cancelPromise,
+        isCancelled: () => swapState.cancelled || shuttingDown,
+      });
+      if (!verified.ok) {
+        console.error(`[sidecar] replacement worker failed liveness check (${reason}):`, verified.error);
+        return failSwap(verified.error);
+      }
+      if (isAborted()) {
+        next.retiring = true;
+        await stopWorkerGracefully(next);
+        return failSwap(abortReason());
+      }
+
+      if (!force) {
+        const rem = deadline - Date.now();
+        if (rem <= 0) {
+          next.retiring = true;
+          await stopWorkerGracefully(next);
+          return failSwap(abortReason());
+        }
+        const hasWork = await Promise.race([
+          checkWorkerHasRunningWork(requestingWorker, Math.min(2000, rem)),
+          cancelPromise.then(() => "cancelled"),
+        ]);
+        if (hasWork === "cancelled" || isAborted()) {
+          next.retiring = true;
+          await stopWorkerGracefully(next);
+          return failSwap(abortReason());
+        }
+        if (hasWork) {
+          console.warn(`[sidecar] aborted swap (${reason}): active work detected on current worker`);
+          next.retiring = true;
+          await stopWorkerGracefully(next);
+          return failSwap("Active work detected on current worker before cutover.", "ACTIVE_WORK_IN_PROGRESS");
+        }
+      }
+
+      if (isAborted()) {
+        next.retiring = true;
+        await stopWorkerGracefully(next);
+        return failSwap(abortReason());
+      }
+
+      // Persist updated instance metadata BEFORE switching activeWorker so a read-only
+      // panel-instances directory never leaves a stale bootId behind on disk.
+      const shouldRequireInstanceFile = Boolean(instanceFile) || fs.existsSync(getPanelInstanceDir());
+      const persisted = persistInstanceFile(next.bootId);
+      if (!persisted.ok && shouldRequireInstanceFile) {
+        console.error(`[sidecar] failed to update panel instance metadata (${reason}):`, persisted.error);
+        next.retiring = true;
+        await stopWorkerGracefully(next);
+        return failSwap(`Failed to persist panel instance metadata: ${persisted.error}`);
+      }
+
+      if (isAborted()) {
+        if (persisted.ok && activeWorker?.bootId) {
+          persistInstanceFile(activeWorker.bootId);
+        }
+        next.retiring = true;
+        await stopWorkerGracefully(next);
+        return failSwap(abortReason());
+      }
+
+      // Cut over traffic BEFORE acknowledging swap-reload-result so the caller only receives
+      // HTTP 200 after the replacement worker is already active, healthy, and discoverable.
       const prev = activeWorker;
       attachWorkerHandlers(next);
       activeWorker = next;
-      persistInstanceFile(next.bootId);
       lastWatchedSig = readWatchedSignature().sig;
       if (prev) {
         prev.retiring = true;
@@ -396,6 +554,8 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
       });
       return true;
     })().finally(() => {
+      clearTimeout(deadlineTimer);
+      if (activeSwap === swapState) activeSwap = null;
       if (swapPromise === runSwap) swapPromise = null;
     });
     swapPromise = runSwap;
@@ -407,6 +567,12 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
       if (!msg || typeof msg !== "object" || shuttingDown) return;
       if (msg.type === "retire-done" && typeof msg.requestId === "string") {
         void finalizeRetiringWorker(msg.requestId);
+        return;
+      }
+      if (msg.type === "cancel-swap" && typeof msg.requestId === "string") {
+        if (activeSwap?.requestId === msg.requestId) {
+          activeSwap.cancel("Replacement worker swap cancelled by worker timeout");
+        }
         return;
       }
       if (worker !== activeWorker) return;
@@ -453,6 +619,10 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
         settingsToken,
         isStandalone,
         defaultWorkspace,
+        readyTimeoutMs:
+          reason === "initial-boot" || reason === "boot"
+            ? Math.max(15_000, DEFAULT_SWAP_TIMEOUT_MS)
+            : DEFAULT_SWAP_TIMEOUT_MS,
       });
       let info;
       try {
@@ -483,9 +653,16 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
           return false;
         }
       }
+      const shouldRequireInstanceFile = Boolean(prev) && (Boolean(instanceFile) || fs.existsSync(getPanelInstanceDir()));
+      const persisted = persistInstanceFile(next.bootId);
+      if (!persisted.ok && shouldRequireInstanceFile) {
+        console.error(`[sidecar] failed to update panel instance metadata (${reason}):`, persisted.error);
+        next.retiring = true;
+        await stopWorkerGracefully(next);
+        return false;
+      }
       attachWorkerHandlers(next);
       activeWorker = next;
-      persistInstanceFile(next.bootId);
       lastWatchedSig = readWatchedSignature().sig;
       if (prev) {
         prev.retiring = true;
@@ -622,6 +799,9 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
       ]);
     } catch {
       // ignore
+    }
+    if (activeSwap) {
+      activeSwap.cancel("Supervisor shutting down");
     }
     await Promise.all([...retiringWorkers.keys()].map((reqId) => finalizeRetiringWorker(reqId)));
     if (activeWorker) {
