@@ -40,24 +40,19 @@ Calling external CLIs through ad hoc shell scripts breaks down quickly. `agy-orc
 
 Requires macOS or Linux, Node.js 24+, Git, and at least one local CLI agent on `PATH` (Codex CLI by default).
 
-Send this prompt to your AI agent (Antigravity, Claude Code, Codex, or Cursor):
+Send this one-sentence prompt to your AI agent (Antigravity, Claude Code, Codex, or Cursor):
 
-> Clone `https://github.com/linziyanleo/agy-orch.git` into `~/.gemini/antigravity/agy-orch-repo` (or run `git pull --ff-only` if it already exists), then run:
-> 1. `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs install`
-> 2. `npx -y skills add linziyanleo/agy-orch --skill agy-orch -g -y`
-> 3. `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs doctor`
->
-> Report the doctor results. Do not restart Antigravity if you are running inside an active Antigravity session.
+> Install `agy-orch` from the latest GitHub Release (or `https://github.com/linziyanleo/agy-orch.git`) into `~/.gemini/antigravity/agy-orch-repo`, run `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs install`, add the global `agy-orch` skill via `npx -y skills add linziyanleo/agy-orch --skill agy-orch -g -y`, verify with `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs doctor`, and report the check results without restarting Antigravity.
 
 <details>
-<summary>Or install and upgrade from your terminal</summary>
+<summary>Or install and hot-update in one terminal line</summary>
 
 ```bash
-git clone https://github.com/linziyanleo/agy-orch.git ~/.gemini/antigravity/agy-orch-repo
-node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs install
-node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs doctor
+# One-line install & doctor check
+(git -C ~/.gemini/antigravity/agy-orch-repo pull --ff-only 2>/dev/null || git clone https://github.com/linziyanleo/agy-orch.git ~/.gemini/antigravity/agy-orch-repo) && node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs install && npx -y skills add linziyanleo/agy-orch --skill agy-orch -g -y && node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs doctor
 
-# Zero-restart hot update later
+# Check latest GitHub Release & apply SHA-256 verified zero-restart hot update later
+node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs upgrade --check
 node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs upgrade
 ```
 
@@ -73,4 +68,4 @@ node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs upgrade
 
 ---
 
-References: [Handoff and schemas](skills/agy-orch/references/handoff-and-schemas.md) · [Triage and disposition](skills/agy-orch/references/triage-and-disposition.md) · [Backends and config](skills/agy-orch/references/backends-and-config.md) · [Chinese walkthrough](docs/2026-11-25-14-37%20agy-orch接入配置与使用说明.md) · [MIT License](LICENSE)
+References: [Handoff and schemas](skills/agy-orch/references/handoff-and-schemas.md) · [Triage and disposition](skills/agy-orch/references/triage-and-disposition.md) · [Backends and config](skills/agy-orch/references/backends-and-config.md) · [Release & versioning](docs/RELEASE-VERSIONING.md) · [Chinese walkthrough](docs/2026-11-25-14-37%20agy-orch接入配置与使用说明.md) · [MIT License](LICENSE)

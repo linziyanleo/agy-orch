@@ -411,14 +411,43 @@ export interface CodexThreadDetail extends CodexThreadSummary {
   approvalHistory?: Array<{ decision: string; title: string }>;
 }
 
+export interface ReleaseUpdateInfo {
+  currentVersion: string;
+  latestVersion?: string | null;
+  tag?: string | null;
+  channel?: string | null;
+  releasedAt?: string | null;
+  minNodeVersion?: string | null;
+  minAntigravityVersion?: string | null;
+  minInsidersBuild?: string | null;
+  hasRemoteUpdate: boolean;
+  compatible: boolean;
+  incompatReason?: string | null;
+  changelog?: string[];
+  releaseUrl?: string | null;
+  releaseBundle?: {
+    filename: string;
+    bytes?: number | null;
+    sha256?: string | null;
+    url: string;
+  } | null;
+  source?: "latest-json" | "github-api" | "local" | "skipped" | "none" | string;
+  checkedAt?: string;
+  fetchError?: string | null;
+}
+
 export interface UpdateStatusData {
   sidecarVersion: string;
   bootId: string;
   pid?: number;
   assetVersion?: string;
   stateDir?: string;
+  hasRemoteUpdate?: boolean;
+  updateMode?: string;
+  release?: ReleaseUpdateInfo;
   git?: {
     isGitRepo?: boolean;
+    updateMode?: string;
     branch?: string | null;
     localHead?: string | null;
     remoteHead?: string | null;
@@ -426,6 +455,8 @@ export interface UpdateStatusData {
     upstreamRef?: string | null;
     dirty?: boolean;
     hasRemoteUpdate?: boolean;
+    releaseTag?: string | null;
+    releaseVersion?: string | null;
     fetchError?: string;
     pluginRoot?: string;
     checkedAt?: string;

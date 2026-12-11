@@ -61,17 +61,37 @@ export function SettingsDialog({
   tr,
 }: SettingsDialogProps) {
   const g = updateStatus?.git;
-  const versionStr = `v${updateStatus?.sidecarVersion || capabilities?.sidecarVersion || "0.1.0"}`;
+  const r = updateStatus?.release;
+  const currentVersion = r?.currentVersion || updateStatus?.sidecarVersion || capabilities?.sidecarVersion || "0.1.0";
+  const versionStr = `v${currentVersion}`;
+  const latestVersionLabel = r?.latestVersion ? (r.tag || `v${r.latestVersion}`) : "";
+  const hasRemoteUpdate = Boolean(updateStatus?.hasRemoteUpdate ?? r?.hasRemoteUpdate ?? g?.hasRemoteUpdate);
+  const isIncompatible = Boolean(r && r.compatible === false);
+  const safeReleaseUrl =
+    r?.releaseUrl && /^https?:\/\//i.test(r.releaseUrl) ? r.releaseUrl : null;
+  const releaseSourceLabel =
+    r?.source === "latest-json"
+      ? tr("releaseSourceLatestJson")
+      : r?.source === "github-api"
+        ? tr("releaseSourceGithubApi")
+        : tr("releaseSourceGit");
+  const lastCheckedAt = r?.checkedAt || g?.checkedAt;
 
-  const updateBadge = g?.hasRemoteUpdate ? (
+  const updateBadge = isIncompatible ? (
+    <span className="rounded-full bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-rose-700 dark:text-rose-300">
+      {tr("statusIncompatible")}
+    </span>
+  ) : hasRemoteUpdate ? (
     <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-      {tr("statusUpdateAvailable")}
+      {latestVersionLabel
+        ? tr("statusUpdateVersion", { version: latestVersionLabel })
+        : tr("statusUpdateAvailable")}
     </span>
   ) : g?.dirty ? (
     <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
       {tr("statusLocalDirty")}
     </span>
-  ) : g?.localHead ? (
+  ) : r?.latestVersion || g?.localHead ? (
     <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--lg-kind-new)]">
       {tr("statusUpToDate")}
     </span>
@@ -116,7 +136,7 @@ export function SettingsDialog({
                 label: (
                   <span className="inline-flex items-center gap-1.5">
                     {tr("settingsTabSystem")}
-                    {g?.hasRemoteUpdate && <span className="size-1.5 rounded-full bg-amber-500" />}
+                    {hasRemoteUpdate && <span className="size-1.5 rounded-full bg-amber-500" />}
                   </span>
                 ),
               },
@@ -157,13 +177,13 @@ export function SettingsDialog({
                   <GlassButtonGroup
                     size="sm"
                     material="tinted"
-                    disabled={hotUpdating}
+                    disabled={hotUpdating || isIncompatible}
                     className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
                   >
                     <GlassButtonGroupItem
                       reveal={hotUpdating ? tr("hotUpdatingShort") : tr("btnHotUpdate")}
-                      disabled={hotUpdating}
-                      style={hotUpdating ? ({ "--glass-open": 1 } as CSSProperties) : undefined}
+                      disabled={hotUpdating || isIncompatible}
+                      style={hotUpdating || hasRemoteUpdate ? ({ "--glass-open": 1 } as CSSProperties) : undefined}
                       onClick={() => void onHotUpdate()}
                     >
                       <HugeiconsIcon icon={Download01Icon} />
@@ -193,18 +213,85 @@ export function SettingsDialog({
                   </GlassButton>
                 </div>
 
-                {g && (
+                {isIncompatible && r?.incompatReason && (
+                  <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700 dark:text-rose-300">
+                    {r.incompatReason}
+                  </div>
+                )}
+
+                {r?.fetchError && (
+                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-800 dark:text-amber-200">
+                    {r.fetchError}
+                  </div>
+                )}
+
+                {r?.changelog && r.changelog.length > 0 && (
+                  <div className="rounded-xl border border-[var(--lg-border)] bg-[var(--lg-muted)]/45 px-3 py-2.5 text-[12px]">
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[var(--lg-fg)]">
+                        {tr("kvReleaseNotes")} {latestVersionLabel ? `(${latestVersionLabel})` : ""}
+                      </span>
+                      {safeReleaseUrl && (
+                        <a
+                          href={safeReleaseUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-[11.5px] font-medium text-[var(--lg-primary)] hover:underline"
+                        >
+                          {tr("viewReleaseLink")} ↗
+                        </a>
+                      )}
+                    </div>
+                    <ul className="m-0 flex list-disc flex-col gap-1 pl-4 text-[var(--lg-muted-fg)]">
+                      {r.changelog.slice(0, 6).map((item, idx) => (
+                        <li key={idx} className="break-words">{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {(r || g) && (
                   <dl className="m-0 grid grid-cols-[100px_minmax(0,1fr)] gap-x-3 gap-y-1.5 border-t border-[var(--lg-border)] pt-3 text-[12px]">
-                    <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvBranchCommit")}</dt>
-                    <dd className="m-0 font-mono break-all text-[var(--lg-fg)]">
-                      {g.branch || "-"} @ {g.localHead?.slice(0, 12) || "-"}
-                      {g.remoteHead ? ` (${g.upstreamRef} · ${g.remoteHead.slice(0, 12)})` : ""}
-                      {g.dirty ? ` · ${tr("statusLocalDirty")}` : ""}
+                    <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvReleaseVersion")}</dt>
+                    <dd className="m-0 flex flex-wrap items-center gap-2 font-mono break-all text-[var(--lg-fg)]">
+                      <span>
+                        {versionStr}
+                        {latestVersionLabel
+                          ? hasRemoteUpdate
+                            ? ` → ${latestVersionLabel}`
+                            : ` (${latestVersionLabel})`
+                          : ""}
+                      </span>
+                      {safeReleaseUrl && !(r?.changelog && r.changelog.length > 0) && (
+                        <a
+                          href={safeReleaseUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="font-sans text-[11.5px] font-medium text-[var(--lg-primary)] hover:underline"
+                        >
+                          {tr("viewReleaseLink")} ↗
+                        </a>
+                      )}
                     </dd>
+                    <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvUpdateSource")}</dt>
+                    <dd className="m-0 font-mono break-all text-[var(--lg-fg)]">
+                      {releaseSourceLabel}
+                      {r?.releaseBundle?.sha256 ? ` · sha256:${r.releaseBundle.sha256.slice(0, 12)}` : ""}
+                    </dd>
+                    {g && (g.isGitRepo || g.localHead) && (
+                      <>
+                        <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvBranchCommit")}</dt>
+                        <dd className="m-0 font-mono break-all text-[var(--lg-fg)]">
+                          {g.branch || "-"} @ {g.localHead?.slice(0, 12) || "-"}
+                          {g.remoteHead ? ` (${g.upstreamRef} · ${g.remoteHead.slice(0, 12)})` : ""}
+                          {g.dirty ? ` · ${tr("statusLocalDirty")}` : ""}
+                        </dd>
+                      </>
+                    )}
                     <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvPluginRoot")}</dt>
-                    <dd className="m-0 font-mono break-all text-[var(--lg-fg)]">{g.pluginRoot || "-"}</dd>
+                    <dd className="m-0 font-mono break-all text-[var(--lg-fg)]">{g?.pluginRoot || "-"}</dd>
                     <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvLastChecked")}</dt>
-                    <dd className="m-0 font-mono text-[var(--lg-fg)]">{formatRelativeTime(lang, g.checkedAt)}</dd>
+                    <dd className="m-0 font-mono text-[var(--lg-fg)]">{formatRelativeTime(lang, lastCheckedAt)}</dd>
                   </dl>
                 )}
               </section>

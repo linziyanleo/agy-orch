@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -17,17 +20,33 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "24"
+          cache: "npm"
+          cache-dependency-path: "web-src/package-lock.json"
 
-      - name: Run unit, CLI E2E, and CommonJS packaging tests
+      - name: Install frontend build dependencies
+        run: npm --prefix web-src ci
+
+      - name: Typecheck & verify web build consistency
+        run: |
+          npm --prefix web-src run typecheck
+          npm run build:web
+          git diff --exit-code -- sidecars/agy_orch_panel/web/
+
+      - name: Run full test suite
         run: npm test
 
-      - name: Validate CLI entrypoint, manifests, and JSON profiles
+      - name: Validate CLI entrypoint, manifests, version parity, and JSON profiles
         run: |
           node skills/agy-orch/scripts/agy-orch.mjs help >/dev/null
           node skills/agy-orch/scripts/agy-orch.mjs backends >/dev/null
           node -e '
             const fs = require("node:fs");
             const path = require("node:path");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const plugin = JSON.parse(fs.readFileSync("plugin.json", "utf8"));
+            if (pkg.version !== plugin.version) {
+              throw new Error(`Version mismatch: package.json (${pkg.version}) !== plugin.json (${plugin.version})`);
+            }
             for (const file of ["plugin.json", "skills/agy-orch/package.json", "skills/agy-orch/config/model.json"]) {
               JSON.parse(fs.readFileSync(file, "utf8"));
             }
@@ -41,7 +60,7 @@ jobs:
       - name: Validate SKILL.md frontmatter
         run: |
           python3 -c '
-            import re, json
+            import re
             from pathlib import Path
             text = Path("skills/agy-orch/SKILL.md").read_text(encoding="utf-8")
             m = re.match(r"^---\n(.*?)\n---", text, re.DOTALL)
@@ -50,4 +69,19 @@ jobs:
             assert "name: agy-orch" in fm, "Missing name: agy-orch"
             assert "description:" in fm, "Missing description"
             assert len(text.splitlines()) <= 500, "SKILL.md exceeds 500 lines"
+          '
+
+      - name: Dry-run release packaging and verify SHA-256 manifest
+        run: |
+          node scripts/release-pack.mjs --skip-web-build
+          (cd dist/release && sha256sum -c SHA256SUMS.txt)
+          node -e '
+            const fs = require("node:fs");
+            const latest = JSON.parse(fs.readFileSync("dist/release/latest.json", "utf8"));
+            if (latest.schemaVersion !== 1 || latest.name !== "agy-orch") {
+              throw new Error("Invalid latest.json header");
+            }
+            if (!/^[0-9a-f]{64}$/.test(latest.releaseBundle?.sha256 || "")) {
+              throw new Error("Missing or invalid releaseBundle.sha256");
+            }
           '

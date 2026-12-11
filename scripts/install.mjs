@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import crypto, { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,10 +9,17 @@ import { fileURLToPath } from "node:url";
 import { promisify, parseArgs } from "node:util";
 
 const exec = promisify(execFile);
-const DEFAULT_REPO = "https://github.com/linziyanleo/agy-orch.git";
+const OFFICIAL_REPO_SLUG = "linziyanleo/agy-orch";
+const DEFAULT_REPO = `https://github.com/${OFFICIAL_REPO_SLUG}.git`;
+const DEFAULT_MANIFEST_URL = `https://github.com/${OFFICIAL_REPO_SLUG}/releases/latest/download/latest.json`;
+const DEFAULT_GITHUB_RELEASE_API_URL = `https://api.github.com/repos/${OFFICIAL_REPO_SLUG}/releases/latest`;
 const SIDECAR_ID = "agy-orch/agy_orch_panel";
 const PANEL_ENTRY = "sidecars/agy_orch_panel/main.mjs";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
+const MAX_BUNDLE_BYTES = 100 * 1024 * 1024;
+const STRICT_SEMVER_RE =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 
 function fail(code, message) {
   return Object.assign(new Error(message), { code });
@@ -64,6 +71,328 @@ function readReleaseMeta(pluginRoot) {
   } catch {
     return null;
   }
+}
+
+export function parseSemver(raw) {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.trim().replace(/^v/i, "");
+  const m = STRICT_SEMVER_RE.exec(cleaned);
+  if (!m) return null;
+  return {
+    raw: cleaned,
+    major: Number(m[1]),
+    minor: Number(m[2]),
+    patch: Number(m[3]),
+    prerelease: m[4] ? m[4].split(".") : [],
+    build: m[5] || "",
+  };
+}
+
+export function compareSemver(a, b) {
+  const pa = typeof a === "string" ? parseSemver(a) : a;
+  const pb = typeof b === "string" ? parseSemver(b) : b;
+  if (!pa || !pb) return null;
+  if (pa.major !== pb.major) return pa.major < pb.major ? -1 : 1;
+  if (pa.minor !== pb.minor) return pa.minor < pb.minor ? -1 : 1;
+  if (pa.patch !== pb.patch) return pa.patch < pb.patch ? -1 : 1;
+  const aPre = pa.prerelease;
+  const bPre = pb.prerelease;
+  if (aPre.length === 0 && bPre.length === 0) return 0;
+  if (aPre.length === 0) return 1;
+  if (bPre.length === 0) return -1;
+  const len = Math.max(aPre.length, bPre.length);
+  for (let i = 0; i < len; i++) {
+    if (i >= aPre.length) return -1;
+    if (i >= bPre.length) return 1;
+    const ai = aPre[i];
+    const bi = bPre[i];
+    if (ai === bi) continue;
+    const aNum = /^\d+$/.test(ai);
+    const bNum = /^\d+$/.test(bi);
+    if (aNum && bNum) return Number(ai) < Number(bi) ? -1 : 1;
+    if (aNum) return -1;
+    if (bNum) return 1;
+    return ai < bi ? -1 : 1;
+  }
+  return 0;
+}
+
+export function satisfiesMinVersion(current, minimum) {
+  if (!minimum) return true;
+  const cmp = compareSemver(current, minimum);
+  return cmp !== null && cmp >= 0;
+}
+
+function sha256Buffer(buf) {
+  return crypto.createHash("sha256").update(buf).digest("hex");
+}
+
+function sha256File(filePath) {
+  return sha256Buffer(fs.readFileSync(filePath));
+}
+
+function timingSafeHexEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const na = a.trim().toLowerCase();
+  const nb = b.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(na) || !/^[0-9a-f]{64}$/.test(nb)) return false;
+  return crypto.timingSafeEqual(Buffer.from(na, "hex"), Buffer.from(nb, "hex"));
+}
+
+function readInstalledVersion(pluginRoot) {
+  for (const file of ["plugin.json", "package.json", RELEASE_META_FILE]) {
+    try {
+      const obj = readJson(path.join(pluginRoot, file), null);
+      if (typeof obj?.version === "string" && obj.version.trim()) {
+        return obj.version.trim();
+      }
+    } catch {
+      // keep looking
+    }
+  }
+  return "0.0.0";
+}
+
+function isOfficialGitHubRepoUrl(url) {
+  if (typeof url !== "string" || !url.trim()) return false;
+  const normalized = url.trim();
+  return /^(?:https?:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)linziyanleo\/agy-orch(?:\.git)?\/?$/i.test(
+    normalized,
+  );
+}
+
+function parseLoopbackOrigin(raw) {
+  if (!raw || typeof raw !== "string") return null;
+  let parsed;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1" || !parsed.port) return null;
+  return parsed.origin;
+}
+
+function resolveReleaseConfig(manifestUrlOverride = "") {
+  const explicitManifest = (manifestUrlOverride || process.env.AGY_ORCH_UPDATE_MANIFEST_URL || "").trim();
+  const envLoopbackRaw = (process.env.AGY_ORCH_LOOPBACK_UPDATE_ORIGIN || "").trim();
+  let loopbackOrigin = null;
+  if (envLoopbackRaw) {
+    loopbackOrigin = parseLoopbackOrigin(envLoopbackRaw);
+    if (!loopbackOrigin) {
+      throw fail(
+        "UNTRUSTED_UPDATE_URL",
+        `AGY_ORCH_LOOPBACK_UPDATE_ORIGIN must be an http://127.0.0.1:<port> origin, got "${envLoopbackRaw}".`,
+      );
+    }
+  }
+  if (explicitManifest) {
+    const inferredLoopback = parseLoopbackOrigin(explicitManifest);
+    if (inferredLoopback && !loopbackOrigin) {
+      loopbackOrigin = inferredLoopback;
+    }
+    const fallbackApiUrl = loopbackOrigin
+      ? `${loopbackOrigin}/repos/${OFFICIAL_REPO_SLUG}/releases/latest`
+      : DEFAULT_GITHUB_RELEASE_API_URL;
+    return {
+      explicit: true,
+      manifestUrl: explicitManifest,
+      fallbackApiUrl,
+      loopbackOrigin,
+    };
+  }
+  if (loopbackOrigin) {
+    return {
+      explicit: true,
+      manifestUrl: `${loopbackOrigin}/releases/latest/download/latest.json`,
+      fallbackApiUrl: `${loopbackOrigin}/repos/${OFFICIAL_REPO_SLUG}/releases/latest`,
+      loopbackOrigin,
+    };
+  }
+  return {
+    explicit: false,
+    manifestUrl: DEFAULT_MANIFEST_URL,
+    fallbackApiUrl: DEFAULT_GITHUB_RELEASE_API_URL,
+    loopbackOrigin: null,
+  };
+}
+
+export function isAllowedReleaseUrl(rawUrl, { loopbackOrigin = null, kind = "bundle" } = {}) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return false;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return false;
+  }
+  if (loopbackOrigin) {
+    if (parsed.protocol === "http:" && parsed.hostname === "127.0.0.1" && parsed.origin === loopbackOrigin) {
+      return true;
+    }
+  }
+  if (parsed.protocol !== "https:") return false;
+  const host = parsed.hostname.toLowerCase();
+  if (host === "github.com" && parsed.pathname.startsWith(`/${OFFICIAL_REPO_SLUG}/releases/`)) {
+    return true;
+  }
+  if (host === "objects.githubusercontent.com" || host === "release-assets.githubusercontent.com") {
+    return true;
+  }
+  if (
+    kind === "manifest" &&
+    host === "api.github.com" &&
+    parsed.pathname.startsWith(`/repos/${OFFICIAL_REPO_SLUG}/releases/`)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+async function fetchWhitelisted(
+  initialUrl,
+  { loopbackOrigin = null, kind = "bundle", timeoutMs = 20_000, maxBytes = MAX_BUNDLE_BYTES, headers = {} } = {},
+) {
+  let currentUrl = initialUrl;
+  const maxRedirects = 6;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    if (!isAllowedReleaseUrl(currentUrl, { loopbackOrigin, kind })) {
+      throw fail("UNTRUSTED_UPDATE_URL", `Blocked untrusted release URL: ${currentUrl}`);
+    }
+    let response;
+    try {
+      response = await fetch(currentUrl, {
+        method: "GET",
+        redirect: "manual",
+        headers: {
+          "User-Agent": "agy-orch-updater",
+          ...headers,
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (err) {
+      throw fail("RELEASE_FETCH_FAILED", err?.message || `Failed to fetch ${currentUrl}`);
+    }
+
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get("location");
+      if (!location) {
+        throw fail("RELEASE_FETCH_FAILED", `Redirect without Location header from ${currentUrl}`);
+      }
+      currentUrl = new URL(location, currentUrl).toString();
+      continue;
+    }
+
+    const chunks = [];
+    let total = 0;
+    if (response.body) {
+      const reader = response.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > maxBytes) {
+            throw fail("RELEASE_FETCH_FAILED", `Release response exceeded size limit (${maxBytes} bytes).`);
+          }
+          chunks.push(Buffer.from(value));
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    }
+    return {
+      ok: response.ok,
+      status: response.status,
+      url: currentUrl,
+      headers: response.headers,
+      buffer: Buffer.concat(chunks),
+    };
+  }
+  throw fail("RELEASE_FETCH_FAILED", `Too many redirects while fetching ${initialUrl}`);
+}
+
+export async function shouldUseReleaseUpdate(root, { manifestUrl = "" } = {}) {
+  const cfg = resolveReleaseConfig(manifestUrl);
+  if (cfg.explicit) return true;
+  const pluginRoot = fs.existsSync(root) ? fs.realpathSync(root) : root;
+  if (!fs.existsSync(pluginRoot)) return false;
+  if (!fs.existsSync(path.join(pluginRoot, ".git"))) {
+    const envRepo = process.env.AGY_ORCH_UPDATE_REPO?.trim();
+    if (envRepo) return isOfficialGitHubRepoUrl(envRepo);
+    const meta = readReleaseMeta(pluginRoot);
+    if (typeof meta?.repo === "string" && meta.repo.trim()) {
+      return isOfficialGitHubRepoUrl(meta.repo);
+    }
+    return true;
+  }
+  // Git checkout: check upstream remote or origin URL
+  let remoteName = null;
+  const branch = await git(pluginRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"]).catch(() => null);
+  if (branch) {
+    const tracking = await git(pluginRoot, [
+      "for-each-ref",
+      "--format=%(upstream:remotename)",
+      `refs/heads/${branch}`,
+    ]).catch(() => "");
+    if (tracking.trim()) remoteName = tracking.trim();
+  }
+  if (!remoteName) {
+    const hasOrigin = await git(pluginRoot, ["remote", "get-url", "origin"]).then(() => true, () => false);
+    if (hasOrigin) remoteName = "origin";
+  }
+  if (!remoteName) return false;
+  const remoteUrl = await git(pluginRoot, ["remote", "get-url", remoteName]).catch(() => "");
+  return isOfficialGitHubRepoUrl(remoteUrl);
+}
+
+function parseGitStatusPaths(porcelainOutput) {
+  const paths = [];
+  for (const rawLine of porcelainOutput.split("\n")) {
+    if (!rawLine || rawLine.length < 4) continue;
+    let filePart = rawLine.slice(3).trim();
+    if (filePart.includes(" -> ")) {
+      filePart = filePart.split(" -> ").at(-1).trim();
+    }
+    if (filePart.startsWith('"') && filePart.endsWith('"')) {
+      try {
+        filePart = JSON.parse(filePart);
+      } catch {
+        filePart = filePart.slice(1, -1);
+      }
+    }
+    if (filePart) paths.push(filePart.replace(/\\/g, "/"));
+  }
+  return paths;
+}
+
+async function hasGenuineGitDirtyFiles(pluginRoot) {
+  const status = await git(pluginRoot, ["status", "--porcelain", "-uall"]).catch(() => "");
+  if (!status) return false;
+  const changed = parseGitStatusPaths(status).filter((p) => p !== RELEASE_META_FILE);
+  if (changed.length === 0) return false;
+
+  const meta = readReleaseMeta(pluginRoot);
+  if (meta?.appliedVia === "release-bundle" && meta?.fileDigests && typeof meta.fileDigests === "object") {
+    const removedSet = new Set(Array.isArray(meta.removedFiles) ? meta.removedFiles : []);
+    for (const rel of changed) {
+      const full = path.join(pluginRoot, rel);
+      const expectedDigest = meta.fileDigests[rel];
+      if (!fs.existsSync(full)) {
+        if (removedSet.has(rel)) continue;
+        return true;
+      }
+      if (!expectedDigest) return true;
+      try {
+        const st = fs.lstatSync(full);
+        if (!st.isFile()) return true;
+        if (sha256File(full) !== expectedDigest) return true;
+      } catch {
+        return true;
+      }
+    }
+    return false;
+  }
+  return true;
 }
 
 function defaultUpdateRepo() {
@@ -219,13 +548,13 @@ export async function inspectGitUpdateStatus(root, { fetchRemote = false } = {})
       return { ...archiveBase, fetchError: err.stderr?.trim() || err.message };
     }
   }
-  const [head, branch, status, upstreamRef] = await Promise.all([
+  const [head, branch, dirty, upstreamRef] = await Promise.all([
     git(pluginRoot, ["rev-parse", "HEAD"]),
     git(pluginRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"]).catch(() => null),
-    git(pluginRoot, ["status", "--porcelain"]),
+    hasGenuineGitDirtyFiles(pluginRoot),
     git(pluginRoot, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).catch(() => null),
   ]);
-  Object.assign(base, { localHead: head, branch, dirty: Boolean(status), upstreamRef });
+  Object.assign(base, { localHead: head, branch, dirty, upstreamRef });
   if (!branch) return base;
   let remoteName = null;
   let remoteRef = null;
@@ -343,6 +672,655 @@ export async function pullUpdate(root, { force = false, canPull = () => true } =
   const after = await inspectGitUpdateStatus(root);
   const syncedSkills = syncInstalledSkills(after.pluginRoot);
   return { before, after, pulled: before.localHead !== after.localHead, pullOutput, syncedSkills };
+}
+
+function parseChangelogBody(body) {
+  if (typeof body !== "string" || !body.trim()) return [];
+  const items = [];
+  for (const line of body.replace(/\r\n/g, "\n").split("\n")) {
+    const trimmed = line.trim();
+    const m = /^[-*+]\s+(.+)$/.exec(trimmed);
+    if (m) items.push(m[1].trim());
+  }
+  if (items.length > 0) return items.slice(0, 12);
+  return body
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("#"))
+    .slice(0, 6);
+}
+
+function parseSha256SumsText(text, targetFilename) {
+  if (typeof text !== "string") return null;
+  for (const line of text.replace(/\r\n/g, "\n").split("\n")) {
+    const m = /^([0-9a-f]{64})\s+\*?(.+)$/i.exec(line.trim());
+    if (!m) continue;
+    const [, hash, file] = m;
+    if (file.trim() === targetFilename || path.basename(file.trim()) === targetFilename) {
+      return hash.toLowerCase();
+    }
+  }
+  return null;
+}
+
+function normalizeLatestJsonManifest(raw, manifestUrl) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw fail("INVALID_RELEASE_MANIFEST", "latest.json must be a JSON object.");
+  }
+  const versionStr = typeof raw.version === "string" ? raw.version.trim().replace(/^v/i, "") : "";
+  if (!parseSemver(versionStr)) {
+    throw fail("INVALID_RELEASE_MANIFEST", `Invalid SemVer version in latest.json: "${raw.version}".`);
+  }
+  const tag = typeof raw.tag === "string" && raw.tag.trim() ? raw.tag.trim() : `v${versionStr}`;
+  const rb = raw.releaseBundle && typeof raw.releaseBundle === "object" ? raw.releaseBundle : null;
+  const releaseBundle =
+    rb && typeof rb.url === "string" && rb.url.trim()
+      ? {
+          filename: typeof rb.filename === "string" && rb.filename.trim() ? rb.filename.trim() : `agy-orch-${tag}.tar.gz`,
+          bytes: typeof rb.bytes === "number" && Number.isFinite(rb.bytes) && rb.bytes > 0 ? rb.bytes : null,
+          sha256: typeof rb.sha256 === "string" && /^[0-9a-f]{64}$/i.test(rb.sha256.trim()) ? rb.sha256.trim().toLowerCase() : null,
+          url: rb.url.trim(),
+        }
+      : null;
+  const changelog = Array.isArray(raw.changelog)
+    ? raw.changelog.filter((item) => typeof item === "string" && item.trim()).map((item) => item.trim())
+    : [];
+  const safeReleaseUrl =
+    typeof raw.releaseUrl === "string" && /^https:\/\/github\.com\//i.test(raw.releaseUrl.trim())
+      ? raw.releaseUrl.trim()
+      : typeof raw.releaseUrl === "string" && /^http:\/\/127\.0\.0\.1:\d+\//.test(raw.releaseUrl.trim())
+        ? raw.releaseUrl.trim()
+        : `https://github.com/${OFFICIAL_REPO_SLUG}/releases/tag/${tag}`;
+  return {
+    latestVersion: versionStr,
+    tag,
+    channel: typeof raw.channel === "string" && raw.channel.trim() ? raw.channel.trim() : "stable",
+    releasedAt: typeof raw.releasedAt === "string" ? raw.releasedAt : null,
+    minNodeVersion: typeof raw.minNodeVersion === "string" && raw.minNodeVersion.trim() ? raw.minNodeVersion.trim() : null,
+    minAntigravityVersion:
+      typeof raw.minAntigravityVersion === "string" && raw.minAntigravityVersion.trim()
+        ? raw.minAntigravityVersion.trim()
+        : null,
+    minInsidersBuild:
+      typeof raw.minInsidersBuild === "string" && raw.minInsidersBuild.trim() ? raw.minInsidersBuild.trim() : null,
+    changelog,
+    releaseBundle,
+    releaseUrl: safeReleaseUrl,
+    source: "latest-json",
+    manifestUrl,
+  };
+}
+
+async function fetchGithubApiReleaseFallback(apiUrl, { loopbackOrigin }) {
+  const res = await fetchWhitelisted(apiUrl, {
+    loopbackOrigin,
+    kind: "manifest",
+    timeoutMs: 15_000,
+    maxBytes: MAX_MANIFEST_BYTES,
+    headers: { Accept: "application/vnd.github+json" },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    throw fail("RELEASE_FETCH_FAILED", `GitHub Releases API returned HTTP ${res.status}`);
+  }
+  let apiData;
+  try {
+    apiData = JSON.parse(res.buffer.toString("utf8"));
+  } catch {
+    throw fail("INVALID_RELEASE_MANIFEST", "Invalid JSON from GitHub Releases API.");
+  }
+  const tag = typeof apiData?.tag_name === "string" ? apiData.tag_name.trim() : "";
+  const versionStr = tag.replace(/^v/i, "");
+  if (!parseSemver(versionStr)) {
+    throw fail("INVALID_RELEASE_MANIFEST", `Invalid SemVer tag from GitHub Releases API: "${tag}".`);
+  }
+  const assets = Array.isArray(apiData.assets) ? apiData.assets : [];
+  const tarAsset =
+    assets.find((a) => typeof a?.name === "string" && a.name === `agy-orch-${tag}.tar.gz`) ||
+    assets.find((a) => typeof a?.name === "string" && /^agy-orch-.*\.tar\.gz$/i.test(a.name));
+  let sha256 = null;
+  if (tarAsset && typeof tarAsset.digest === "string") {
+    const dm = /^sha256:([0-9a-f]{64})$/i.exec(tarAsset.digest.trim());
+    if (dm) sha256 = dm[1].toLowerCase();
+  }
+  if (!sha256 && tarAsset) {
+    const sumsAsset = assets.find((a) => typeof a?.name === "string" && a.name === "SHA256SUMS.txt");
+    if (sumsAsset?.browser_download_url) {
+      try {
+        const sumsRes = await fetchWhitelisted(sumsAsset.browser_download_url, {
+          loopbackOrigin,
+          kind: "manifest",
+          timeoutMs: 12_000,
+          maxBytes: 256 * 1024,
+        });
+        if (sumsRes.ok) {
+          sha256 = parseSha256SumsText(sumsRes.buffer.toString("utf8"), tarAsset.name);
+        }
+      } catch {
+        // leave sha256 null; applyReleaseHotUpdate will refuse unverified archives
+      }
+    }
+  }
+  const releaseBundle =
+    tarAsset && typeof tarAsset.browser_download_url === "string"
+      ? {
+          filename: tarAsset.name,
+          bytes: typeof tarAsset.size === "number" && tarAsset.size > 0 ? tarAsset.size : null,
+          sha256,
+          url: tarAsset.browser_download_url,
+        }
+      : null;
+
+  return {
+    latestVersion: versionStr,
+    tag,
+    channel: apiData.prerelease ? "prerelease" : "stable",
+    releasedAt: typeof apiData.published_at === "string" ? apiData.published_at : null,
+    minNodeVersion: null,
+    minAntigravityVersion: null,
+    minInsidersBuild: null,
+    changelog: parseChangelogBody(apiData.body),
+    releaseBundle,
+    releaseUrl:
+      typeof apiData.html_url === "string" && apiData.html_url.trim()
+        ? apiData.html_url.trim()
+        : `https://github.com/${OFFICIAL_REPO_SLUG}/releases/tag/${tag}`,
+    source: "github-api",
+    manifestUrl: apiUrl,
+  };
+}
+
+export async function inspectReleaseUpdateStatus(
+  root,
+  { fetchRemote = false, manifestUrl = "", nodeVersion = process.version } = {},
+) {
+  const pluginRoot = fs.existsSync(root) ? fs.realpathSync(root) : root;
+  const currentVersion = readInstalledVersion(pluginRoot);
+  const localMeta = readReleaseMeta(pluginRoot);
+  const base = {
+    currentVersion,
+    latestVersion: null,
+    tag: localMeta?.tag || null,
+    channel: localMeta?.channel || "stable",
+    releasedAt: localMeta?.releasedAt || null,
+    minNodeVersion: null,
+    minAntigravityVersion: null,
+    minInsidersBuild: null,
+    hasRemoteUpdate: false,
+    compatible: true,
+    incompatReason: null,
+    changelog: [],
+    releaseUrl: localMeta?.releaseUrl || null,
+    releaseBundle: null,
+    source: "local",
+    manifestUrl: null,
+    checkedAt: new Date().toISOString(),
+    fetchError: null,
+  };
+
+  if (!fetchRemote) return base;
+
+  let cfg;
+  try {
+    cfg = resolveReleaseConfig(manifestUrl);
+  } catch (err) {
+    return { ...base, source: "none", fetchError: err.message, errorCode: err.code || "UNTRUSTED_UPDATE_URL" };
+  }
+
+  if (!cfg.explicit) {
+    const enabled = await shouldUseReleaseUpdate(pluginRoot);
+    if (!enabled) {
+      return { ...base, source: "skipped" };
+    }
+  }
+
+  try {
+    let parsedManifest = null;
+    const res = await fetchWhitelisted(cfg.manifestUrl, {
+      loopbackOrigin: cfg.loopbackOrigin,
+      kind: "manifest",
+      timeoutMs: 15_000,
+      maxBytes: MAX_MANIFEST_BYTES,
+      headers: { Accept: "application/json" },
+    });
+
+    if (res.ok) {
+      let jsonData;
+      try {
+        jsonData = JSON.parse(res.buffer.toString("utf8"));
+      } catch {
+        throw fail("INVALID_RELEASE_MANIFEST", "Invalid JSON in latest.json.");
+      }
+      parsedManifest = normalizeLatestJsonManifest(jsonData, cfg.manifestUrl);
+    } else if (res.status === 404) {
+      parsedManifest = await fetchGithubApiReleaseFallback(cfg.fallbackApiUrl, {
+        loopbackOrigin: cfg.loopbackOrigin,
+      });
+      if (!parsedManifest) {
+        return {
+          ...base,
+          source: "none",
+          manifestUrl: cfg.manifestUrl,
+          fetchError: null,
+        };
+      }
+    } else {
+      throw fail("RELEASE_FETCH_FAILED", `Release manifest returned HTTP ${res.status}`);
+    }
+
+    const cmp = compareSemver(parsedManifest.latestVersion, currentVersion);
+    const hasRemoteUpdate = cmp !== null && cmp > 0;
+    const nodeOk = !parsedManifest.minNodeVersion || satisfiesMinVersion(nodeVersion, parsedManifest.minNodeVersion);
+    const cleanCurrentNode = String(nodeVersion).replace(/^v/i, "");
+    const incompatReason = nodeOk
+      ? null
+      : `需要 Node.js >= ${parsedManifest.minNodeVersion}（当前版本 ${cleanCurrentNode}）/ Requires Node.js >= ${parsedManifest.minNodeVersion} (current: ${cleanCurrentNode})`;
+
+    return {
+      ...base,
+      ...parsedManifest,
+      hasRemoteUpdate,
+      compatible: nodeOk,
+      incompatReason,
+      checkedAt: new Date().toISOString(),
+      fetchError: null,
+    };
+  } catch (err) {
+    return {
+      ...base,
+      source: "none",
+      manifestUrl: cfg.manifestUrl,
+      checkedAt: new Date().toISOString(),
+      fetchError: err?.message || String(err),
+      errorCode: err?.code || "RELEASE_FETCH_FAILED",
+    };
+  }
+}
+
+function collectReleaseFiles(baseDir, relDir = "") {
+  const dir = relDir ? path.join(baseDir, relDir) : baseDir;
+  const files = [];
+  const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
+    if (entry.name === ".git" || entry.name === RELEASE_META_FILE) {
+      throw fail("INVALID_RELEASE_ARCHIVE", `Release archive contains forbidden entry: ${rel}`);
+    }
+    if (entry.isSymbolicLink()) {
+      throw fail("INVALID_RELEASE_ARCHIVE", `Release archive contains unsupported symlink: ${rel}`);
+    }
+    if (entry.isDirectory()) {
+      files.push(...collectReleaseFiles(baseDir, rel));
+    } else if (entry.isFile()) {
+      files.push(rel);
+    }
+  }
+  return files;
+}
+
+async function extractAndVerifyArchive(tarballPath, extractDir) {
+  let listing;
+  try {
+    ({ stdout: listing } = await exec("tar", ["-tzf", tarballPath], { timeout: 30_000 }));
+  } catch (err) {
+    throw fail("INVALID_RELEASE_ARCHIVE", `Failed to inspect release archive: ${err.stderr?.trim() || err.message}`);
+  }
+  const entries = listing.replace(/\r\n/g, "\n").split("\n").filter(Boolean);
+  if (entries.length === 0) {
+    throw fail("INVALID_RELEASE_ARCHIVE", "Release archive is empty.");
+  }
+  for (const rawEntry of entries) {
+    const normalized = rawEntry.replace(/\\/g, "/");
+    if (normalized.startsWith("/") || /^[A-Za-z]:/.test(normalized)) {
+      throw fail("INVALID_RELEASE_ARCHIVE", `Unsafe absolute archive entry: ${rawEntry}`);
+    }
+    const parts = normalized.split("/");
+    if (parts.some((segment) => segment === "..")) {
+      throw fail("INVALID_RELEASE_ARCHIVE", `Unsafe path traversal entry in archive: ${rawEntry}`);
+    }
+  }
+
+  fs.mkdirSync(extractDir, { recursive: true });
+  try {
+    await exec("tar", ["-xzf", tarballPath, "-C", extractDir], { timeout: 60_000 });
+  } catch (err) {
+    throw fail("INVALID_RELEASE_ARCHIVE", `Failed to extract release archive: ${err.stderr?.trim() || err.message}`);
+  }
+
+  let payloadRoot = extractDir;
+  if (!pluginAt(payloadRoot)) {
+    const topItems = fs.readdirSync(extractDir, { withFileTypes: true }).filter((e) => !e.name.startsWith("."));
+    if (topItems.length === 1 && topItems[0].isDirectory()) {
+      const candidate = path.join(extractDir, topItems[0].name);
+      if (pluginAt(candidate)) payloadRoot = candidate;
+    }
+  }
+  if (!pluginAt(payloadRoot)) {
+    throw fail("INVALID_RELEASE_ARCHIVE", "Release archive does not contain a valid agy-orch plugin.");
+  }
+  const nextFiles = collectReleaseFiles(payloadRoot);
+  if (nextFiles.length === 0) {
+    throw fail("INVALID_RELEASE_ARCHIVE", "Release archive contains no files.");
+  }
+  return { payloadRoot, nextFiles };
+}
+
+async function tryFastForwardGitToTag(realRoot, tag, expectedVersion) {
+  try {
+    const status = await inspectGitUpdateStatus(realRoot, { fetchRemote: false });
+    if (!status.isGitRepo || !status.branch || !status.remoteName) return false;
+    const prevMeta = readReleaseMeta(realRoot);
+    if (prevMeta?.appliedVia === "release-bundle") return false;
+    await git(realRoot, ["fetch", "--no-tags", "--", status.remoteName, `refs/tags/${tag}:refs/tags/${tag}`], 20_000);
+    await git(realRoot, ["merge-base", "--is-ancestor", "HEAD", `refs/tags/${tag}`], 5_000);
+    await git(realRoot, ["merge", "--ff-only", `refs/tags/${tag}`], 15_000);
+    return readInstalledVersion(realRoot) === expectedVersion;
+  } catch {
+    return false;
+  }
+}
+
+function pruneEmptyParents(startDir, stopDir) {
+  let cur = startDir;
+  while (cur.startsWith(`${stopDir}${path.sep}`)) {
+    try {
+      if (fs.readdirSync(cur).length > 0) break;
+      fs.rmdirSync(cur);
+      cur = path.dirname(cur);
+    } catch {
+      break;
+    }
+  }
+}
+
+export async function applyReleaseHotUpdate(
+  root,
+  { canPull = () => true, manifestUrl = "", force = false, nodeVersion = process.version } = {},
+) {
+  const realRoot = fs.existsSync(root) ? fs.realpathSync(root) : path.resolve(root);
+  if (!pluginAt(realRoot)) {
+    throw fail("INVALID_PLUGIN", `插件目录无效或缺少关键文件: ${realRoot}`);
+  }
+  if (!canPull()) {
+    throw fail("ACTIVE_WORK_IN_PROGRESS", "当前有活跃的对话或待审批操作。");
+  }
+
+  const isGitRepo = fs.existsSync(path.join(realRoot, ".git"));
+  if (isGitRepo && !force && (await hasGenuineGitDirtyFiles(realRoot))) {
+    throw fail("DIRTY_WORKTREE", "工作区有未提交改动，请先处理改动或使用 --force。");
+  }
+
+  const cfg = resolveReleaseConfig(manifestUrl);
+  const release = await inspectReleaseUpdateStatus(realRoot, { fetchRemote: true, manifestUrl, nodeVersion });
+  if (release.source === "none" && !release.fetchError) {
+    throw fail("NO_RELEASE_FOUND", "远端尚未发布可用的 GitHub Release。");
+  }
+  if (release.fetchError) {
+    throw fail(release.errorCode || "RELEASE_FETCH_FAILED", release.fetchError);
+  }
+  if (!release.latestVersion || !release.releaseBundle?.url) {
+    throw fail("INVALID_RELEASE_MANIFEST", "Release 清单缺少有效的归档包下载地址。");
+  }
+  if (!release.compatible) {
+    throw fail("INCOMPATIBLE_RUNTIME", release.incompatReason || "当前运行环境不满足该版本的最低要求。");
+  }
+
+  const previousVersion = release.currentVersion;
+  if (!release.hasRemoteUpdate && !force) {
+    const gitStatus = await inspectGitUpdateStatus(realRoot, { fetchRemote: false });
+    const syncedSkills = syncInstalledSkills(realRoot);
+    return {
+      mode: "release",
+      appliedVia: "noop",
+      updated: false,
+      pulled: false,
+      previousVersion,
+      newVersion: previousVersion,
+      tag: release.tag,
+      releaseUrl: release.releaseUrl,
+      sha256: release.releaseBundle.sha256,
+      pullOutput: `Already up to date (v${previousVersion})`,
+      before: gitStatus,
+      after: {
+        ...gitStatus,
+        updateMode: "release",
+        hasRemoteUpdate: false,
+        releaseTag: release.tag,
+        releaseVersion: release.latestVersion,
+      },
+      release,
+      git: {
+        ...gitStatus,
+        updateMode: "release",
+        hasRemoteUpdate: false,
+        releaseTag: release.tag,
+        releaseVersion: release.latestVersion,
+      },
+      syncedSkills,
+    };
+  }
+
+  const expectedSha256 = release.releaseBundle.sha256;
+  if (!expectedSha256 || !/^[0-9a-f]{64}$/i.test(expectedSha256)) {
+    throw fail("INVALID_RELEASE_MANIFEST", "Release 清单缺少有效的 SHA-256 校验值，已拒绝未校验升级。");
+  }
+
+  // 1. Download archive strictly via whitelisted hosts and verify SHA-256 BEFORE extraction
+  const download = await fetchWhitelisted(release.releaseBundle.url, {
+    loopbackOrigin: cfg.loopbackOrigin,
+    kind: "bundle",
+    timeoutMs: 60_000,
+    maxBytes: MAX_BUNDLE_BYTES,
+  });
+  if (!download.ok) {
+    throw fail("RELEASE_FETCH_FAILED", `下载 Release 归档包失败 (HTTP ${download.status})。`);
+  }
+  if (
+    typeof release.releaseBundle.bytes === "number" &&
+    release.releaseBundle.bytes > 0 &&
+    download.buffer.byteLength !== release.releaseBundle.bytes
+  ) {
+    throw fail(
+      "CHECKSUM_MISMATCH",
+      `Release 归档包字节数不一致：声明 ${release.releaseBundle.bytes}，实际 ${download.buffer.byteLength}。`,
+    );
+  }
+  const actualSha256 = sha256Buffer(download.buffer);
+  if (!timingSafeHexEqual(actualSha256, expectedSha256)) {
+    throw fail(
+      "CHECKSUM_MISMATCH",
+      `Release 归档包 SHA-256 校验失败：期望 ${expectedSha256.toLowerCase()}，实际 ${actualSha256}。`,
+    );
+  }
+
+  // 2. Extract to temp directory and verify plugin integrity
+  const tempWork = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orch-release-"));
+  const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orch-backup-"));
+  try {
+    const tarballPath = path.join(tempWork, "bundle.tar.gz");
+    const extractDir = path.join(tempWork, "extract");
+    fs.writeFileSync(tarballPath, download.buffer, { mode: 0o600 });
+    const { payloadRoot, nextFiles } = await extractAndVerifyArchive(tarballPath, extractDir);
+    const extractedVersion = readInstalledVersion(payloadRoot);
+    if (extractedVersion !== release.latestVersion) {
+      throw fail(
+        "INVALID_RELEASE_ARCHIVE",
+        `归档包内版本号 (${extractedVersion}) 与清单声明 (${release.latestVersion}) 不一致。`,
+      );
+    }
+
+    if (!canPull()) {
+      throw fail("ACTIVE_WORK_IN_PROGRESS", "当前有活跃的对话或待审批操作。");
+    }
+
+    const beforeGit = await inspectGitUpdateStatus(realRoot, { fetchRemote: false });
+    const prevMeta = readReleaseMeta(realRoot);
+    const prevFiles = Array.isArray(prevMeta?.files) ? prevMeta.files.filter((f) => typeof f === "string") : [];
+    const nextSet = new Set(nextFiles);
+    const staleFiles = prevFiles.filter(
+      (rel) => !nextSet.has(rel) && rel !== RELEASE_META_FILE && !rel.startsWith(".git/") && rel !== ".git",
+    );
+
+    let appliedVia = "release-bundle";
+    // For clean real GitHub checkouts (non-loopback), prefer clean git ff-only to the verified tag when available.
+    if (isGitRepo && !cfg.loopbackOrigin && !force && (await tryFastForwardGitToTag(realRoot, release.tag, release.latestVersion))) {
+      appliedVia = "git-tag";
+    } else {
+      // 3. Atomic backup -> replace -> verify -> rollback on any error
+      const metaPath = path.join(realRoot, RELEASE_META_FILE);
+      const hadPrevMeta = Boolean(lstat(metaPath));
+      const backedUpFiles = [];
+      const backedUpSet = new Set();
+      const createdFiles = [];
+
+      const affected = [...new Set([...nextFiles, ...staleFiles])];
+      for (const rel of affected) {
+        const target = path.resolve(realRoot, rel);
+        if (!target.startsWith(`${realRoot}${path.sep}`)) {
+          throw fail("INVALID_RELEASE_ARCHIVE", `Refusing path outside plugin root: ${rel}`);
+        }
+        const entry = lstat(target);
+        if (entry) {
+          if (entry.isDirectory()) {
+            throw fail("RELEASE_APPLY_FAILED", `Target path is a directory where a file is expected: ${rel}`);
+          }
+          copyFileAtomic(target, path.join(backupDir, rel));
+          backedUpFiles.push(rel);
+          backedUpSet.add(rel);
+        }
+      }
+      if (hadPrevMeta) {
+        copyFileAtomic(metaPath, path.join(backupDir, RELEASE_META_FILE));
+      }
+
+      const modifiedFiles = new Set();
+      try {
+        for (const rel of nextFiles) {
+          const src = path.join(payloadRoot, rel);
+          const target = path.resolve(realRoot, rel);
+          if (!backedUpSet.has(rel)) {
+            createdFiles.push(rel);
+          }
+          copyFileAtomic(src, target);
+          modifiedFiles.add(rel);
+        }
+        for (const rel of staleFiles) {
+          const target = path.resolve(realRoot, rel);
+          if (target.startsWith(`${realRoot}${path.sep}`)) {
+            modifiedFiles.add(rel);
+            fs.rmSync(target, { force: true });
+            pruneEmptyParents(path.dirname(target), realRoot);
+          }
+        }
+        if (!pluginAt(realRoot) || readInstalledVersion(realRoot) !== release.latestVersion) {
+          throw fail("RELEASE_APPLY_FAILED", "热更新写入后完整性校验失败，已自动回滚。");
+        }
+      } catch (applyErr) {
+        // Complete rollback of all modified/created files from backup
+        for (const rel of createdFiles) {
+          try {
+            const target = path.resolve(realRoot, rel);
+            if (target.startsWith(`${realRoot}${path.sep}`)) {
+              fs.rmSync(target, { force: true });
+              pruneEmptyParents(path.dirname(target), realRoot);
+            }
+          } catch {
+            // continue rolling back remaining files
+          }
+        }
+        for (const rel of backedUpFiles) {
+          if (!modifiedFiles.has(rel)) continue;
+          try {
+            const backupFile = path.join(backupDir, rel);
+            const target = path.resolve(realRoot, rel);
+            if (lstat(backupFile)) {
+              copyFileAtomic(backupFile, target);
+            }
+          } catch {
+            // continue rolling back remaining files
+          }
+        }
+        try {
+          if (hadPrevMeta && lstat(path.join(backupDir, RELEASE_META_FILE))) {
+            copyFileAtomic(path.join(backupDir, RELEASE_META_FILE), metaPath);
+          } else {
+            fs.rmSync(metaPath, { force: true });
+          }
+        } catch {
+          // ignore
+        }
+        const wrapped = fail(
+          applyErr.code || "RELEASE_APPLY_FAILED",
+          `${applyErr.message || "Release apply failed"} (rolled back cleanly)`,
+        );
+        wrapped.rolledBack = true;
+        throw wrapped;
+      }
+    }
+
+    const fileDigests = {};
+    for (const rel of nextFiles) {
+      const full = path.join(realRoot, rel);
+      if (fs.existsSync(full) && lstat(full)?.isFile()) {
+        fileDigests[rel] = sha256File(full);
+      }
+    }
+
+    writeJsonAtomic(path.join(realRoot, RELEASE_META_FILE), {
+      schemaVersion: 1,
+      version: release.latestVersion,
+      tag: release.tag,
+      channel: release.channel || "stable",
+      sha256: actualSha256,
+      bytes: download.buffer.byteLength,
+      filename: release.releaseBundle.filename,
+      releaseUrl: release.releaseUrl,
+      releasedAt: release.releasedAt,
+      appliedVia,
+      updatedAt: new Date().toISOString(),
+      files: nextFiles,
+      removedFiles: staleFiles,
+      fileDigests,
+    });
+
+    const syncedSkills = syncInstalledSkills(realRoot);
+    const afterGitRaw = await inspectGitUpdateStatus(realRoot, { fetchRemote: false });
+    const afterGit = {
+      ...afterGitRaw,
+      updateMode: "release",
+      hasRemoteUpdate: false,
+      releaseTag: release.tag,
+      releaseVersion: release.latestVersion,
+    };
+    const afterRelease = {
+      ...release,
+      currentVersion: release.latestVersion,
+      hasRemoteUpdate: false,
+      checkedAt: new Date().toISOString(),
+    };
+
+    return {
+      mode: "release",
+      appliedVia,
+      updated: previousVersion !== release.latestVersion || force,
+      pulled: previousVersion !== release.latestVersion || force,
+      previousVersion,
+      newVersion: release.latestVersion,
+      tag: release.tag,
+      releaseUrl: release.releaseUrl,
+      sha256: actualSha256,
+      pullOutput: `Updated agy-orch v${previousVersion} -> v${release.latestVersion} (${release.tag}, SHA-256 verified)`,
+      before: beforeGit,
+      after: afterGit,
+      release: afterRelease,
+      git: afterGit,
+      syncedSkills,
+    };
+  } finally {
+    fs.rmSync(tempWork, { recursive: true, force: true });
+    fs.rmSync(backupDir, { recursive: true, force: true });
+  }
 }
 
 export function getCdpPortFiles(home = os.homedir()) {
@@ -507,9 +1485,16 @@ async function ensureRemovableClone(root) {
   if (!lstat(root)) return;
   if (!lstat(root).isDirectory() || !pluginAt(root)) throw fail("UNMANAGED_PATH", `Refusing to remove ${root}`);
   const gitStatus = await inspectGitUpdateStatus(root);
-  const unknownFiles = await git(root, ["ls-files", "--others", "-z"]);
+  const meta = readReleaseMeta(root);
+  const managedReleaseFiles = new Set(
+    meta?.appliedVia === "release-bundle" && Array.isArray(meta.files) ? meta.files : [],
+  );
+  const unknownRaw = await git(root, ["ls-files", "--others", "-z"]);
+  const unknownFiles = unknownRaw
+    .split("\0")
+    .filter((f) => Boolean(f) && f !== RELEASE_META_FILE && !managedReleaseFiles.has(f));
   const extraCommits = await git(root, ["rev-list", "--max-count=1", "--branches", "--tags", "HEAD", "--not", "--remotes"]);
-  if (gitStatus.dirty || unknownFiles || extraCommits || (await git(root, ["stash", "list"]))) {
+  if (gitStatus.dirty || unknownFiles.length > 0 || extraCommits || (await git(root, ["stash", "list"]))) {
     throw fail("LOCAL_DATA", `Local changes or unpublished commits in ${root}. Move the checkout to keep it before uninstalling.`);
   }
 }
@@ -616,7 +1601,7 @@ async function uninstall(loc, record) {
 async function main([command, ...args]) {
   const options = {
     install: { repo: "string", branch: "string", dir: "string", local: "boolean", copy: "boolean" },
-    upgrade: { check: "boolean", dir: "string", force: "boolean" },
+    upgrade: { check: "boolean", dir: "string", force: "boolean", mode: "string", "manifest-url": "string" },
     doctor: {}, status: {}, uninstall: {},
   };
   if (!Object.hasOwn(options, command)) throw fail("USAGE", "Usage: install.mjs install|upgrade|doctor|status|uninstall");
@@ -633,16 +1618,76 @@ async function main([command, ...args]) {
     if (local && pluginAt(local)) source = local;
   }
   const root = record.mode === "copy" && source === record.source && lstat(loc.plugin) ? loc.plugin : source;
+  const upgradeMode = (values.mode || "auto").trim().toLowerCase();
+  const manifestUrl = values["manifest-url"] || "";
+  const preferRelease =
+    upgradeMode === "release" ||
+    (upgradeMode !== "git" && (await shouldUseReleaseUpdate(root, { manifestUrl })));
+
   if (values.check) {
+    if (preferRelease) {
+      const release = await inspectReleaseUpdateStatus(root, { fetchRemote: true, manifestUrl });
+      if (release.source === "latest-json" || release.source === "github-api") {
+        const gitLocal = await inspectGitUpdateStatus(root, { fetchRemote: false });
+        return {
+          check: true,
+          mode: "release",
+          release,
+          git: {
+            ...gitLocal,
+            updateMode: "release",
+            hasRemoteUpdate: Boolean(release.hasRemoteUpdate),
+            releaseTag: release.tag,
+            releaseVersion: release.latestVersion,
+          },
+        };
+      }
+      if (upgradeMode === "release") {
+        if (release.fetchError) throw fail(release.errorCode || "CHECK_FAILED", release.fetchError);
+        throw fail("NO_RELEASE_FOUND", "No GitHub Release found.");
+      }
+      // Fall through to git check when no GitHub Release exists yet (404)
+    }
     const status = await inspectGitUpdateStatus(root, { fetchRemote: true });
     if (!status.isGitRepo && status.updateMode !== "archive-sync") throw fail("NOT_GIT_REPO", `No Git checkout at ${root}`);
     if (!status.remoteName) throw fail("NO_UPSTREAM", "The checkout has no tracking upstream.");
     if (status.fetchError) throw fail("CHECK_FAILED", status.fetchError);
-    return { check: true, git: status };
+    return { check: true, mode: status.updateMode, git: status };
+  }
+
+  if (preferRelease) {
+    try {
+      const out = await applyReleaseHotUpdate(root, { force: values.force, manifestUrl });
+      return {
+        mode: "release",
+        previousVersion: out.previousVersion,
+        newVersion: out.newVersion,
+        tag: out.tag,
+        updated: out.updated,
+        pulled: out.pulled,
+        pullOutput: out.pullOutput,
+        release: out.release,
+        git: out.git,
+        syncedSkills: out.syncedSkills,
+        sidecars: await reloadPanels(out.after.pluginRoot),
+      };
+    } catch (err) {
+      if (err.code !== "NO_RELEASE_FOUND" || upgradeMode === "release" || manifestUrl) {
+        throw err;
+      }
+      // Smooth fallback to git/archive-sync when no official GitHub Release exists yet
+    }
   }
   const out = await pullUpdate(root, { force: values.force });
-  return { beforeCommit: out.before.localHead, afterCommit: out.after.localHead, pulled: out.pulled,
-    git: out.after, sidecars: await reloadPanels(out.after.pluginRoot) };
+  return {
+    mode: out.after.updateMode,
+    beforeCommit: out.before.localHead,
+    afterCommit: out.after.localHead,
+    pulled: out.pulled,
+    git: out.after,
+    syncedSkills: out.syncedSkills || [],
+    sidecars: await reloadPanels(out.after.pluginRoot),
+  };
 }
 
 if (process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

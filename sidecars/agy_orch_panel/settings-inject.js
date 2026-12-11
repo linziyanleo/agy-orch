@@ -357,21 +357,35 @@
     function showVersion(data) {
       lastUpdateData = data;
       const g = data.git || {};
+      const r = data.release || {};
+      const hasUpdate = Boolean(data.hasRemoteUpdate ?? r.hasRemoteUpdate ?? g.hasRemoteUpdate);
+      const latestTag = r.latestVersion ? (r.tag || `v${r.latestVersion}`) : "";
       const commit = g.localHead ? g.localHead.slice(0, 8) : tr("noGitCommit");
       const branch = g.branch ? `${g.branch} @ ` : "";
       versionText.textContent = `v${data.sidecarVersion} · ${commit}`;
       versionPill.className = "version-pill";
-      if (g.hasRemoteUpdate) {
+      if (r.compatible === false) {
         versionPill.classList.add("update");
-        versionText.textContent = `v${data.sidecarVersion} · ${tr("statusUpdateAvailable")}`;
+        versionText.textContent = `v${data.sidecarVersion} · ${tr("statusIncompatible")}`;
+      } else if (hasUpdate) {
+        versionPill.classList.add("update");
+        versionText.textContent = latestTag
+          ? `v${data.sidecarVersion} → ${latestTag}`
+          : `v${data.sidecarVersion} · ${tr("statusUpdateAvailable")}`;
       } else if (g.dirty) {
         versionPill.classList.add("update");
         versionText.textContent = `v${data.sidecarVersion} · ${tr("statusLocalDirty")}`;
-      } else if (g.localHead) {
+      } else if (r.latestVersion || g.localHead) {
         versionPill.classList.add("ok");
       }
-      const upstream = g.remoteHead ? ` → ${g.upstreamRef || "upstream"} ${g.remoteHead.slice(0, 8)}` : "";
-      metaLine.textContent = `${branch}${commit}${upstream}`;
+      if (r.source === "latest-json" || r.source === "github-api") {
+        metaLine.textContent = latestTag
+          ? `v${r.currentVersion || data.sidecarVersion} → ${latestTag}`
+          : `v${r.currentVersion || data.sidecarVersion}`;
+      } else {
+        const upstream = g.remoteHead ? ` → ${g.upstreamRef || "upstream"} ${g.remoteHead.slice(0, 8)}` : "";
+        metaLine.textContent = `${branch}${commit}${upstream}`;
+      }
     }
 
     void api("/api/system/update-status")
@@ -401,8 +415,14 @@
     action(check, "msgCheckingUpdate", async () => {
       const data = await api("/api/system/update-status?fetch=1");
       showVersion(data);
+      const r = data.release || {};
       const git = data.git || {};
-      if (git.fetchError) setStatus(git.fetchError, "err");
+      if (r.source === "latest-json" || r.source === "github-api") {
+        if (r.compatible === false) setStatus(r.incompatReason || tr("statusIncompatible"), "err");
+        else if (r.hasRemoteUpdate) setStatus(tr("msgReleaseUpdateAvailable", { version: r.tag || `v${r.latestVersion}` }), "warn");
+        else setStatus(tr("msgUpToDate"), "ok");
+      } else if (r.fetchError) setStatus(r.fetchError, "err");
+      else if (git.fetchError) setStatus(git.fetchError, "err");
       else if (!git.remoteName) setStatus(tr("msgNoUpstream"), "warn");
       else if (git.hasRemoteUpdate) setStatus(tr("msgUpdateAvailable"), "warn");
       else setStatus(tr("msgUpToDate"), "ok");
