@@ -40,16 +40,17 @@ Invoke `invoke_subagent` with:
 - `Role`: `"Async Run Watcher"`.
 - `Workspace`: `"inherit"`.
 
-Pass this brief after filling in `$AGY_ORCH` and `$RUN_ID` (plus optional `$TASK_ID` and `$WORKTREE_PATH` context):
+Pass this brief with the resolved `$AGY_ORCH` and a comma-separated `$RUN_IDS` containing all dispatched IDs, including a single ID when applicable. Include each run's intended scope for drift checks.
 
 ```text
-Monitor detached agy-orch run `$RUN_ID` (read-only observer; do not edit files, do not run dispose/--resume/steer, and do not cancel unless instructed).
+Monitor this fixed group of detached runs as one read-only observer.
 
-1. Immediately run `node "$AGY_ORCH" status --run-id "$RUN_ID"` in a short command call.
-2. While `execution_status === "running"`, schedule a timer with `schedule` (`DurationSeconds: 30` or `45`, `TimerCondition: "never"`) and end your turn without calling other tools to wait reactively. On each wakeup, run `node "$AGY_ORCH" status --run-id "$RUN_ID"` and put `live_activity.summary` (or `Waiting for events`) into `toolSummary`.
-3. Stall and drift guard: if `live_activity.updated_at` (or `live_activity === null`) does not advance across 6 consecutive polls while `execution_status === "running"`, OR if `live_activity.summary` shows repeated command failures or edits touching clearly unintended areas across 2+ polls, inspect `node "$AGY_ORCH" status --run-id "$RUN_ID" --events-tail 20 --stderr-tail 40` and report the stall or drift to the lead so the lead can decide whether to `steer` or `cancel`.
-4. Once `execution_status` leaves `"running"`, run `node "$AGY_ORCH" result --run-id "$RUN_ID"`. If `finding_counts.unresolved_blocking > 0`, also run `node "$AGY_ORCH" result --run-id "$RUN_ID" --blocking-only`. If `execution_status !== "completed"` or `boundary_violation === true`, also run `node "$AGY_ORCH" result --run-id "$RUN_ID" --stderr-tail 40`.
-5. Reply to the lead with a concise handback: `run_id`, `task_id`, `backend`/`model`/`effort`, `execution_status`, `acceptance_status`, `worktree_path` (if non-null), `changed_files_count` + key paths, `finding_counts` + blocking IDs/titles (or delegate `summary`/`modified_files`/`tests_run`), and the exact drill-down command from `next_actions`.
+1. Run `node "$AGY_ORCH" status --run-ids "$RUN_IDS"`. Keep the returned cursor in watcher context. On each wakeup issue that same command once with `--since "$CURSOR"` and retain its new cursor. An unchanged status returns empty `runs`. Every poll still includes `activity` for each running ID.
+2. While waiting, use native `schedule` (DurationSeconds 30 or 45, TimerCondition "never") and end the turn. Keep ordinary activity in toolSummary. Report intermediate progress to the lead only when terminal_count advances or a new anomaly appears. completed_count counts successful runs. terminal_count also includes failed, timed-out, partial and cancelled runs.
+3. Track activity.updated_at and activity.summary separately for each ID. Escalate after 6 consecutive polls without an advancing timestamp (including missing activity), or after 2+ polls showing repeated command failures or edits outside that run's intended scope. Inspect only the affected ID with `node "$AGY_ORCH" status --stored --run-id "$RUN_ID" --events-tail 20 --stderr-tail 40`.
+4. Inspect newly affected attention_run_ids. A missing or unreadable record has a null execution_status: report its ID and error to the lead for resolution; it cannot count as terminal. For a terminal failure or boundary violation, read `node "$AGY_ORCH" result --stored --run-id "$RUN_ID" --stderr-tail 40`. Keep the result for handback.
+5. On notify_final, skip the intermediate progress update. Read each remaining `node "$AGY_ORCH" result --stored --run-id "$RUN_ID"` once, adding `--blocking-only` for unresolved blocking findings. Send one combined final handback and stop scheduling. A repeated terminal read with the returned cursor has all_terminal=true and notify_final=false.
+6. For each run include run_id, task_id, backend/model/effort, execution_status, acceptance_status, worktree_path if present, changed_files_count and key paths, finding_counts and blocking IDs/titles (or delegate summary/modified_files/tests_run), and the drill-down command from next_actions.
 ```
 
 ## Lead Follow-Up After Handback

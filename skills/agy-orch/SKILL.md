@@ -118,9 +118,10 @@ Common flags on `dispatch`, `review-plan`, `delegate`, `review-changes`, and `st
 Manage async, drifting, or completed runs:
 
 ```bash
-node "$AGY_ORCH" status --run-id "$RUN_ID" [--events-tail 20] [--stderr-tail 40] [--full]
+node "$AGY_ORCH" status --run-ids "$RUN_IDS" [--since "$CURSOR"]  # comma-separated; one ID also works
+node "$AGY_ORCH" status --run-id "$RUN_ID" [--events-tail 20] [--stderr-tail 40] [--full] [--stored]
 node "$AGY_ORCH" steer (--run-id "$RUN_ID" | --task-id feat-auth) (--message "Reuse src/db/tx.ts; stop editing schema" | --message-file /tmp/steer.txt) [--background] [--full]
-node "$AGY_ORCH" result --task-id feat-auth [--blocking-only] [--finding F1,F2] [--category real_defect] [--events-tail 20] [--stderr-tail 40] [--full]
+node "$AGY_ORCH" result --task-id feat-auth [--blocking-only] [--finding F1,F2] [--category real_defect] [--events-tail 20] [--stderr-tail 40] [--full] [--stored]
 node "$AGY_ORCH" list --cwd "$REPO" --limit 20
 node "$AGY_ORCH" cancel --run-id "$RUN_ID" [--full]
 ```
@@ -129,7 +130,7 @@ node "$AGY_ORCH" cancel --run-id "$RUN_ID" [--full]
 
 Default CLI outputs use progressive disclosure to keep context small:
 
-- `start`, `status`, and `cancel` return a `disclosure_level: "status"` view: `pre_fingerprint` and `post_fingerprint` are summarized without `entries`, `parsed_output` and `dispositions` are replaced by `output_summary`, `changed_files` is capped (20 on `start`/`status`, 50 on `cancel`) alongside `changed_files_count`, and `details_omitted` / `next_actions` are included (`status` includes `live_activity`; `start` omits it).
+- `start`, single-run `status`, and `cancel` return a `disclosure_level: "status"` view: `pre_fingerprint` and `post_fingerprint` are summarized without `entries`, `parsed_output` and `dispositions` are replaced by `output_summary`, `changed_files` is capped (20 on `start`/`status`, 50 on `cancel`) alongside `changed_files_count`, and `details_omitted` / `next_actions` are included (`status` includes `live_activity`; `start` omits it).
 - `result` and synchronous `dispatch`, `review-plan`, `delegate`, and `review-changes` return a `disclosure_level: "summary"` view (never including `live_activity`): `dispatch` runs return `parsed_output: { text, text_length, truncated }` (capped at 8,000 chars in summary view; `--full` returns untruncated text), review runs return `finding_counts` and index-only `findings` (omitting `evidence`, `trigger`, `impact`, `minimal_fix`), `delegate` runs cap `modified_files` (20), `tests_run` (10), and `open_issues` (10) with `*_count` fields, and `dispositions_count` replaces the top-level `dispositions` array.
 - Drill down on `result` with `--blocking-only` (unresolved blocking findings), `--finding <csv>`, or `--category <csv>` (`requirement_gap`, `real_defect`, `engineering_tradeoff`, `optional_polish`) to get `disclosure_level: "detail"` with full finding objects and matched dispositions, or attach `--events-tail <n>` and `--stderr-tail <n>` (`1..500`) on `status` or `result`.
 
@@ -137,7 +138,7 @@ Default CLI outputs use progressive disclosure to keep context small:
 
 Outside `/swarm`, long-running `start delegate` / `start dispatch` (e.g. parallel `--worktree` edits) or high-effort `start review-changes` / `start review-plan` runs can take minutes. Run `node "$AGY_ORCH" start ...` in the lead first so fast-fail validation errors surface immediately and `run_id` / `task_id` stay in lead context, then delegate polling to a read-only watcher via `invoke_subagent` (`TypeName: "self"`, `Model: "flash_lite"` or `"flash"`, `Role: "Async Run Watcher"`).
 
-The watcher polls `status --run-id "$RUN_ID"` every 30–45s using native `schedule` (never editing files, never running `dispose`/`--resume`/`steer`/`cancel`, escalating stalls after 6 unchanged polls or clear off-track signals such as repeated command failures or unintended path touches with `--events-tail 20 --stderr-tail 40`), then returns the final `result` summary so the lead can verify, `steer` if needed, and run `dispose`. See [Lightweight watcher subagent guide](references/async-watcher.md) for the brief template and stall/drift rules.
+Give one watcher the comma-separated run IDs. It polls `status --run-ids "$RUN_IDS"` once per native 30–45s timer, passing the last `cursor` with `--since` after the first poll. It reports changes in the terminal count or new anomalies, tracks stalls and drift per running ID, and sends one final handback for the group on `notify_final`. The batch reads saved status. For single-run detail, `status` and `result` accept `--stored` to read the recorded freshness without recomputing or saving it. See the [watcher brief and escalation rules](references/async-watcher.md).
 
 ## Swarm Bridge
 

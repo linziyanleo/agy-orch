@@ -2,13 +2,8 @@ export type CommandKind = "review-plan" | "delegate" | "review-changes" | "dispa
 
 export type SandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 
-export type ExecutionStatus =
-  | "running"
-  | "completed"
-  | "failed"
-  | "cancelled"
-  | "timed_out"
-  | "partial";
+export const EXECUTION_STATUSES = ["running", "completed", "failed", "cancelled", "timed_out", "partial"] as const;
+export type ExecutionStatus = (typeof EXECUTION_STATUSES)[number];
 
 export type AcceptanceStatus =
   | "pending_triage"

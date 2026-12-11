@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { readBatchStatus } from "./batch-status.ts";
 import {
   discoverBackends,
   initUserConfig,
@@ -71,6 +72,7 @@ function parseArgs(argv: string[]): ParsedArgs {
       key === "raw" ||
       key === "await-ready" ||
       key === "full" ||
+      key === "stored" ||
       key === "blocking-only" ||
       key === "write"
     ) {
@@ -207,8 +209,9 @@ function usage() {
       "review-changes --packet <file|-> [--cwd <dir>] [--task-id <id>] [--role <role>] [--backend <name>] [--model <model>] [--effort <effort>] [--timeout-sec <n>] [--resume] [--background] [--full]",
       "start <dispatch|review-plan|delegate|review-changes|steer> [flags...] [--full]",
       "steer (--run-id <id> | --task-id <id>) (--message <text|-> | --message-file <file>) [--model <model>] [--effort <effort>] [--timeout-sec <n>] [--background] [--full]",
-      "status (--run-id <id> | --task-id <id>) [--events-tail <n>] [--stderr-tail <n>] [--full]",
-      "result (--run-id <id> | --task-id <id>) [--finding <csv>] [--blocking-only] [--category <csv>] [--events-tail <n>] [--stderr-tail <n>] [--full]",
+      "status --run-ids <csv> [--since <cursor>]",
+      "status (--run-id <id> | --task-id <id>) [--events-tail <n>] [--stderr-tail <n>] [--full] [--stored]",
+      "result (--run-id <id> | --task-id <id>) [--finding <csv>] [--blocking-only] [--category <csv>] [--events-tail <n>] [--stderr-tail <n>] [--full] [--stored]",
       "swarm-post (--run-id <id> | --task-id <id>) [--mention <name>] [--done] [--raw]",
       "cancel --run-id <id> [--full]",
       "list [--task-id <id>] [--cwd <dir>] [--limit <n>]",
@@ -531,6 +534,21 @@ async function runCli(argv: string[]): Promise<void> {
     return printJson(formatResultSummaryView(run), exitCode);
   }
 
+  if (cmd === "status" && (flags["run-ids"] !== undefined || flags.since !== undefined)) {
+    const rawIds = getStrFlag(flags, "run-ids");
+    if (!rawIds) {
+      return printJson({ ok: false, error: "Pass --run-ids <csv> to query a group" }, 1);
+    }
+    if (Object.keys(flags).some((key) => key !== "run-ids" && key !== "since") || positional.length !== 1) {
+      return printJson({ ok: false, error: "status --run-ids only accepts --since <cursor>" }, 1);
+    }
+    if (flags.since !== undefined && typeof flags.since !== "string") {
+      return printJson({ ok: false, error: "--since requires a cursor" }, 1);
+    }
+    const batch = readBatchStatus(rawIds.split(",").map((id) => id.trim()), getStrFlag(flags, "since"));
+    return printJson(batch, batch.ok ? 0 : 1);
+  }
+
   if (cmd === "status" || cmd === "result" || cmd === "swarm-post") {
     if (cmd === "status" || cmd === "swarm-post") {
       await rejectResultFilterFlags(flags);
@@ -576,7 +594,7 @@ async function runCli(argv: string[]): Promise<void> {
     if (!run) {
       return printJson({ ok: false, error: "Run not found for --run-id / --task-id" }, 1);
     }
-    if (run.execution_status !== "running") {
+    if (run.execution_status !== "running" && !getBoolFlag(flags, "stored")) {
       const prevFresh = run.freshness_status;
       const prevValid = run.verdict_valid;
       const prevAcc = run.acceptance_status;

@@ -238,6 +238,99 @@ if (mode === "wait") {
   return { root, stateDir, configDir, repoDir, releasePath, packetPath, runCli };
 }
 
+test("batch watcher tracks status changes, retains per-run activity and signals final only once", (t) => {
+  const { stateDir, root, runCli } = setupCliFixture(t);
+  const dir = path.join(stateDir, "runs");
+  fs.mkdirSync(dir);
+  const events = path.join(root, "a.jsonl");
+  const a = makeRun({ run_id: "a", execution_status: "running", raw_events_path: events });
+  const b = makeRun({ run_id: "b", execution_status: "running", raw_events_path: path.join(root, "missing") });
+  const save = (run: RunRecord) => fs.writeFileSync(path.join(dir, run.run_id + ".json"), JSON.stringify(run));
+  save(a);
+  save(b);
+  const poll = (ids: string, cursor?: string) => {
+    const response = runCli(["status", "--run-ids", ids, ...(cursor ? ["--since", cursor] : [])]);
+    assert.equal(response.code, 0, JSON.stringify(response.data));
+    return response.data;
+  };
+
+  const first = poll("b,a,b");
+  assert.deepEqual(first.runs.map((r: RunRecord) => r.run_id), ["a", "b"]);
+  assert.equal(first.total_count, 2);
+  assert.equal(first.terminal_count, 0);
+  assert.equal(first.notify_final, false);
+  assert.deepEqual(first.attention_run_ids, []);
+  fs.writeFileSync(events, jsonl({ type: "item.completed", item: {
+    type: "file_change", changes: [{ path: "unintended/path" }],
+  } }));
+  const active = poll("a,b", first.cursor);
+  assert.equal(active.changed, false);
+  assert.deepEqual(active.runs, []);
+  assert.equal(active.activity[0].updated_at, fs.statSync(events).mtime.toISOString());
+  assert.match(active.activity[0].summary, /unintended\/path/);
+  assert.deepEqual(active.activity[1], { run_id: "b", summary: null, updated_at: null });
+  assert.deepEqual(poll("b,a", active.cursor), active);
+
+  save({ ...a, execution_status: "completed" });
+  const midway = poll("a,b", active.cursor);
+  assert.equal(midway.changed, true);
+  assert.equal(midway.completed_count, 1);
+  assert.equal(midway.terminal_count, 1);
+  assert.deepEqual(midway.activity, [active.activity[1]]);
+  assert.equal(midway.all_terminal, false);
+  assert.equal(midway.notify_final, false);
+  save({ ...b, execution_status: "timed_out", failure_kind: "timed_out" });
+  const final = poll("a,b", midway.cursor);
+  assert.equal(final.terminal_count, 2);
+  assert.equal(final.completed_count, 1);
+  assert.equal(final.all_terminal, true);
+  assert.equal(final.notify_final, true);
+  assert.deepEqual(final.attention_run_ids, ["b"]);
+  assert.deepEqual(final.activity, []);
+  const repeat = poll("a,b", final.cursor);
+  assert.equal(repeat.changed, false);
+  assert.equal(repeat.notify_final, false);
+  save({ ...a, execution_status: "completed", boundary_violation: true });
+  const boundary = poll("a,b", repeat.cursor);
+  assert.equal(boundary.changed, true);
+  assert.equal(boundary.notify_final, false);
+  assert.deepEqual(boundary.attention_run_ids, ["a", "b"]);
+
+  assert.equal(poll("a").notify_final, true);
+  assert.equal(runCli(["status", "--run-ids", "a", "--since", final.cursor]).code, 1);
+  assert.equal(runCli(["status", "--run-ids", "../a"]).code, 1);
+  assert.equal(runCli(["status", "--run-ids", "a,,b"]).code, 1);
+  assert.equal(runCli(["status", "--run-ids", "a,b", "--task-id", "other"]).code, 1);
+});
+
+test("batch and stored detail reads leave review history intact and surface unknown runs", (t) => {
+  const { stateDir, runCli, repoDir } = setupCliFixture(t);
+  const dir = path.join(stateDir, "runs");
+  fs.mkdirSync(dir);
+  const a = makeRun({ run_id: "a", effective_cwd: repoDir });
+  const file = path.join(dir, "a.json");
+  const original = JSON.stringify(a);
+  fs.writeFileSync(file, original);
+  fs.writeFileSync(path.join(dir, "broken.json"), "{");
+  const batch = runCli(["status", "--run-ids", "a,absent,broken"]);
+  assert.equal(batch.code, 0);
+  assert.equal(batch.data.terminal_count, 1);
+  assert.equal(batch.data.all_terminal, false);
+  assert.deepEqual(batch.data.attention_run_ids, ["absent", "broken"]);
+  assert.deepEqual(batch.data.runs.slice(1), [
+    { run_id: "absent", execution_status: null, error: "not_found" },
+    { run_id: "broken", execution_status: null, error: "unreadable" },
+  ]);
+  for (const cmd of ["status", "result"]) {
+    const stored = runCli([cmd, "--run-id", "a", "--stored", "--stderr-tail", "40"]);
+    assert.equal(stored.code, 0);
+    assert.equal(stored.data.freshness_status, "fresh");
+  }
+  assert.equal(fs.readFileSync(file, "utf8"), original);
+  // Legacy single-run reads still refresh stale review verdicts.
+  assert.equal(runCli(["result", "--run-id", "a"]).data.freshness_status, "stale_by_code_change");
+});
+
 test("summarizeFingerprint and computeFindingCounts use object-reference identity on duplicate IDs", () => {
   const fpSummary = summarizeFingerprint({
     digest: "d1",

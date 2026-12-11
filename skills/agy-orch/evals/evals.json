@@ -74,7 +74,7 @@
       "files": [],
       "expectations": [
         "Lead executes agy-orch start delegate --worktree directly before spawning the watcher subagent",
-        "Watcher subagent uses TypeName 'self' with Model 'flash_lite' (or 'flash'), polls status --run-id via native schedule (30-45s), and fetches result --run-id on completion",
+        "One watcher subagent uses TypeName 'self' with Model 'flash_lite' (or 'flash'), polls status --run-ids once per native schedule (30-45s) with the prior cursor, tracks per-run stall/drift, and fetches result --stored for one group handback on notify_final",
         "Watcher never edits repository files, never runs dispose or --resume, and returns run_id, execution_status, worktree_path, and summary/next_actions to the lead"
       ]
     },
