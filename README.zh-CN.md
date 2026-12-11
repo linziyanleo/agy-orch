@@ -15,7 +15,8 @@
 <p align="center">
   <a href="https://github.com/linziyanleo/agy-orch/actions/workflows/ci.yml"><img src="https://github.com/linziyanleo/agy-orch/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
-  <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D24.0.0-brightgreen.svg" alt="Node 24+" /></a>
+  <a href="docs/research/compatibility-and-node-threshold.md"><img src="https://img.shields.io/badge/antigravity-%3E%3D2.34.0%20(2.37%2B%20rec)-blue.svg" alt="Antigravity >= 2.34.0（推荐 2.37+）" /></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D22.18.0%20(24%2B%20rec)-brightgreen.svg" alt="Node >= 22.18.0（推荐 24 LTS）" /></a>
 </p>
 
 <p align="center">
@@ -38,7 +39,7 @@
 
 ## 30 秒安装
 
-需要 macOS 或 Linux、Node.js 24+、Git，以及至少一个本机 CLI Agent（默认 Codex CLI）。
+需要 macOS 或 Linux、Node.js >= 22.18.0（推荐 Node 24 LTS）、完整 Sidecar UI 需 Antigravity >= 2.34.0（推荐 `>= 2.37.0`；Insiders 构建号 `>= 20261101000000`，仅 Skill + CLI 模式兼容任意支持原生 Skills 发现的版本）、Git，以及至少一个本机 CLI Agent（默认 Codex CLI）。详见[兼容性与 Node 门槛说明](docs/research/compatibility-and-node-threshold.md)。
 
 把下面这段话发给你的 AI Agent（Antigravity、Claude Code、Codex 或 Cursor）：
 
@@ -69,7 +70,7 @@ node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs upgrade
 
 - 默认支持 Codex（原生 `app-server` 或 `codex-acp`），通过 ACP v1 内置接入 Antigravity CLI、Claude Code、OpenCode、Qoder CLI 和 Pi，也支持在设置面板里自定义其他 CLI 或 ACP 后端。
 - 审阅意见由主 Agent 走 `dispose` 逐条采纳或驳回，真实缺陷在 2 轮内没解决不会自动放行。
-- 无第三方 npm 运行依赖，直接跑在 Node 24 上，不改动 `~/.codex/config.toml` 等原有配置；后续在设置面板里一键热更新，无需重启客户端。
+- 无第三方 npm 运行依赖，直接跑在 Node.js >= 22.18.0（推荐 Node 24 LTS）上，不改动 `~/.codex/config.toml` 等原有配置；后续在设置面板里一键热更新，无需重启客户端。
 
 ## 架构边界与 CDP 说明
 

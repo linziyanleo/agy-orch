@@ -14,6 +14,71 @@ const SIDECAR_ID = "agy-orch/agy_orch_panel";
 const PANEL_ENTRY = "sidecars/agy_orch_panel/main.mjs";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
+export const COMPATIBILITY = Object.freeze({
+  minNodeVersion: "22.18.0",
+  recommendedNodeVersion: "24.0.0",
+  minAntigravityVersion: "2.34.0",
+  recommendedAntigravityVersion: "2.37.0",
+  minInsidersBuild: "20261101000000",
+});
+
+function parseSemver(version) {
+  if (typeof version !== "string") return null;
+  const match = version.trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
+  if (!match) return null;
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4] ?? null,
+  };
+}
+
+function comparePrerelease(a, b) {
+  const pa = a.split(".");
+  const pb = b.split(".");
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i += 1) {
+    if (i >= pa.length) return -1;
+    if (i >= pb.length) return 1;
+    const ia = pa[i];
+    const ib = pb[i];
+    if (ia === ib) continue;
+    const na = /^\d+$/.test(ia);
+    const nb = /^\d+$/.test(ib);
+    if (na && nb) return Number(ia) - Number(ib);
+    if (na !== nb) return na ? -1 : 1;
+    return ia < ib ? -1 : 1;
+  }
+  return 0;
+}
+
+export function isNodeVersionSupported(version, min = COMPATIBILITY.minNodeVersion) {
+  const current = parseSemver(version);
+  const minimum = parseSemver(min);
+  if (!current || !minimum) return false;
+  if (current.major !== minimum.major) return current.major > minimum.major;
+  if (current.minor !== minimum.minor) return current.minor > minimum.minor;
+  if (current.patch !== minimum.patch) return current.patch > minimum.patch;
+  if (minimum.prerelease && !current.prerelease) return true;
+  if (!minimum.prerelease && current.prerelease) return false;
+  if (minimum.prerelease && current.prerelease) {
+    return comparePrerelease(current.prerelease, minimum.prerelease) >= 0;
+  }
+  return true;
+}
+
+export function buildCompatibility(nodeVersion = process.version) {
+  return {
+    minNodeVersion: COMPATIBILITY.minNodeVersion,
+    recommendedNodeVersion: COMPATIBILITY.recommendedNodeVersion,
+    nodeSupported: isNodeVersionSupported(nodeVersion, COMPATIBILITY.minNodeVersion),
+    minAntigravityVersion: COMPATIBILITY.minAntigravityVersion,
+    recommendedAntigravityVersion: COMPATIBILITY.recommendedAntigravityVersion,
+    minInsidersBuild: COMPATIBILITY.minInsidersBuild,
+  };
+}
+
 function fail(code, message) {
   return Object.assign(new Error(message), { code });
 }
@@ -591,7 +656,8 @@ async function doctor(loc, source) {
     }).catch(() => ({ available: false, path: null, version: null })),
   ]);
   const enabled = readJson(loc.config).plugins?.["agy-orch"]?.enabled === true;
-  return { nodeVersion: process.version, plugin: { path: loc.plugin, installed: Boolean(entry), verified,
+  return { nodeVersion: process.version, compatibility: buildCompatibility(process.version),
+    plugin: { path: loc.plugin, installed: Boolean(entry), verified,
     enabled, symlink: Boolean(entry?.isSymbolicLink()), target: verified ? fs.realpathSync(loc.plugin) : null },
     git: gitStatus, codex, sidecar: { running: instances.length > 0, ports: instances.map(({ port }) => port) },
     cdp: { available: cdp.some(({ available }) => available), ports: cdp.map(({ file, port, available }) =>

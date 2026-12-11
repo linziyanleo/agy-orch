@@ -15,7 +15,8 @@
 <p align="center">
   <a href="https://github.com/linziyanleo/agy-orch/actions/workflows/ci.yml"><img src="https://github.com/linziyanleo/agy-orch/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
-  <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D24.0.0-brightgreen.svg" alt="Node 24+" /></a>
+  <a href="docs/research/compatibility-and-node-threshold.md"><img src="https://img.shields.io/badge/antigravity-%3E%3D2.34.0%20(2.37%2B%20rec)-blue.svg" alt="Antigravity >= 2.34.0 (2.37+ recommended)" /></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D22.18.0%20(24%2B%20rec)-brightgreen.svg" alt="Node >= 22.18.0 (24 LTS recommended)" /></a>
 </p>
 
 <p align="center">
@@ -38,7 +39,7 @@ Calling external CLIs through ad hoc shell scripts breaks down quickly. `agy-orc
 
 ## Quick install
 
-Requires macOS or Linux, Node.js 24+, Git, and at least one local CLI agent on `PATH` (Codex CLI by default).
+Requires macOS or Linux, Node.js >= 22.18.0 (Node 24 LTS recommended), Antigravity >= 2.34.0 (`>= 2.37.0` recommended; Insiders `>= 20261101000000`) for the Sidecar UI (or any Antigravity version with native Skills discovery for Skill + CLI only), Git, and at least one local CLI agent on `PATH` (Codex CLI by default). See [compatibility notes](docs/research/compatibility-and-node-threshold.md).
 
 Send this prompt to your AI agent (Antigravity, Claude Code, Codex, or Cursor):
 
@@ -69,7 +70,7 @@ node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs upgrade
 
 - Codex is the default backend (native `app-server` or `codex-acp`), with built-in ACP v1 support for Antigravity CLI, Claude Code, OpenCode, Qoder CLI, and Pi. You can also add custom CLI or ACP backends from the settings modal.
 - The lead agent triages every review finding through `dispose` to accept minimal fixes and reject out-of-scope abstractions. Unresolved real defects are never auto-approved after 2 rounds.
-- Zero third-party npm runtime dependencies. It runs directly on Node 24, leaves existing CLI configs such as `~/.codex/config.toml` untouched, and supports zero-restart hot updates from the settings panel.
+- Zero third-party npm runtime dependencies. It runs directly on Node.js >= 22.18.0 (Node 24 LTS recommended), leaves existing CLI configs such as `~/.codex/config.toml` untouched, and supports zero-restart hot updates from the settings panel.
 
 ## Architecture & CDP boundary
 
