@@ -10,9 +10,9 @@
 1. **前端源码与编译产物分层**：
    - 前端源码位于 `web-src/`，基于 **React 19 + TypeScript + Tailwind CSS v4 + `@ui-sdk/react` + `@hugeicons/react` + `gsap`** 开发。
    - 执行 `npm run build:web` 后，Vite 将样式与脚本打包输出至 `sidecars/agy_orch_panel/web/styles.css` 与 `sidecars/agy_orch_panel/web/app.js`。
-2. **宿主脚本与零运行依赖约束**：
+2. **静态脚本与零运行依赖约束**：
    - `gsap` 与所有 UI 依赖**仅允许**安装于 `web-src/package.json`（构建期打入浏览器 Bundle）；严禁向根目录 `package.json` 或 `skills/agy-orch/` 引入任何第三方运行时依赖。
-   - 禁止移除或破坏 `sidecars/agy_orch_panel/web/index.html` 中供宿主桥接与测试校验的 `/model-picker.js` 与 `/role-form.js` 脚本标签。
+   - 禁止移除或破坏 `sidecars/agy_orch_panel/web/index.html` 中供 Sidecar 面板表单与测试校验的 `/model-picker.js` 与 `/role-form.js` 脚本标签。
    - 前端接口调用统一使用 `window.sidecar.fetch`（或封装后的 `apiJson`）并走同源 API，不直接硬编码宿主私有 IPC。
 
 ---
