@@ -244,6 +244,7 @@ export interface RunSummary {
   goalTitle?: string;
   taskScope?: string;
   groupProgress?: { completed: number; total: number };
+  parentReportCursor?: string;
   command: string;
   backend: string;
   model?: string;
@@ -296,6 +297,9 @@ export interface ParentReportSelection {
   reportName: string;
   summary: string;
   cwd: string;
+  completedCount?: number;
+  totalCount?: number;
+  reportCursor?: string;
 }
 
 export interface RunDetail extends RunSummary {

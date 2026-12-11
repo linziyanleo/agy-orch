@@ -13,7 +13,7 @@ import { discoverBackends } from "../../skills/agy-orch/scripts/runtime/config.t
 import { reportSources } from "../../skills/agy-orch/scripts/runtime/report-sources.ts";
 import { resolveAcpLaunch } from "./acp-client.mjs";
 import { ArchiveStore } from "./archive-store.mjs";
-import { readLocalText, readParentActivity } from "./parent-activity.mjs";
+import { getParentActivityCursor, readLocalText, readParentActivity } from "./parent-activity.mjs";
 import { MAX_EVENT_LINE_BYTES, readRunEventPage } from "./run-event-page.mjs";
 import {
   computeFindingCounts,
@@ -44,6 +44,7 @@ const execFileAsync = promisify(execFile);
 const MAX_CACHED_EVENTS = 1500;
 const MAX_DIFF_CHARS = 120_000;
 const SCAN_THROTTLE_MS = 250;
+const PARENT_CURSOR_THROTTLE_MS = 1000;
 
 export function normalizeWorkspaceUris(raw) {
   const list = Array.isArray(raw)
@@ -311,11 +312,24 @@ export class RunStore {
   #runFileCache = new Map(); // filename -> { dev, ino, mtimeMs, size, record }
   #descriptionCache = new WeakMap(); // keyed by the cached run record
   #eventLogCache = new Map(); // runId -> { path, dev, ino, offset, remainder: Buffer, seq, items: [], truncated }
+  #parentCursorCache = new Map(); // conversationId -> { at, cursor }
   #lastScanAt = 0;
   #cachedRuns = [];
   #changeListeners = new Set();
   #archiveStore;
   #lastProjectLookup;
+
+  #getParentCursor(conversationId, force = false) {
+    if (!conversationId) return "";
+    const now = Date.now();
+    const cached = this.#parentCursorCache.get(conversationId);
+    if (!force && cached && now - cached.at < PARENT_CURSOR_THROTTLE_MS) {
+      return cached.cursor;
+    }
+    const cursor = getParentActivityCursor(conversationId);
+    this.#parentCursorCache.set(conversationId, { at: now, cursor });
+    return cursor;
+  }
 
   #lookupHostContext(conversationId, roots) {
     const dataDir = process.env.ANTIGRAVITY_APP_DATA_DIR;
@@ -760,13 +774,16 @@ export class RunStore {
     for (const item of matched) {
       const group = progress.get(item.conversationId);
       if (group) item.groupProgress = { completed: group.completed, total: group.tasks.size };
+      if (item.conversationId) {
+        item.parentReportCursor = this.#getParentCursor(item.conversationId, force);
+      }
     }
 
     const digestInput = [
       this.#archiveStore.getVersion(),
       ...matched.map(
         (r) =>
-          `${r.runId}:${r.archived ? 1 : 0}:${r.executionStatus}:${r.acceptanceStatus}:${r.freshnessStatus}:${r.findingCounts?.unresolvedBlocking ?? 0}:${r.liveActivity?.eventCount ?? 0}:${r.linkedThreadId ?? ""}:${r.groupProgress?.completed}/${r.groupProgress?.total}`
+          `${r.runId}:${r.archived ? 1 : 0}:${r.executionStatus}:${r.acceptanceStatus}:${r.freshnessStatus}:${r.findingCounts?.unresolvedBlocking ?? 0}:${r.liveActivity?.eventCount ?? 0}:${r.linkedThreadId ?? ""}:${r.groupProgress?.completed}/${r.groupProgress?.total}:${r.parentReportCursor ?? ""}`
       ),
     ].join("|");
     const cursor = crypto.createHash("sha256").update(digestInput).digest("hex").slice(0, 16);
@@ -788,7 +805,10 @@ export class RunStore {
   getStateCursor(linkedThreadsByRunId = null) {
     const all = this.#scanAllRuns();
     const parts = [String(this.#archiveStore.getVersion())];
-    for (const run of all) {
+    const parentIds = [];
+    const seenParents = new Set();
+    for (let i = 0; i < all.length; i++) {
+      const run = all[i];
       const cached = this.#runFileCache.get(`${run.run_id}.json`);
       const runningAt =
         run.execution_status === "running"
@@ -797,6 +817,13 @@ export class RunStore {
       parts.push(
         `${run.run_id}:${cached?.mtimeMs ?? 0}:${cached?.size ?? 0}:${linkedThreadsByRunId?.get(run.run_id) ?? ""}:${runningAt}`,
       );
+      if (i < 50 && run.conversation_id && parentIds.length < 15 && !seenParents.has(run.conversation_id)) {
+        seenParents.add(run.conversation_id);
+        parentIds.push(run.conversation_id);
+      }
+    }
+    for (const convId of parentIds) {
+      parts.push(`parent:${convId}:${this.#getParentCursor(convId)}`);
     }
     return crypto.createHash("sha256").update(parts.join("|")).digest("hex").slice(0, 16);
   }

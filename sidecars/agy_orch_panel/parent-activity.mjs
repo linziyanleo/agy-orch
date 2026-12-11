@@ -101,15 +101,40 @@ function watcherTimeline(dir, parentId) {
   return timeline.sort((a, b) => (a.timestamp || "").localeCompare(b.timestamp || ""));
 }
 
+function isCandidateReportName(name) {
+  return (
+    typeof name === "string" &&
+    !/[/\\\x00-\x1f]/u.test(name) &&
+    !name.startsWith(".") &&
+    name.endsWith(".md") &&
+    !/^(?:task|implementation_plan)\.md$/i.test(name)
+  );
+}
+
 function reportMetadata(dir, name) {
-  if (typeof name !== "string" || /[/\\\x00-\x1f]/u.test(name) || name.startsWith(".") ||
-      !name.endsWith(".md") || /^(?:task|implementation_plan)\.md$/i.test(name)) return null;
+  if (!isCandidateReportName(name)) return null;
   const file = path.join(dir, name);
   const st = localStat(file);
   if (!st?.isFile() || st.size > REPORT_LIMIT) return null;
   const meta = metadata(file + ".metadata.json");
   if (meta?.userFacing !== true) return null;
   return { name, summary: typeof meta.summary === "string" ? meta.summary.slice(0, 280) : "" };
+}
+
+export function getParentActivityCursor(conversationId, home, appDataDir) {
+  const dir = findSession(conversationId, home, appDataDir);
+  if (!dir) return "";
+  const entries = [];
+  for (const name of filesIn(dir).filter(isCandidateReportName).sort()) {
+    const file = path.join(dir, name);
+    const st = localStat(file);
+    if (!st?.isFile() || st.size > REPORT_LIMIT) continue;
+    const metaSt = localStat(file + ".metadata.json");
+    const metaMtime = metaSt?.isFile() ? Math.floor(metaSt.mtimeMs) : 0;
+    const metaSize = metaSt?.isFile() ? metaSt.size : 0;
+    entries.push(`${name}:${Math.floor(st.mtimeMs)}:${st.size}:${metaMtime}:${metaSize}`);
+  }
+  return entries.join(",");
 }
 
 export function readParentActivity(conversationId, reportName = null, home, appDataDir) {
@@ -121,7 +146,7 @@ export function readParentActivity(conversationId, reportName = null, home, appD
     return text === null ? null : { name: reportName, path: filePath, text };
   }
   if (!dir) return { reports: [], timeline: [] };
-  const reports = filesIn(dir).filter(name => name.endsWith(".md"))
+  const reports = filesIn(dir).filter(isCandidateReportName)
     .map(name => reportMetadata(dir, name)).filter(Boolean);
   return { reports, timeline: watcherTimeline(dir, conversationId) };
 }

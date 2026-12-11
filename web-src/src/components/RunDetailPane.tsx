@@ -7,6 +7,7 @@ import {
   CleanIcon,
   CommandLineIcon,
   File02Icon,
+  GitBranchIcon,
   HistoryIcon,
   Layers01Icon,
   LinkSquare02Icon,
@@ -259,11 +260,16 @@ export function RunDetailPane({
     run.parsedOutput?.kind === "custom" ? JSON.stringify(run.parsedOutput.data, null, 2) : "";
   const humanPrimary = Boolean((!run.goalTitle || run.goalTitle === run.taskId) && run.taskScope);
   const displayTitle = humanPrimary ? run.taskScope! : (run.goalTitle || run.taskId);
+  const showTaskIdChip = Boolean(run.taskId && displayTitle !== run.taskId);
+  const startedTime = new Date(run.startedAt).toLocaleTimeString(lang, {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* Detail Header */}
-      <div className="flex shrink-0 flex-col gap-2.5 border-b border-[var(--lg-border)] px-4 py-3">
+      <div className="flex shrink-0 flex-col gap-2 border-b border-[var(--lg-border)] px-4 py-3">
         <div className="flex items-center gap-2">
           {isNarrow && (
             <GlassButton
@@ -283,23 +289,34 @@ export function RunDetailPane({
           >
             {displayTitle}
           </h1>
-          {humanPrimary && (
+          {showTaskIdChip && (
             <code className="shrink-0 rounded-md border border-[var(--lg-border)] bg-[var(--lg-muted)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--lg-muted-fg)]">
               {run.taskId}
             </code>
           )}
         </div>
-        {!humanPrimary && run.taskScope && (
-          <p className="break-words text-[12px] text-[var(--lg-muted-fg)]">{run.taskScope}</p>
+        {!humanPrimary && run.taskScope && run.taskScope !== displayTitle && (
+          <p className="m-0 line-clamp-2 break-words text-[12px] text-[var(--lg-muted-fg)]">{run.taskScope}</p>
         )}
 
-        <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
-          <span
-            title={run.command}
-            className="inline-flex items-center rounded-full border border-[var(--lg-primary)]/30 bg-[var(--lg-primary)]/10 px-2.5 py-0.5 font-medium text-[var(--lg-primary)]"
-          >
-            {getCommandLabel(run.command, tr)}
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-[var(--lg-muted-fg)]">
+          <span title={run.command}>{getCommandLabel(run.command, tr)}</span>
+          <span aria-hidden="true">·</span>
+          <span className="inline-flex items-center gap-1 font-mono text-[11.5px] text-[var(--lg-fg)]">
+            <BackendLogo backend={run.backend || "codex"} className="size-3.5" />
+            <span>
+              {run.backend}
+              {run.model ? ` (${run.model})` : ""}
+            </span>
           </span>
+          <span aria-hidden="true">·</span>
+          <time
+            dateTime={run.startedAt}
+            title={new Date(run.startedAt).toLocaleString(lang)}
+            className="font-mono text-[11.5px] tabular-nums"
+          >
+            {startedTime}
+          </time>
 
           {rounds.length > 1 ? (
             <GlassFilterDropdown
@@ -320,22 +337,29 @@ export function RunDetailPane({
             </span>
           ) : null}
 
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--lg-border)] bg-[var(--lg-muted)] px-2 py-0.5 font-mono text-[11px] text-[var(--lg-fg)]">
-            <BackendLogo backend={run.backend || "codex"} className="size-3.5" />
-            <span>
-              {run.backend}
-              {run.model ? ` · ${run.model}` : ""}
+          {run.sandbox && run.sandbox !== "read-only" && (
+            <span
+              title={run.sandbox}
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--lg-border)] bg-[var(--lg-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--lg-fg)]"
+            >
+              <HugeiconsIcon icon={Shield01Icon} className="size-3" />
+              <span>{formatSandboxLabel(run.sandbox, tr)}</span>
             </span>
-          </span>
+          )}
 
-          <span className="inline-flex items-center gap-1.5 text-[var(--lg-muted-fg)]">
-            <HugeiconsIcon icon={Shield01Icon} className="size-3.5" />
-            <span title={run.sandbox}>{formatSandboxLabel(run.sandbox, tr)}</span>
-            <span>·</span>
-            <span>{new Date(run.startedAt).toLocaleString(lang)}</span>
-            <span>·</span>
-            <code className="font-mono text-[11px]">{run.runId}</code>
-          </span>
+          {run.worktreePath && (
+            <span
+              title={run.worktreePath}
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--lg-border)] bg-[var(--lg-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--lg-fg)]"
+            >
+              <HugeiconsIcon icon={GitBranchIcon} className="size-3" />
+              <span>{tr("badgeWorktree")}</span>
+            </span>
+          )}
+
+          {run.takeoverBlockedReason === "missing_directory" && (
+            <span>· {tr("runDirectoryGone")}</span>
+          )}
         </div>
 
         {/* Action Row: all `size="sm"` (32px), separated by `gap-2` (8px) */}
@@ -386,9 +410,6 @@ export function RunDetailPane({
             >
               {tr("takeoverRun")}
             </GlassButton>
-          )}
-          {run.takeoverBlockedReason === "missing_directory" && (
-            <small className="self-center text-[var(--lg-muted-fg)]">{tr("runDirectoryGone")}</small>
           )}
 
           <GlassButton
@@ -795,35 +816,30 @@ export function RunDetailPane({
         {/* OVERVIEW TAB */}
         {activeTab === "overview" && (
           <div className="flex flex-col gap-3">
-            {run.resultSources && (
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[11.5px]">
-                <span className="text-[var(--lg-muted-fg)]">{tr("resultSources")}</span>
-                {([
-                  ["resultRecord", run.resultSources.record],
-                  ["resultFile", run.resultSources.lastMessage],
-                  ["eventFile", run.resultSources.events],
-                ] as const).map(([label, file]) => file && (
-                  <button key={label} title={file} className="cursor-pointer text-[var(--lg-primary)] underline"
-                    onClick={() => openFileInHost(run.effectiveCwd, file)}>
-                    {tr(label)} · {file.split("/").pop()}
-                  </button>
-                ))}
-              </div>
-            )}
             <div className="rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface)] p-4">
               {outSummary && <RunReport key={run.runId} run={run} tr={tr} text={outSummary} />}
-              {customJson && <pre className="overflow-auto whitespace-pre-wrap break-words">{customJson}</pre>}
+              {customJson && (
+                <pre className="m-0 overflow-auto rounded-xl bg-[var(--lg-code)] p-3 font-mono text-[12px] whitespace-pre-wrap break-words">
+                  {customJson}
+                </pre>
+              )}
               {(run.parsedOutput?.kind === "delegate" || run.parsedOutput?.kind === "review") && (
-                <details className="mt-2 text-[12px]">
-                  <summary className="cursor-pointer">{tr("structuredResult")}</summary>
-                  <pre className="overflow-auto whitespace-pre-wrap break-words">{JSON.stringify(run.parsedOutput, null, 2)}</pre>
+                <details className="mt-3 text-[12px]">
+                  <summary className="cursor-pointer select-none font-medium text-[var(--lg-muted-fg)] hover:text-[var(--lg-fg)]">
+                    {tr("structuredResult")}
+                  </summary>
+                  <pre className="mt-2 max-h-80 overflow-auto rounded-xl bg-[var(--lg-code)] p-3 font-mono text-[11.5px] whitespace-pre-wrap break-words">
+                    {JSON.stringify(run.parsedOutput, null, 2)}
+                  </pre>
                 </details>
               )}
               {!run.parsedOutput && <span className="text-[12px] text-[var(--lg-muted-fg)]">{tr("noRunResult")}</span>}
             </div>
-            <details className="rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface)] p-4">
-              <summary className="cursor-pointer text-[12px]">{tr("subtabOverview")}</summary>
-              <dl className="m-0 grid grid-cols-[92px_minmax(0,1fr)] gap-x-3 gap-y-2 text-[12px]">
+            <details className="group rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface)] px-4 py-3">
+              <summary className="cursor-pointer select-none text-[12px] font-medium text-[var(--lg-muted-fg)] hover:text-[var(--lg-fg)]">
+                {tr("runMetaAndFiles")}
+              </summary>
+              <dl className="mt-3 mb-0 grid grid-cols-[92px_minmax(0,1fr)] gap-x-3 gap-y-2 text-[12px]">
                 <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvRunId")}</dt>
                 <dd className="m-0 font-mono break-all text-[var(--lg-fg)]">{run.runId}</dd>
                 <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvTaskId")}</dt>
@@ -857,6 +873,30 @@ export function RunDetailPane({
                   {formatAcceptanceStatus(run.acceptanceStatus, tr)} /{" "}
                   {formatFreshnessStatus(run.freshnessStatus, tr)}
                 </dd>
+                {run.resultSources && (
+                  <>
+                    <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("resultSources")}</dt>
+                    <dd className="m-0 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                      {([
+                        ["resultRecord", run.resultSources.record],
+                        ["resultFile", run.resultSources.lastMessage],
+                        ["eventFile", run.resultSources.events],
+                      ] as const).map(([label, file]) =>
+                        file ? (
+                          <button
+                            key={label}
+                            type="button"
+                            title={file}
+                            className="cursor-pointer font-mono text-[11.5px] text-[var(--lg-primary)] underline underline-offset-2"
+                            onClick={() => openFileInHost(run.effectiveCwd, file)}
+                          >
+                            {tr(label)} · {file.split("/").pop()}
+                          </button>
+                        ) : null,
+                      )}
+                    </dd>
+                  </>
+                )}
               </dl>
             </details>
           </div>

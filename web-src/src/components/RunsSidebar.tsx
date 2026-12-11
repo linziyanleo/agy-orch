@@ -796,8 +796,13 @@ function ParentRunGroup({
   const completed = progress?.completed ?? rows.filter((r) => r.executionStatus === "completed").length;
   const total = progress?.total ?? rows.length;
   const hasRunning = rows.some((r) => r.executionStatus === "running");
+  const parentReportCursor = rows[0]?.parentReportCursor || "";
 
-  const { activity } = useParentGroupActivity(rows[0].runId, `${completed}/${total}`, hasRunning);
+  const { activity } = useParentGroupActivity(
+    rows[0].runId,
+    `${completed}/${total}:${parentReportCursor}`,
+    hasRunning,
+  );
   const groupTitle = activity?.title || tr("parentTaskGroup", { id: parent.slice(0, 8) });
 
   const { sharedBackend, sharedCommand, sharedTime, commonPrefix } = useMemo(() => {
@@ -889,6 +894,9 @@ function ParentRunGroup({
                   reportName: report.name,
                   summary: report.summary,
                   cwd: rows[0].effectiveCwd || rows[0].cwd,
+                  completedCount: completed,
+                  totalCount: total,
+                  reportCursor: parentReportCursor,
                 })
               }
               tr={tr}
@@ -1019,7 +1027,7 @@ function RunRowCard({
     run.freshnessStatus === "stale_by_code_change" ||
     Boolean(run.boundaryViolation) ||
     Boolean(run.linkedThreadId) ||
-    run.takeoverBlockedReason === "missing_directory" ||
+    (!inGroup && run.takeoverBlockedReason === "missing_directory") ||
     (duplicates.get(titleText) || 0) > 1;
   const showSecondMetaLine = !inGroup || showCommand || showBackend || showExceptions;
 
@@ -1097,7 +1105,7 @@ function RunRowCard({
                   {tr("badgeTakenOver")}
                 </span>
               )}
-              {run.takeoverBlockedReason === "missing_directory" && (
+              {!inGroup && run.takeoverBlockedReason === "missing_directory" && (
                 <span className="rounded bg-[var(--lg-muted)] px-1 py-px text-[10px] text-[var(--lg-muted-fg)]">
                   {tr("badgeDirCleaned")}
                 </span>
@@ -1113,9 +1121,16 @@ function RunRowCard({
         </span>
         <span className="flex shrink-0 items-center gap-1">
           {inGroup ? (
-            <code className="hidden font-mono text-[10px] text-[var(--lg-muted-fg)] group-hover/swipe:mr-11 group-hover/swipe:inline">
-              {shortTaskId}
-            </code>
+            <>
+              {run.takeoverBlockedReason === "missing_directory" && (
+                <span className="rounded bg-[var(--lg-muted)] px-1.5 py-px text-[10px] text-[var(--lg-muted-fg)] transition-opacity duration-150 group-focus-within/swipe:opacity-0 group-hover/swipe:hidden">
+                  {tr("badgeDirCleaned")}
+                </span>
+              )}
+              <code className="hidden font-mono text-[10px] text-[var(--lg-muted-fg)] group-hover/swipe:mr-11 group-hover/swipe:inline">
+                {shortTaskId}
+              </code>
+            </>
           ) : (
             <time
               dateTime={run.startedAt}

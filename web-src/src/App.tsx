@@ -69,6 +69,10 @@ const DEFAULT_POLICIES = [
 function hardReloadPanel(bustKey?: string) {
   try {
     const url = new URL(window.location.href);
+    const convId = getSidecar().conversationId || "";
+    if (convId && !url.searchParams.get("conversationId")) {
+      url.searchParams.set("conversationId", convId);
+    }
     url.searchParams.set("_r", bustKey || String(Date.now()));
     window.location.replace(url.toString());
   } catch {
@@ -169,11 +173,21 @@ export function App() {
   }, []);
 
   // Responsive viewport dimensions
+  const pollTickRef = useRef<((force?: boolean) => Promise<void>) | null>(null);
+  const prevWidthRef = useRef(typeof window !== "undefined" ? window.innerWidth : 1024);
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth : 1024,
   );
   useEffect(() => {
-    const onResize = () => setViewportWidth(window.innerWidth);
+    const onResize = () => {
+      const nextWidth = window.innerWidth;
+      const wasCollapsed = prevWidthRef.current <= 0;
+      prevWidthRef.current = nextWidth;
+      setViewportWidth(nextWidth);
+      if (wasCollapsed && nextWidth > 0) {
+        void pollTickRef.current?.(true);
+      }
+    };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
@@ -570,6 +584,7 @@ export function App() {
   const pollTick = useCallback(async (force = false) => {
     if (pollInFlightRef.current || latestRef.current.hotUpdating) return;
     pollInFlightRef.current = true;
+    let latestSum: SummaryData | null = null;
     try {
       const cur = latestRef.current;
       const summaryQs = new URLSearchParams({
@@ -577,6 +592,7 @@ export function App() {
         workspaceUris: cur.workspaceUris.join(","),
       });
       const sum = await apiJson<SummaryData>(`/api/summary?${summaryQs.toString()}`);
+      latestSum = sum;
       setSummary(sum);
 
       if (initialBootIdRef.current && sum.bootId && sum.bootId !== initialBootIdRef.current) {
@@ -627,11 +643,15 @@ export function App() {
       const active =
         cur.selectedRunDetail?.executionStatus === "running" ||
         cur.selectedThreadDetail?.status === "running" ||
-        cur.selectedThreadDetail?.status === "waiting_approval";
+        cur.selectedThreadDetail?.status === "waiting_approval" ||
+        (latestSum?.runningSkillRunsCount || 0) > 0 ||
+        (latestSum?.runningCodexTurnsCount || 0) > 0 ||
+        cur.runs.some((r) => r.executionStatus === "running");
       const delay = document.hidden ? 15_000 : active ? 650 : 2800;
       pollTimerRef.current = window.setTimeout(() => void pollTick(), delay);
     }
   }, [refreshRunsList, refreshThreadsList, refreshSelectedRunDetail, refreshSelectedThreadDetail]);
+  pollTickRef.current = pollTick;
 
   // Boot effect
   useEffect(() => {
@@ -662,13 +682,18 @@ export function App() {
     })();
 
     const onVis = () => {
-      if (!document.hidden) void pollTick();
+      if (!document.hidden) void pollTick(true);
+    };
+    const onFocus = () => {
+      if (!document.hidden) void pollTick(true);
     };
     document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("focus", onFocus);
 
     return () => {
       unsub?.();
       document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("focus", onFocus);
       if (pollTimerRef.current !== null) window.clearTimeout(pollTimerRef.current);
     };
   }, [sidecar, loadCapabilities, pollTick]);

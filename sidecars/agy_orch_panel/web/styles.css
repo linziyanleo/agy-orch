@@ -829,6 +829,13 @@
     box-sizing: content-box;
   }
 
+  .line-clamp-2 {
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    display: -webkit-box;
+    overflow: hidden;
+  }
+
   .\!flex {
     display: flex !important;
   }
@@ -1108,6 +1115,10 @@
 
   .max-h-72 {
     max-height: calc(var(--spacing) * 72);
+  }
+
+  .max-h-80 {
+    max-height: calc(var(--spacing) * 80);
   }
 
   .max-h-\[210px\] {
@@ -4077,6 +4088,10 @@
 
     :is(:where(.group\/swipe):hover .group-hover\/swipe\:mr-11) {
       margin-right: calc(var(--spacing) * 11);
+    }
+
+    :is(:where(.group\/swipe):hover .group-hover\/swipe\:hidden) {
+      display: none;
     }
 
     :is(:where(.group\/swipe):hover .group-hover\/swipe\:inline) {

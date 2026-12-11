@@ -153,7 +153,7 @@ export function ParentReportPane({
     return () => {
       cancelled = true;
     };
-  }, [selection.runId, selection.reportName]);
+  }, [selection.runId, selection.reportName, selection.reportCursor]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -194,8 +194,18 @@ export function ParentReportPane({
           </GlassButton>
         </div>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-[var(--lg-muted-fg)]">
-          <code className="font-mono break-all text-[11px]">{selection.reportName}</code>
-          {selection.summary && <span>· {selection.summary}</span>}
+          <code className="rounded-md border border-[var(--lg-border)] bg-[var(--lg-muted)] px-1.5 py-0.5 font-mono text-[11px] break-all">
+            {selection.reportName}
+          </code>
+          {selection.totalCount ? (
+            <span>
+              ·{" "}
+              {tr("groupDoneBadge", {
+                completed: selection.completedCount ?? 0,
+                total: selection.totalCount,
+              })}
+            </span>
+          ) : null}
         </div>
       </div>
 

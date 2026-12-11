@@ -165,3 +165,79 @@ test("readParentActivity honors ANTIGRAVITY_APP_DATA_DIR and returns file path f
     text: "# Summary Report\n\nBody text.\n",
   });
 });
+
+test("runsStateCursor and parentReportCursor stay stable when idle and update when a user-facing report changes", (t) => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-parent-cursor-"));
+  const stateDir = path.join(tempRoot, "state");
+  const appData = path.join(tempRoot, "appdata");
+  const runsDir = path.join(stateDir, "runs");
+  const conversation = randomUUID();
+  const brainDir = path.join(appData, "brain", conversation);
+  const prevState = process.env.AGY_ORCH_STATE_DIR;
+  const prevAppData = process.env.ANTIGRAVITY_APP_DATA_DIR;
+  process.env.AGY_ORCH_STATE_DIR = stateDir;
+  process.env.ANTIGRAVITY_APP_DATA_DIR = appData;
+  t.mock.method(os, "homedir", () => path.join(tempRoot, "empty-home"));
+  t.after(() => {
+    if (prevState === undefined) delete process.env.AGY_ORCH_STATE_DIR;
+    else process.env.AGY_ORCH_STATE_DIR = prevState;
+    if (prevAppData === undefined) delete process.env.ANTIGRAVITY_APP_DATA_DIR;
+    else process.env.ANTIGRAVITY_APP_DATA_DIR = prevAppData;
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  fs.mkdirSync(brainDir, { recursive: true });
+  writeJson(path.join(runsDir, "run-complete.json"), {
+    run_id: "run-complete",
+    task_id: "shard-a",
+    conversation_id: conversation,
+    command: "dispatch",
+    backend: "codex",
+    cwd: tempRoot,
+    effective_cwd: tempRoot,
+    started_at: "2026-12-11T04:00:00.000Z",
+    execution_status: "completed",
+  });
+
+  const panel = createPanelServer({ port: 0, isStandalone: true });
+  t.after(() => panel.close());
+  const initialCursor = panel.runStore.getStateCursor();
+  assert.equal(panel.runStore.getStateCursor(), initialCursor);
+
+  const initialList = panel.runStore.listRuns({
+    scope: "conversation",
+    conversationId: conversation,
+    force: true,
+  });
+  assert.equal(initialList.runs[0]?.parentReportCursor, "");
+
+  // Write a user-facing report after all child tasks have already completed.
+  const reportFile = path.join(brainDir, "final-summary.md");
+  const metaFile = reportFile + ".metadata.json";
+  fs.writeFileSync(reportFile, "# Final Summary\nInitial draft\n");
+  writeJson(metaFile, { userFacing: true, summary: "Final draft" });
+
+  // Forced refresh (or advancing past the 1s throttle) picks up the new report in both cursors.
+  const afterCreateList = panel.runStore.listRuns({
+    scope: "conversation",
+    conversationId: conversation,
+    force: true,
+  });
+  const afterCreateCursor = panel.runStore.getStateCursor();
+  assert.notEqual(afterCreateCursor, initialCursor);
+  assert.ok(afterCreateList.runs[0]?.parentReportCursor);
+  assert.equal(panel.runStore.getStateCursor(), afterCreateCursor);
+
+  // Updating the report file bumps mtime/size and changes both parentReportCursor and stateCursor.
+  fs.writeFileSync(reportFile, "# Final Summary\nUpdated content with much longer body\n");
+  const updatedTime = new Date(Date.now() + 5000);
+  fs.utimesSync(reportFile, updatedTime, updatedTime);
+  const afterUpdateList = panel.runStore.listRuns({
+    scope: "conversation",
+    conversationId: conversation,
+    force: true,
+  });
+  const afterUpdateCursor = panel.runStore.getStateCursor();
+  assert.notEqual(afterUpdateList.runs[0]?.parentReportCursor, afterCreateList.runs[0]?.parentReportCursor);
+  assert.notEqual(afterUpdateCursor, afterCreateCursor);
+});
