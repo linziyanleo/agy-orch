@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0 - 2026-12-11
+
+- Remove host System Settings → Models card DOM injection (`settings-bridge.mjs` / `settings-inject.js`); keep all role, agent, and hot-update settings inside native Sidecar Orch Console and `scripts/install.mjs`.
+- Honestly disclose lightweight read-only CDP diagnostics (`DevToolsActivePort` `/json/list` probe in `install.mjs doctor/status`) across `README.md`, `README.zh-CN.md`, and `SECURITY.md`, with automated disclosure regression tests.
+- Document Antigravity minimum compatible versions (`>= 2.34.0` Stable, `>= 2.37.0` recommended; Insiders `>= 20261101000000`) and lower Node.js engine threshold from `>= 24.0.0` to `>= 22.18.0` (Node 24 LTS recommended) with Node `[22, 24]` CI matrix and `doctor` compatibility output.
+- Add Liquid Glass On/Off toggle in Orch Console Settings with flat component rendering and CSS `mask-image` alpha-tinted monochrome line icons, plus redrawn transparent monochrome line-art logo (`assets/logo-mono.svg`) compatible with monochrome icon themes.
+- Add GitHub Release CI/CD packaging (`scripts/release-pack.mjs`, `.github/workflows/release.yml`), `latest.json` + SHA-256 verified hot-update with atomic backup/rollback, release versioning specification (`docs/RELEASE-VERSIONING.md`), and one-sentence README install prompt.
+- Fix initial "Tasks → Current Conversation" (`scope="conversation"`) failing to detect existing conversation runs on first entry by keeping `conversationId`/`workspaceUris` synced live, queuing forced polls, guarding out-of-order responses, and removing 30s empty host-context negative caching.
+
 ## 0.1.0 - 2026-11-25
 
 - Initial release of `agy-orch` skill and zero-dependency Node 24 TypeScript runtime.
