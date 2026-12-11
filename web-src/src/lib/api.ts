@@ -1,29 +1,30 @@
 import type { SidecarBridge } from "@/types";
 
+const FALLBACK_SIDECAR: SidecarBridge = {
+  conversationId: "",
+  isStandalone: true,
+  fetch: (u, o) => fetch(u, o),
+  getWorkspaceUris: async () => [],
+  onWorkspaceChange: () => () => {},
+  agent: {
+    sendMessage: async (msg) => {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(msg);
+      }
+      return { ok: true, copied: true };
+    },
+  },
+  ui: {
+    toggleAuxPane: () => {},
+    setTabTitle: (title) => {
+      document.title = title || "Orch Console";
+    },
+  },
+};
+
 export function getSidecar(): SidecarBridge {
   const existing = (window as { sidecar?: SidecarBridge }).sidecar;
-  if (existing) return existing;
-  return {
-    conversationId: "",
-    isStandalone: true,
-    fetch: (u, o) => fetch(u, o),
-    getWorkspaceUris: async () => [],
-    onWorkspaceChange: () => () => {},
-    agent: {
-      sendMessage: async (msg) => {
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(msg);
-        }
-        return { ok: true, copied: true };
-      },
-    },
-    ui: {
-      toggleAuxPane: () => {},
-      setTabTitle: (title) => {
-        document.title = title || "Orch Console";
-      },
-    },
-  };
+  return existing || FALLBACK_SIDECAR;
 }
 
 export async function apiJson<T = unknown>(url: string, options: RequestInit = {}): Promise<T> {

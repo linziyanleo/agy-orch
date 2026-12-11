@@ -787,9 +787,17 @@ function ParentRunGroup({
   onRestoreRun: (runId: string) => void;
   tr: (key: string, vars?: Record<string, unknown>) => string;
 }) {
+  const isCurrentConversation = rows.some((r) => r.matchSource === "conversation");
   const [open, setOpen] = useState(() =>
-    rows.some((r) => r.matchSource === "conversation" || r.executionStatus === "running"),
+    isCurrentConversation || rows.some((r) => r.executionStatus === "running"),
   );
+  const prevCurrentConversationRef = useRef(isCurrentConversation);
+  useEffect(() => {
+    if (isCurrentConversation && !prevCurrentConversationRef.current) {
+      setOpen(true);
+    }
+    prevCurrentConversationRef.current = isCurrentConversation;
+  }, [isCurrentConversation]);
   const expanded = forceExpand || open;
 
   const progress = rows[0]?.groupProgress;

@@ -18,6 +18,8 @@ export interface SidecarBridge {
   conversationId: string;
   isStandalone?: boolean;
   fetch?: (url: string, options?: RequestInit) => Promise<Response>;
+  getConversationId?: () => string | Promise<string>;
+  onConversationChange?: (cb: (next: string | { conversationId?: string | null } | null) => void) => () => void;
   getWorkspaceUris?: () => Promise<string[]>;
   onWorkspaceChange?: (cb: (uris: string[]) => void) => () => void;
   agent?: {

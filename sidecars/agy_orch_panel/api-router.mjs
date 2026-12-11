@@ -623,17 +623,20 @@ export function createApiHandler({
       }
 
       if (pathname === "/api/summary" && method === "GET") {
-        const conversationId = url.searchParams.get("conversationId") || defaultConversationId || "";
+        const conversationId = (url.searchParams.get("conversationId") || "").trim() || defaultConversationId || "";
         const workspaceUris = url.searchParams.get("workspaceUris") || "";
+        const projectId = url.searchParams.get("projectId") || hostProject(conversationId);
         const sinceCursor = url.searchParams.get("sinceCursor") || "";
         const waitMs = Math.min(12_000, Math.max(0, Number(url.searchParams.get("waitMs")) || 0));
+        const force = url.searchParams.get("force") === "1" || url.searchParams.get("force") === "true";
 
-        const buildSummary = () => {
+        const buildSummary = (forceScan = false) => {
           const runSummary = runStore.getSummaryCounts({
             conversationId,
-            projectId: url.searchParams.get("projectId") || hostProject(conversationId),
+            projectId,
             workspaceUris,
             linkedThreadsByRunId: codexSupervisor.linkedThreadsByRunId,
+            force: forceScan,
           });
           const codexSummary = codexSupervisor.getSummaryCounts();
           const acpSummary = acpSupervisor
@@ -645,7 +648,12 @@ export function createApiHandler({
             runningCodexTurnsCount: codexSummary.runningCodexTurnsCount + acpSummary.runningTurnsCount,
             unresolvedBlockingFindingsCount: runSummary.unresolvedBlockingFindingsCount,
             staleReviewsCount: runSummary.staleReviewsCount,
-            runsStateCursor: runStore.getStateCursor(codexSupervisor.linkedThreadsByRunId),
+            runsStateCursor: runStore.getStateCursor(codexSupervisor.linkedThreadsByRunId, {
+              conversationId,
+              projectId,
+              workspaceUris,
+              force: forceScan,
+            }),
             cursor: `${runSummary.runsCursor}:${codexSupervisor.cursor}:${acpSupervisor?.cursor || 0}`,
             bootId,
             assetVersion: getAssetVersion(),
@@ -653,7 +661,7 @@ export function createApiHandler({
           };
         };
 
-        let summary = buildSummary();
+        let summary = buildSummary(force);
         if (waitMs > 0 && sinceCursor && summary.cursor === sinceCursor) {
           const prevCodexCursor = codexSupervisor.cursor;
           const prevAcpCursor = acpSupervisor?.cursor || 0;
@@ -662,7 +670,7 @@ export function createApiHandler({
             codexSupervisor.waitForChange(prevCodexCursor, cap),
             ...(acpSupervisor ? [acpSupervisor.waitForChange(prevAcpCursor, cap)] : []),
           ]);
-          summary = buildSummary();
+          summary = buildSummary(false);
         }
         sendJson(res, 200, summary);
         return true;
@@ -766,12 +774,13 @@ export function createApiHandler({
       // --- Phase 1: Skill Runs ---
       if (pathname === "/api/runs" && method === "GET") {
         const scope = url.searchParams.get("scope") || "workspace";
-        const conversationId = url.searchParams.get("conversationId") || defaultConversationId || "";
+        const conversationId = (url.searchParams.get("conversationId") || "").trim() || defaultConversationId || "";
         const workspaceUris = url.searchParams.get("workspaceUris") || "";
         const command = url.searchParams.get("command") || "";
         const status = url.searchParams.get("status") || "";
         const archived = url.searchParams.get("archived") || "active";
         const limit = Number(url.searchParams.get("limit")) || 50;
+        const force = url.searchParams.get("force") === "1" || url.searchParams.get("force") === "true";
         const result = runStore.listRuns({
           scope,
           conversationId,
@@ -782,6 +791,7 @@ export function createApiHandler({
           archived,
           limit,
           linkedThreadsByRunId: codexSupervisor.linkedThreadsByRunId,
+          force,
         });
         sendJson(res, 200, result);
         return true;
@@ -897,7 +907,9 @@ export function createApiHandler({
       if (pathname === "/api/runs/clean-stale" && method === "POST") {
         const body = await readJsonBody(req);
         const scope = typeof body?.scope === "string" && body.scope ? body.scope : "workspace";
-        const conversationId = typeof body?.conversationId === "string" ? body.conversationId : defaultConversationId || "";
+        const conversationId = typeof body?.conversationId === "string" && body.conversationId.trim()
+          ? body.conversationId.trim()
+          : defaultConversationId || "";
         const workspaceUris = body?.workspaceUris ?? "";
         const out = runStore.cleanStaleReviews({
           scope,
@@ -914,7 +926,7 @@ export function createApiHandler({
       if (runMatch) {
         const runId = decodeURIComponent(runMatch[1]);
         const sub = runMatch[2] || "";
-        const conversationId = url.searchParams.get("conversationId") || defaultConversationId || "";
+        const conversationId = (url.searchParams.get("conversationId") || "").trim() || defaultConversationId || "";
         const workspaceUris = url.searchParams.get("workspaceUris") || "";
         const ctx = {
           conversationId,
