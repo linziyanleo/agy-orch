@@ -11,7 +11,11 @@
     "resume": true,
     "output_schema": false,
     "worktree": true,
-    "image": false
+    "image": false,
+    "acp": true
+  },
+  "acp": {
+    "args": ["--acp"]
   },
   "defaults": {
     "timeout_sec": 1800

@@ -31,6 +31,7 @@ export interface BackendExecOptions {
   effectiveCwd: string;
   prompt: string;
   images?: string[];
+  computerUse?: boolean;
   schemaPath: string;
   customOutputSchema?: Record<string, unknown> | null;
   lastMessagePath: string;
@@ -63,6 +64,7 @@ export function buildBackendArgs(opts: {
   effectiveCwd: string;
   prompt: string;
   images?: string[];
+  computerUse?: boolean;
   schemaPath: string;
   customOutputSchema?: Record<string, unknown> | null;
   lastMessagePath: string;
@@ -119,6 +121,12 @@ export function buildBackendArgs(opts: {
     }
   };
 
+  const pushComputerUse = () => {
+    if (opts.computerUse && profile.capabilities.computer_use && opts.backend.name === "codex") {
+      args.push("--enable", "computer_use");
+    }
+  };
+
   const pushPrompt = () => {
     if (profile.exec.prompt_mode === "stdin-dash") {
       args.push("-");
@@ -147,6 +155,7 @@ export function buildBackendArgs(opts: {
     if (!preFlags.has(profile.exec.cwd_flag ?? "")) pushCwd();
     if (!preFlags.has(profile.exec.sandbox_flag ?? "")) pushSandbox();
     pushModelAndEffort();
+    pushComputerUse();
     pushImages();
     pushSchemaAndLast();
     args.push(opts.resumeSessionId!);
@@ -158,6 +167,7 @@ export function buildBackendArgs(opts: {
   pushCwd();
   pushSandbox();
   pushModelAndEffort();
+  pushComputerUse();
   pushImages();
   pushSchemaAndLast();
 
@@ -295,6 +305,7 @@ export async function executeBackend(opts: BackendExecOptions): Promise<BackendE
     effectiveCwd: opts.effectiveCwd,
     prompt: opts.prompt,
     images: opts.images,
+    computerUse: opts.computerUse,
     schemaPath: opts.schemaPath,
     lastMessagePath: opts.lastMessagePath,
     resumeSessionId: opts.resumeSessionId,

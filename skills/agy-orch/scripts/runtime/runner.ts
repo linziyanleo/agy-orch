@@ -71,6 +71,8 @@ export interface StartRunOptions {
   resume?: boolean;
   worktree?: boolean;
   background?: boolean;
+  computer_use?: boolean;
+  images?: string[];
   reuse_worktree_path?: string | null;
   steer_context?: {
     previous_run_id: string;
@@ -330,6 +332,8 @@ interface PreparedRunContext {
   customOutputSchema: Record<string, unknown> | null;
   backendDiscovered: NonNullable<ReturnType<typeof resolveRunSettings>["backend_profile"]>;
   lockAcquired: boolean;
+  computerUse: boolean;
+  images: string[];
 }
 
 function resolveExecutionSettings(input: ResolveRunInput) {
@@ -469,6 +473,7 @@ function prepareRun(opts: StartRunOptions, settings?: ResolvedRunSettings):
   }
 
   let normalizedPacket: HandoffPacket | null = null;
+  let resolvedImages: string[] = [];
   if (packet) {
     const imageCheck = resolvePacketImages(packet.images, baseCwd);
     if (!imageCheck.ok) {
@@ -489,7 +494,22 @@ function prepareRun(opts: StartRunOptions, settings?: ResolvedRunSettings):
         };
       }
     }
+    resolvedImages = imageCheck.images;
     normalizedPacket = imageCheck.images.length > 0 ? { ...packet, images: imageCheck.images } : packet;
+  } else if (opts.images && opts.images.length > 0) {
+    const imageCheck = resolvePacketImages(opts.images, baseCwd);
+    if (!imageCheck.ok) {
+      return {
+        ok: false,
+        error: makeErrorResult("invalid_parameter", imageCheck.error),
+      };
+    }
+    if (imageCheck.images.length > 0) {
+      const profile = resolved.backend_profile.profile;
+      if (profile.capabilities.image && profile.exec.image_flag) {
+        resolvedImages = imageCheck.images;
+      }
+    }
   }
 
   if (opts.resume && !opts.task_id) {
@@ -788,12 +808,14 @@ function prepareRun(opts: StartRunOptions, settings?: ResolvedRunSettings):
       customOutputSchema,
       backendDiscovered: resolved.backend_profile,
       lockAcquired,
+      computerUse: Boolean(opts.computer_use || normalizedPacket?.computer_use),
+      images: resolvedImages,
     },
   };
 }
 
 async function finishRunContext(ctx: PreparedRunContext): Promise<RunRecord> {
-  const { run, task, packet, prompt, schemaPath, customOutputSchema, backendDiscovered, lockAcquired } = ctx;
+  const { run, task, packet, prompt, schemaPath, customOutputSchema, backendDiscovered, lockAcquired, computerUse, images } = ctx;
   let cancelledByCaller = false;
 
   try {
@@ -805,7 +827,8 @@ async function finishRunContext(ctx: PreparedRunContext): Promise<RunRecord> {
       sandbox: run.sandbox,
       effectiveCwd: run.effective_cwd,
       prompt,
-      images: packet?.images,
+      images: images.length > 0 ? images : packet?.images,
+      computerUse,
       schemaPath,
       customOutputSchema,
       lastMessagePath: run.last_message_path,
@@ -998,6 +1021,8 @@ export async function runExecutionCommand(opts: StartRunOptions, settings?: Reso
       packet: ctx.packet,
       prompt: ctx.prompt,
       lockAcquired: ctx.lockAcquired,
+      computerUse: ctx.computerUse,
+      images: ctx.images,
     };
     const metaPath = path.join(getRunsDir(), `${ctx.run.run_id}.worker.json`);
     const readyPath = path.join(getRunsDir(), `${ctx.run.run_id}.ready`);
@@ -1052,6 +1077,8 @@ export async function runDetachedWorker(runId: string, awaitReady = false): Prom
     packet: HandoffPacket | null;
     prompt: string;
     lockAcquired: boolean;
+    computerUse?: boolean;
+    images?: string[];
   };
   if (run.execution_status === "cancelled") {
     if (meta.lockAcquired) releaseWriterLock(run.effective_cwd, run.run_id);
@@ -1074,6 +1101,8 @@ export async function runDetachedWorker(runId: string, awaitReady = false): Prom
     customOutputSchema: meta.customOutputSchema ?? null,
     backendDiscovered: backend,
     lockAcquired: meta.lockAcquired,
+    computerUse: Boolean(meta.computerUse || meta.packet?.computer_use),
+    images: Array.isArray(meta.images) ? meta.images : meta.packet?.images ?? [],
   });
   return 0;
 }

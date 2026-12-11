@@ -11,7 +11,13 @@
     "resume": true,
     "output_schema": true,
     "worktree": true,
-    "image": true
+    "image": true,
+    "acp": true,
+    "computer_use": true
+  },
+  "acp": {
+    "binary": "codex-acp",
+    "args": []
   },
   "defaults": {
     "timeout_sec": 1800

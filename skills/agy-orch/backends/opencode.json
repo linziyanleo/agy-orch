@@ -1,0 +1,36 @@
+{
+  "name": "opencode",
+  "display_name": "OpenCode CLI",
+  "active": false,
+  "binary": "opencode",
+  "output_protocol": "jsonl-generic",
+  "capabilities": {
+    "model": true,
+    "effort": true,
+    "sandbox": true,
+    "resume": true,
+    "output_schema": false,
+    "worktree": false,
+    "image": false,
+    "acp": true
+  },
+  "acp": {
+    "args": ["acp"]
+  },
+  "defaults": {
+    "timeout_sec": 1800
+  },
+  "exec": {
+    "base_args": ["run", "--format", "json"],
+    "model_flag": "--model",
+    "effort_mode": "flag",
+    "effort_flag": "--variant",
+    "prompt_mode": "arg"
+  },
+  "resume": {
+    "supported": true,
+    "session_mode": "flag",
+    "session_flag": "--session",
+    "never_use_last": true
+  }
+}

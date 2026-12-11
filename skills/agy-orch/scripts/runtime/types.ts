@@ -62,6 +62,7 @@ export interface HandoffPacket {
   plan?: string;
   diff_summary?: string;
   images?: string[];
+  computer_use?: boolean;
   scope?: PacketScope;
   extra_instructions?: string;
 }
@@ -128,6 +129,15 @@ export interface BackendCapabilities {
   output_schema: boolean;
   worktree: boolean;
   image?: boolean;
+  acp?: boolean;
+  computer_use?: boolean;
+}
+
+export interface BackendAcpConfig {
+  binary?: string;
+  fallback_binaries?: string[];
+  args?: string[];
+  env?: Record<string, string>;
 }
 
 export interface BackendProfile {
@@ -137,6 +147,7 @@ export interface BackendProfile {
   binary: string;
   output_protocol: "codex-jsonl" | "json" | "jsonl-generic" | "text";
   capabilities: BackendCapabilities;
+  acp?: BackendAcpConfig;
   defaults?: {
     model?: string;
     effort?: string;
