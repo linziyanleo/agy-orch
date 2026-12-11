@@ -118,7 +118,6 @@
     --font-weight-normal: 400;
     --font-weight-medium: 500;
     --font-weight-semibold: 600;
-    --font-weight-bold: 700;
     --tracking-tight: -.025em;
     --tracking-wide: .025em;
     --leading-tight: 1.25;
@@ -2792,6 +2791,14 @@
     padding: 0 !important;
   }
 
+  .\!p-0\.5 {
+    padding: calc(var(--spacing) * .5) !important;
+  }
+
+  .\!p-1 {
+    padding: var(--spacing) !important;
+  }
+
   .\!p-\[3px\] {
     padding: 3px !important;
   }
@@ -3238,11 +3245,6 @@
   .\!font-semibold {
     --tw-font-weight: var(--font-weight-semibold) !important;
     font-weight: var(--font-weight-semibold) !important;
-  }
-
-  .font-bold {
-    --tw-font-weight: var(--font-weight-bold);
-    font-weight: var(--font-weight-bold);
   }
 
   .font-medium {
@@ -5512,6 +5514,18 @@
 
   .data-\[glass-tone\=dark\]\:\[\&_\[data-destructive\]\]\:text-red-400[data-glass-tone="dark"] [data-destructive] {
     color: var(--color-red-400);
+  }
+
+  .\[\&_\[role\=radio\]\]\:\!px-2\.5 [role="radio"] {
+    padding-inline: calc(var(--spacing) * 2.5) !important;
+  }
+
+  .\[\&_\[role\=radio\]\]\:\!px-3 [role="radio"] {
+    padding-inline: calc(var(--spacing) * 3) !important;
+  }
+
+  .\[\&_\[role\=radio\]\]\:\!text-\[11\.5px\] [role="radio"] {
+    font-size: 11.5px !important;
   }
 
   .\[\&_svg\]\:size-3\.5 svg {

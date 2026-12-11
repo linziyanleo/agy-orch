@@ -110,6 +110,80 @@ function copyFileAtomic(from, to) {
   }
 }
 
+function collectSkillFiles(baseDir, relDir = "") {
+  const dir = relDir ? path.join(baseDir, relDir) : baseDir;
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === ".git") continue;
+    const rel = relDir ? path.join(relDir, entry.name) : entry.name;
+    if (entry.isDirectory()) {
+      out.push(...collectSkillFiles(baseDir, rel));
+    } else if (entry.isFile() || entry.isSymbolicLink()) {
+      out.push(rel);
+    }
+  }
+  return out;
+}
+
+export function syncInstalledSkills(pluginRoot, home = os.homedir()) {
+  const realPluginRoot = fs.existsSync(pluginRoot) ? fs.realpathSync(pluginRoot) : path.resolve(pluginRoot);
+  const sourceSkillDir = path.join(realPluginRoot, "skills", "agy-orch");
+  if (!fs.existsSync(path.join(sourceSkillDir, "SKILL.md"))) return [];
+  const realHome = fs.existsSync(home) ? fs.realpathSync(home) : path.resolve(home);
+  const candidates = [
+    path.join(home, ".gemini", "config", "skills", "agy-orch"),
+    path.join(home, ".gemini", "antigravity", "skills", "agy-orch"),
+    path.join(home, ".agents", "skills", "agy-orch"),
+    path.join(home, ".config", "magpie", "library", "skills", "agy-orch"),
+    path.join(home, ".claude", "skills", "agy-orch"),
+    path.join(home, ".codex", "skills", "agy-orch"),
+  ];
+  const sourceFiles = collectSkillFiles(sourceSkillDir);
+  const sourceSet = new Set(sourceFiles);
+  const seen = new Set();
+  const synced = [];
+
+  for (const candidate of candidates) {
+    if (!fs.existsSync(candidate)) continue;
+    let realTarget;
+    try {
+      realTarget = fs.realpathSync(candidate);
+    } catch {
+      continue;
+    }
+    if (seen.has(realTarget)) continue;
+    seen.add(realTarget);
+    if (realTarget === sourceSkillDir) {
+      synced.push({ path: realTarget, mode: "linked" });
+      continue;
+    }
+    if (!realTarget.startsWith(`${realHome}${path.sep}`)) continue;
+    if (!fs.statSync(realTarget, { throwIfNoEntry: false })?.isDirectory()) continue;
+    const targetSkillMd = path.join(realTarget, "SKILL.md");
+    if (!fs.existsSync(targetSkillMd)) continue;
+    try {
+      if (!/^name:\s*agy-orch\s*$/m.test(fs.readFileSync(targetSkillMd, "utf8"))) continue;
+    } catch {
+      continue;
+    }
+
+    for (const rel of sourceFiles) {
+      const to = path.resolve(realTarget, rel);
+      if (to !== realTarget && !to.startsWith(`${realTarget}${path.sep}`)) continue;
+      copyFileAtomic(path.join(sourceSkillDir, rel), to);
+    }
+    for (const rel of collectSkillFiles(realTarget)) {
+      if (sourceSet.has(rel)) continue;
+      const stale = path.resolve(realTarget, rel);
+      if (stale.startsWith(`${realTarget}${path.sep}`)) {
+        fs.rmSync(stale, { force: true });
+      }
+    }
+    synced.push({ path: realTarget, mode: "synced", files: sourceFiles.length });
+  }
+  return synced;
+}
+
 export async function inspectGitUpdateStatus(root, { fetchRemote = false } = {}) {
   const pluginRoot = fs.existsSync(root) ? fs.realpathSync(root) : root;
   const base = { pluginRoot, isGitRepo: fs.existsSync(path.join(pluginRoot, ".git")),
@@ -232,11 +306,13 @@ async function syncNonGitInstall(before, { canPull }) {
       remoteHead: newHead,
       hasRemoteUpdate: false,
     };
+    const syncedSkills = syncInstalledSkills(realRoot);
     return {
       before,
       after,
       pulled: before.localHead !== newHead,
       pullOutput: `Synced ${branch} @ ${newHead.slice(0, 12)} (${nextFiles.length} files)`,
+      syncedSkills,
     };
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
@@ -265,7 +341,8 @@ export async function pullUpdate(root, { force = false, canPull = () => true } =
     throw fail("PULL_FAILED", err.stderr?.trim() || err.message);
   }
   const after = await inspectGitUpdateStatus(root);
-  return { before, after, pulled: before.localHead !== after.localHead, pullOutput };
+  const syncedSkills = syncInstalledSkills(after.pluginRoot);
+  return { before, after, pulled: before.localHead !== after.localHead, pullOutput, syncedSkills };
 }
 
 export function getCdpPortFiles(home = os.homedir()) {

@@ -71,7 +71,10 @@
    - 多任务父会话组（`groupProgress.total > 1`）将共享元信息上提至组头并置顶汇总报告入口，报告全文与代码引用片段在主区按需渲染。
 2. **空闲增量轮询短路**：
    - 后端 `/api/summary` 提供 `runsStateCursor` 与线程 `cursor`；当无新状态变更时，前端 `pollTick()` 自动跳过全量 `/api/runs`、`/api/codex/threads` 及详情轮询请求；主动写操作或用户显式刷新传 `pollTick(true)` 强制同步。
-3. **开发、测试与热重载检查清单**：
+3. **顶栏语言切换与前台自动检查更新**：
+   - 顶栏中/英语言切换在宽屏与窄栏（`AUX_PANE`）下统一使用 `GlassTabs` 液态玻璃分段控件。
+   - Orch 控制台开启时以及位于前台期间默认每 `30 min` 静默检查一次上游更新（仅 `!document.hidden` 时发起周期探测）；检测到更新后于语言切换左侧展示悬停展开式液态玻璃下载按钮，点击同步最新 `agy-orch` Skill 与插件并原地重载面板。
+4. **开发、测试与热重载检查清单**：
    - **类型检查与构建**：`npm --prefix web-src run typecheck && npm run build:web`（要求 0 TS 错误并同步更新 `sidecars/agy_orch_panel/web/{app.js,styles.css}`）。
    - **全量单元与回归测试**：`npm test`（含 `tests/liquid-glass-elevation.test.ts` 与 `tests/sidecar-panel.test.ts`）。
    - **本地热重载验证**：通过 `node scripts/install.mjs status` 获取运行中 Sidecar 实例端口与凭证，确认 `!hasActiveWork` 后请求 `POST /api/system/hot-reload`，验证同端口 `bootId` 就地刷新、`/pane` 注入最新 `?v=<assetVersion>` 且新版 `app.js` 正常返回。

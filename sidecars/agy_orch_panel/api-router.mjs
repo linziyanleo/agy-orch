@@ -499,6 +499,7 @@ export function createApiHandler({
             reloadDeferred: Boolean(requestHotReload && !restarting),
             previousBootId: bootId,
             git: result.after,
+            syncedSkills: result.syncedSkills || [],
           });
           if (restarting) scheduleReload(force);
         } catch (err) {

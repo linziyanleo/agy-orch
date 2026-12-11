@@ -252,12 +252,22 @@ test("non-dev machine hot-update: non-git plugin copy (agy plugin install) syncs
   }
   assert.equal(fs.existsSync(path.join(f.plugin, ".git")), false);
 
-  // Advance upstream with new plugin version & web asset change
+  // Simulate `npx skills add` global skill copy + symlink in host skills directory
+  const agentSkillDir = path.join(f.home, ".agents", "skills", "agy-orch");
+  const geminiSkillLink = path.join(f.home, ".gemini", "config", "skills", "agy-orch");
+  fs.mkdirSync(path.dirname(agentSkillDir), { recursive: true });
+  fs.mkdirSync(path.dirname(geminiSkillLink), { recursive: true });
+  fs.cpSync(path.join(f.source, "skills", "agy-orch"), agentSkillDir, { recursive: true });
+  fs.symlinkSync(agentSkillDir, geminiSkillLink);
+
+  // Advance upstream with new plugin version, updated SKILL.md & web asset change
   const pkg = readJson(path.join(f.source, "plugin.json"));
   pkg.version = "0.2.0-remote";
   write(path.join(f.source, "plugin.json"), `${JSON.stringify(pkg, null, 2)}\n`);
   write(path.join(f.source, "sidecars/agy_orch_panel/web/app.js"), "// remote hot update marker\n");
-  f.git(f.source, "add", "plugin.json", "sidecars/agy_orch_panel/web/app.js");
+  const skillMdPath = path.join(f.source, "skills/agy-orch/SKILL.md");
+  fs.appendFileSync(skillMdPath, "\n<!-- skill-release-0.2.0 -->\n");
+  f.git(f.source, "add", "plugin.json", "sidecars/agy_orch_panel/web/app.js", "skills/agy-orch/SKILL.md");
   f.git(f.source, "commit", "-m", "remote release 0.2.0");
   f.git(f.source, "push");
   const remoteHead = f.git(f.source, "rev-parse", "HEAD");
@@ -316,6 +326,9 @@ test("non-dev machine hot-update: non-git plugin copy (agy plugin install) syncs
   assert.equal(updData.pulled, true);
   assert.equal(updData.restarting, true);
   assert.equal(updData.git.localHead, remoteHead);
+  assert.equal(Array.isArray(updData.syncedSkills), true);
+  assert.equal(updData.syncedSkills.some((s: { mode: string }) => s.mode === "synced"), true);
+  assert.match(fs.readFileSync(path.join(geminiSkillLink, "SKILL.md"), "utf8"), /skill-release-0\.2\.0/);
 
   const next = await waitFor(async () => {
     const cur = await getInstance();

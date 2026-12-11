@@ -525,14 +525,21 @@ export function App() {
     [],
   );
 
-  const loadUpdateStatus = useCallback(async ({ fetchRemote = false } = {}) => {
-    setCheckingUpdate(true);
+  const UPSTREAM_UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000;
+  const updateCheckInFlightRef = useRef(false);
+  const lastUpstreamCheckAtRef = useRef(0);
+
+  const loadUpdateStatus = useCallback(async ({ fetchRemote = false, silent = false } = {}) => {
+    if (updateCheckInFlightRef.current) return;
+    updateCheckInFlightRef.current = true;
+    if (!silent) setCheckingUpdate(true);
     try {
+      if (fetchRemote) lastUpstreamCheckAtRef.current = Date.now();
       const data = await apiJson<UpdateStatusData>(
         `/api/system/update-status${fetchRemote ? "?fetch=1" : ""}`,
       );
       setUpdateStatus(data);
-      if (fetchRemote) {
+      if (fetchRemote && !silent) {
         const g = data.git;
         if (g?.fetchError) {
           toast.error(translate(latestRef.current.lang, "checkFailed", { msg: g.fetchError }));
@@ -545,9 +552,12 @@ export function App() {
         }
       }
     } catch (err) {
-      toast.error(translate(latestRef.current.lang, "checkFailed", { msg: (err as Error).message }));
+      if (!silent) {
+        toast.error(translate(latestRef.current.lang, "checkFailed", { msg: (err as Error).message }));
+      }
     } finally {
-      setCheckingUpdate(false);
+      updateCheckInFlightRef.current = false;
+      if (!silent) setCheckingUpdate(false);
     }
   }, []);
 
@@ -662,6 +672,24 @@ export function App() {
       if (pollTimerRef.current !== null) window.clearTimeout(pollTimerRef.current);
     };
   }, [sidecar, loadCapabilities, pollTick]);
+
+  // Check upstream updates at launch and every 30 minutes while Orch Console is in the foreground
+  useEffect(() => {
+    void loadUpdateStatus({ fetchRemote: true, silent: true });
+
+    const checkForegroundUpdate = () => {
+      if (document.hidden || latestRef.current.hotUpdating) return;
+      if (Date.now() - lastUpstreamCheckAtRef.current < UPSTREAM_UPDATE_CHECK_INTERVAL_MS) return;
+      void loadUpdateStatus({ fetchRemote: true, silent: true });
+    };
+
+    const timer = window.setInterval(checkForegroundUpdate, 60_000);
+    document.addEventListener("visibilitychange", checkForegroundUpdate);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", checkForegroundUpdate);
+    };
+  }, [loadUpdateStatus]);
 
   // Auto-load detail when selection changes
   useEffect(() => {
@@ -1349,7 +1377,7 @@ export function App() {
         setHotUpdating(false);
         setHotUpdateMsg("");
         toast.info(tr("msgReloadDeferred"));
-        await loadUpdateStatus();
+        await loadUpdateStatus({ fetchRemote: true, silent: true });
       } else {
         hardReloadPanel();
       }
@@ -1357,7 +1385,6 @@ export function App() {
       setHotUpdating(false);
       setHotUpdateMsg("");
       toast.error((err as Error).message);
-      throw err;
     }
   }, [hotUpdating, tr, waitForRespawn, loadUpdateStatus]);
 
@@ -1542,6 +1569,10 @@ export function App() {
           syncError={syncError}
           lastSync={lastSync}
           isWideHeader={isWideHeader}
+          hasRemoteUpdate={Boolean(updateStatus?.git?.hasRemoteUpdate)}
+          remoteCommitShort={updateStatus?.git?.remoteHead?.slice(0, 8) || ""}
+          hotUpdating={hotUpdating}
+          onHotUpdate={handleHotUpdate}
           tr={tr}
         />
       </div>

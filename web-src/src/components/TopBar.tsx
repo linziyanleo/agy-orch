@@ -1,6 +1,8 @@
+import type { CSSProperties } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   AiChat02Icon,
+  Download01Icon,
   Moon02Icon,
   Refresh01Icon,
   SlidersHorizontalIcon,
@@ -12,6 +14,7 @@ import {
   GlassButtonGroupItem,
   GlassTabs,
 } from "@/components/liquid-glass";
+import { followGlass } from "@/components/liquid-glass/glass-layer";
 import { OrchLogo } from "@/components/OrchLogo";
 import type { DomainTab, ThemeMode, UiLang } from "@/types";
 
@@ -30,6 +33,10 @@ export interface TopBarProps {
   syncError: string;
   lastSync: string;
   isWideHeader: boolean;
+  hasRemoteUpdate?: boolean;
+  remoteCommitShort?: string;
+  hotUpdating?: boolean;
+  onHotUpdate?: () => void | Promise<void>;
   tr: (key: string, vars?: Record<string, unknown>) => string;
 }
 
@@ -48,6 +55,10 @@ export function TopBar({
   syncError,
   lastSync,
   isWideHeader,
+  hasRemoteUpdate = false,
+  remoteCommitShort = "",
+  hotUpdating = false,
+  onHotUpdate,
   tr,
 }: TopBarProps) {
   const domainOptions = [
@@ -100,6 +111,43 @@ export function TopBar({
 
   const settingsActive = settingsOpen;
   const themeLabel = theme === "dark" ? tr("themeLight") : tr("themeDark");
+  const showHotUpdate = Boolean((hasRemoteUpdate || hotUpdating) && onHotUpdate);
+  const hotUpdateTooltip = remoteCommitShort
+    ? `${tr("topHotUpdateTooltip")} (${remoteCommitShort})`
+    : tr("topHotUpdateTooltip");
+
+  const syncHeaderGlass = (el: HTMLElement | null) => {
+    const header = el?.closest("header");
+    if (header) followGlass(header);
+  };
+
+  const renderHotUpdateButton = (size: "sm" | "md") => {
+    if (!showHotUpdate || !onHotUpdate) return null;
+    return (
+      <GlassButtonGroup
+        aria-label={tr("hotUpdateTitle")}
+        size={size}
+        material="tinted"
+        disabled={hotUpdating}
+        data-testid="topbar-hot-update"
+        className={`${size === "sm" ? "h-8 !p-0.5" : "h-10 !p-1"} shrink-0 bg-[#007AFF] text-white dark:bg-[#0A84FF]`}
+      >
+        <GlassButtonGroupItem
+          reveal={hotUpdating ? tr("hotUpdatingShort") : tr("topHotUpdateReveal")}
+          title={hotUpdateTooltip}
+          disabled={hotUpdating}
+          style={hotUpdating ? ({ "--glass-open": 1 } as CSSProperties) : undefined}
+          onPointerEnter={(e) => syncHeaderGlass(e.currentTarget)}
+          onPointerLeave={(e) => syncHeaderGlass(e.currentTarget)}
+          onFocus={(e) => syncHeaderGlass(e.currentTarget)}
+          onBlur={(e) => syncHeaderGlass(e.currentTarget)}
+          onClick={() => void Promise.resolve(onHotUpdate()).catch(() => {})}
+        >
+          <HugeiconsIcon icon={Download01Icon} />
+        </GlassButtonGroupItem>
+      </GlassButtonGroup>
+    );
+  };
 
   if (isWideHeader) {
     return (
@@ -135,13 +183,14 @@ export function TopBar({
               {syncLabel}
             </span>
           )}
+          {renderHotUpdateButton("md")}
           <GlassTabs
             aria-label={tr("langSwitchAria")}
             size="md"
             value={lang}
             onValueChange={onLangChange}
             options={langOptions}
-            className="shrink-0"
+            className="shrink-0 [&_[role=radio]]:!px-3"
           />
           <GlassButtonGroup
             aria-label={tr("settingsTooltip")}
@@ -192,31 +241,15 @@ export function TopBar({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          <GlassButtonGroup
+          {renderHotUpdateButton("sm")}
+          <GlassTabs
             aria-label={tr("langSwitchAria")}
             size="sm"
-            material="clear"
-            className="h-8 shrink-0 !p-px"
-          >
-            <GlassButtonGroupItem
-              aria-pressed={lang === "zh-CN"}
-              onClick={() => onLangChange("zh-CN")}
-              className={`!px-2.5 text-[11.5px] ${
-                lang === "zh-CN" ? "font-bold text-[var(--lg-primary)]" : "opacity-60"
-              }`}
-            >
-              {tr("langZh")}
-            </GlassButtonGroupItem>
-            <GlassButtonGroupItem
-              aria-pressed={lang === "en"}
-              onClick={() => onLangChange("en")}
-              className={`!px-2.5 text-[11.5px] ${
-                lang === "en" ? "font-bold text-[var(--lg-primary)]" : "opacity-60"
-              }`}
-            >
-              {tr("langEn")}
-            </GlassButtonGroupItem>
-          </GlassButtonGroup>
+            value={lang}
+            onValueChange={onLangChange}
+            options={langOptions}
+            className="h-8 shrink-0 !gap-0.5 !p-0.5 [&_[role=radio]]:!px-2.5 [&_[role=radio]]:!text-[11.5px]"
+          />
 
           <GlassButtonGroup
             aria-label={tr("settingsTooltip")}
