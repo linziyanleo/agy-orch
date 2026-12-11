@@ -61,6 +61,7 @@ import { Children, createContext, useEffect, useMemo, useRef, type CSSProperties
 
 import { drawAround, drawDom } from './dom-snapshot'
 import { GLOW, GLOW_SMALL, GOOEY, HANDED_ON, MENU, MORPH, MORPH_GLOW, MORPH_GLOW_SMALL, QUICK, SPRINGS, TEMPO_CSS, clamp, getGlassEngine, lerp, mixRgb, rgbCss, smooth, stepSpring, surfaceColorOf, tempoOf, type GlassEngine, type GlassTempo, type GlassLens, type GlassView, type Rgb, type Spring } from './engine'
+import { bindGlassFocusElevation, glassShadowScale } from './glass-elevation'
 import { GlassStyles, whenSettled, type GlassOptics } from './glass-layer'
 
 const DESIGN_HEIGHT = 120
@@ -241,6 +242,7 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
   let content: HTMLElement | null = null
   let holdEl: HTMLElement | null = null
   let triggerView: GlassView | null = null
+  let triggerFocus = 0
   let panelView: GlassView | null = null
 
   const open: Spring = { x: 0, v: 0 }
@@ -835,6 +837,7 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
   const lensFor = (box: Box, s: NonNullable<ReturnType<typeof shape>>, page: Page, repaint: () => void, card = 0): Omit<GlassLens, 'left' | 'top'> => {
     // A swollen control's bevel and shadow swell with it, on both canvases alike.
     const unit = (s.a.height * s.sc) / DESIGN_HEIGHT
+    const shScale = glassShadowScale(Math.max(s.t, triggerFocus))
     return {
       width: box.W,
       height: box.H,
@@ -848,9 +851,9 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
       blob: s.blob,
       bevel: DESIGN_HEIGHT * 0.42,
       // The engine scales the shadow with `strength`, so both leave together as the card arrives.
-      shadow: 0.12 * lerp(0.55, 1, s.t),
-      shadowSoftness: 34 * lerp(0.6, 1, s.t),
-      shadowOffset: 22 * lerp(0.5, 1, s.t),
+      shadow: 0.12 * shScale.opacity,
+      shadowSoftness: 34 * shScale.softness,
+      shadowOffset: 22 * shScale.offset,
       strength: 1 - card,
       // (Only the surface is frosted, so its rim's frost can be set for the whole lens.)
       tune: { bendCurve: lerp(1.6, CARD.bendCurve, card), bendDepth: lerp(1, CARD.bendDepth, card), saturation: lerp(1, CARD.saturation, card), frostEdge: CARD.frostEdge, fresnel: 1 - card },
@@ -1410,6 +1413,13 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
     el.addEventListener('pointercancel', onUp)
     el.addEventListener('pointerenter', onEnter)
     el.addEventListener('pointerleave', onLeave)
+    const focusElev = bindGlassFocusElevation(el, {
+      isDisabled: off,
+      onUpdate: (lvl) => {
+        triggerFocus = lvl
+        dirty()
+      },
+    })
     const io = new IntersectionObserver(([entry]) => {
       view.visible = entry.isIntersecting
       dirty()
@@ -1438,6 +1448,8 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
       el.removeEventListener('pointercancel', onUp)
       el.removeEventListener('pointerenter', onEnter)
       el.removeEventListener('pointerleave', onLeave)
+      focusElev.destroy()
+      triggerFocus = 0
       for (const name of ['--glass-sway-y', '--glass-sway-sx', '--glass-sway-sy', '--glass-label', '--glass-label-blur', '--glass-lit']) el.style.removeProperty(name)
       delete el.dataset.glassAnchor
       delete el.dataset.glassMorphing

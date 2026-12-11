@@ -177,9 +177,8 @@ const ARRIVE_CSS = `
 // hairline of dark on its very edge, and vivid colour through it. Inside that hairline its rim is
 // a button's: no line of its own, only the light. The rim
 // keeps its light, which leans towards the pointer as it moves around the field: that is why
-// `light` stays as it is and only the face's shares are turned down. Its shadow is Card's: as
-// soft, as deep and as faint, whatever the field's own height (Card casts its in CSS; here the
-// glass casts it, so it follows the droplets too), and it begins right at the field's edge.
+// `light` stays as it is and only the face's shares are turned down. Its shadow is focus-elevated
+// and flush from the field's edge (whisper-light at rest, lifted when focused), matching glass-input.tsx.
 const OPTICS: GlassOptics = {
   outlineColor: '#000000',
   outlineAlpha: 0.13,
@@ -190,9 +189,9 @@ const OPTICS: GlassOptics = {
   rim: 0.75,
   mirror: 0.25,
   saturation: 2,
-  shadow: 1.74,
-  shadowSoftness: 4.17,
-  shadowOffset: 1.82,
+  shadow: 1.1,
+  shadowSoftness: 2.2,
+  shadowOffset: 1.2,
   shadowFlush: true,
 }
 
@@ -200,7 +199,7 @@ const OPTICS: GlassOptics = {
 const fallback: Record<GlassMaterial, string> = {
   // Text follows the glass's own tone once it draws, so it reads on any backdrop.
   clear:
-    'border border-black/10 bg-white/70 text-neutral-900 shadow-sm backdrop-blur-md dark:border-white/15 dark:bg-neutral-900/70 dark:text-white data-[glass-tone=dark]:text-white data-[glass-tone=light]:text-neutral-900',
+    'border border-black/10 bg-white/70 text-neutral-900 shadow-[0_1px_2px_rgb(0_0_0/0.03)] focus-within:shadow-sm backdrop-blur-md dark:border-white/15 dark:bg-neutral-900/70 dark:text-white data-[glass-tone=dark]:text-white data-[glass-tone=light]:text-neutral-900',
   tinted: '',
 }
 

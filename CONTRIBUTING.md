@@ -34,6 +34,12 @@ Keep these invariants intact when changing runtime or skill behavior:
 - Never fall back silently on invalid `--model` or `--effort`, and never reintroduce `--last` for session resumption.
 - Keep `SKILL.md` under 500 lines and sync any CLI flag changes with `skills/agy-orch/SKILL.md`, `skills/agy-orch/references/`, `README.md`, and `README.zh-CN.md`.
 
+## Frontend & Liquid Glass Interaction Guidelines
+
+- UI source lives under `web-src/` (`npm --prefix web-src run typecheck && npm run build:web` compiles into `sidecars/agy_orch_panel/web/`). Keep `gsap` and all UI build/runtime packages confined to `web-src/package.json`—never add third-party dependencies to root `package.json` or `skills/agy-orch/`.
+- Follow the rest-light / focus-elevated shadow discipline documented in [docs/design/frontend-interaction-and-liquid-glass-spec.md](docs/design/frontend-interaction-and-liquid-glass-spec.md): Liquid Glass components must keep shadows whisper-light when unfocused and elevate smoothly on focus, active press/drag, or selection using `glass-elevation.ts` (`gsap`), without stacking CSS `box-shadow` transitions or resizing WebGL canvases per frame.
+- Preserve `/model-picker.js` and `/role-form.js` script tags in `sidecars/agy_orch_panel/web/index.html`, and verify both `npm test` and local sidecar hot reload after UI builds.
+
 ## Adding or Updating a Backend Profile
 
 Backend definitions live under `skills/agy-orch/backends/*.json`.

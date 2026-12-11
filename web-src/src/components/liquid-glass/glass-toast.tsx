@@ -42,6 +42,7 @@ import { createPortal } from 'react-dom'
 
 import { getGlassEngine } from './engine'
 import { GlassButton } from './glass-button'
+import { bindGlassFocusElevation } from './glass-elevation'
 import { GATHER, canGather, gatherPage } from './glass-gather'
 import { GLASS_REVEAL, GlassLayer, GlassReveal, type GlassOptics } from './glass-layer'
 
@@ -584,6 +585,9 @@ export function GlassToast({ children, icon, className = '', ...rest }: GlassToa
   useEffect(() => {
     const host = inner.current?.parentElement
     if (!host) return
+    const focusElev = bindGlassFocusElevation(host, {
+      onUpdate: (lvl) => host.style.setProperty('--glass-elev', lvl.toFixed(4)),
+    })
     moved(host)
     // Whatever moves a toast (a transition of the stack, a swipe under the pointer) has its glass follow.
     const follow = () => moved(host)
@@ -653,6 +657,8 @@ export function GlassToast({ children, icon, className = '', ...rest }: GlassToa
       host.removeEventListener('transitionrun', follow)
       host.removeEventListener('pointerdown', follow)
       host.removeEventListener('pointermove', drag)
+      focusElev.destroy()
+      host.style.removeProperty('--glass-elev')
     }
     // (Once, as the toast arrives.)
   }, [])
@@ -670,7 +676,15 @@ export function GlassToast({ children, icon, className = '', ...rest }: GlassToa
       {/* The glass layer must be the host's first child. */}
       <GlassLayer material="clear" tint={glass.tint} blur={glass.blur} swell={false} slack={SLACK} optics={glass.optics} />
       {/* A soft shadow under the glass: the toast stands off the page. An outer box-shadow never paints inside its own box. */}
-      <span aria-hidden className="pointer-events-none absolute inset-0 rounded-[inherit] shadow-[0_10px_30px_rgb(0_0_0/0.1)]" style={{ zIndex: -2 }} />
+      <span
+        aria-hidden
+        className="pointer-events-none absolute inset-0 rounded-[inherit]"
+        style={{
+          zIndex: -2,
+          boxShadow:
+            '0 calc(4px + 8px * var(--glass-elev, 0)) calc(12px + 20px * var(--glass-elev, 0)) rgb(0 0 0 / calc(0.045 + 0.075 * var(--glass-elev, 0)))',
+        }}
+      />
       {/* What the toast says. It is cut to the toast's height: a toast behind the newest is as tall as the newest, and says nothing until the pile is opened into a list. (It goes quiet a moment late: by then the newer toast has come up over it.) As the toast goes it blurs away, and the blur begins a fifth of the way in: one that grew from nothing would be under a pixel on its first frame, which WebKit draws badly on an element that is also cut. */}
       <div
         ref={inner}

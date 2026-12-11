@@ -6,8 +6,9 @@
 
 import { Field, FieldLabel } from '@ui-sdk/react/field'
 import { Slider, SliderThumb, SliderTrack } from '@ui-sdk/react/slider'
-import { useRef, type PointerEvent } from 'react'
+import { useEffect, useRef, type PointerEvent } from 'react'
 
+import { bindGlassFocusElevation } from '../glass-elevation'
 import { drawTrack, scaleOptics } from './glass/draw'
 import { PRESS, pressedLens, sliderOptics, stepSpring, saturate, type Spring } from './glass/physics'
 import { useGlassCanvas } from './glass/useGlassCanvas'
@@ -87,7 +88,7 @@ export function RangeSlider({
   const areaH = REST.h * unit + 8
   const fraction = max > min ? saturate((current - min) / (max - min)) : 0
 
-  const sim = useRef({ value: { x: fraction, v: 0 } as Spring, press: { x: 0, v: 0 } as Spring, stretch: 0, pressed: false })
+  const sim = useRef({ value: { x: fraction, v: 0 } as Spring, press: { x: 0, v: 0 } as Spring, focus: 0, stretch: 0, pressed: false })
   // One pointer at a time (a second finger changes nothing). `before`: the value the press found, put back if the browser takes the touch for a scroll before it has moved the thumb.
   const drag = useRef<{ id: number; startX: number; startFraction: number; before: number; moved: boolean } | null>(null)
   const scale = Math.min(1, Math.max(MIN_LENS, lensScale)) || 1
@@ -98,13 +99,13 @@ export function RangeSlider({
 
   const glassCenter = () => {
     const s = sim.current
-    const lens = pressedLens(s.press.x, REST, held, restFrost, optics)
+    const lens = pressedLens(s.press.x, REST, held, restFrost, optics, s.focus)
     const pc = saturate(s.press.x)
     const inset = lens.hx * (1 - 0.44 * pc)
     return { lens, x: Math.min(length - inset, Math.max(inset, s.value.x * length - PRESS_LEAD * scale * pc)) }
   }
 
-  const { canvasRef } = useGlassCanvas({
+  const { canvasRef, invalidate } = useGlassCanvas({
     width: areaW + MARGIN.x * 2 * unit,
     height: (MARGIN.top + MARGIN.bottom) * unit,
     unit,
@@ -152,6 +153,18 @@ export function RangeSlider({
       }
     },
   })
+
+  useEffect(() => {
+    const trackEl = areaRef.current
+    if (!trackEl) return
+    const ctrl = bindGlassFocusElevation(trackEl, {
+      onUpdate: (lvl) => {
+        sim.current.focus = lvl
+        invalidate()
+      },
+    })
+    return () => ctrl.destroy()
+  }, [invalidate])
 
   const setFraction = (f: number) => {
     const raw = min + saturate(f) * (max - min)

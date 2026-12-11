@@ -33,6 +33,7 @@
 import { useEffect, useRef } from 'react'
 
 import { drawAround } from './dom-snapshot'
+import { glassShadowScale } from './glass-elevation'
 import { GlassStyles } from './glass-layer'
 import { SPRINGS, clamp, getGlassEngine, lerp, stepSpring, surfaceColorOf, type GlassView, type Rgb, type Spring } from './engine'
 
@@ -367,6 +368,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
         const pill = target.r === null
         // The highlight's corners, growing with the glass; a pill stays a pill.
         const radius = pill ? 999 : Math.min(mr.x * swell * s, hx, hy)
+        const shScale = glassShadowScale(pc)
         return {
           left: -padX,
           top: -padTop,
@@ -383,9 +385,9 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
           // within the corner, and the bend keeps the depth it has on a pill.
           bevel: pill ? bevel : Math.min(bevel, (radius / unit) * 1.2),
           band: pill ? undefined : bevel * 0.35,
-          shadow: 0.12 * lerp(0.55, 1, pc),
-          shadowSoftness: 34 * OPTICS * lerp(0.6, 1, pc),
-          shadowOffset: 22 * OPTICS * lerp(0.5, 1, pc),
+          shadow: 0.12 * shScale.opacity,
+          shadowSoftness: 34 * OPTICS * shScale.softness,
+          shadowOffset: 22 * OPTICS * shScale.offset,
           strength: pc,
           color,
           surface,

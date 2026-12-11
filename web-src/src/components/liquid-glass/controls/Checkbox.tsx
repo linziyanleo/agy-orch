@@ -4,8 +4,9 @@
 // Needs @ui-sdk/core and @ui-sdk/react.
 
 import { Checkbox as CheckboxControl } from '@ui-sdk/react/checkbox'
-import { useId, useRef, type ReactNode } from 'react'
+import { useEffect, useId, useRef, type ReactNode } from 'react'
 
+import { bindGlassFocusElevation } from '../glass-elevation'
 import { roundRect, scaleOptics } from './glass/draw'
 import { PRESS, pressedLens, saturate, sliderOptics, stepSpring, type Spring } from './glass/physics'
 import type { GlassTokens } from './glass/tokens'
@@ -56,10 +57,10 @@ export function useGlassCap({
   drawMark: (ctx: CanvasRenderingContext2D, progress: number, cx: number, cy: number, box: number, tokens: GlassTokens) => void
 }) {
   const unit = box / BOX
-  const sim = useRef({ fill: { x: on ? 1 : 0, v: 0 } as Spring, press: { x: 0, v: 0 } as Spring })
+  const sim = useRef({ fill: { x: on ? 1 : 0, v: 0 } as Spring, press: { x: 0, v: 0 } as Spring, focus: 0 })
   const size = { width: (BOX + MARGIN.x * 2) * unit, height: (BOX + MARGIN.top + MARGIN.bottom) * unit }
 
-  const { canvasRef } = useGlassCanvas({
+  const { canvasRef, invalidate } = useGlassCanvas({
     ...size,
     unit,
     cursorLight: true,
@@ -95,11 +96,24 @@ export function useGlassCap({
       }
       const scaled = scaleOptics(sliderOptics, (BOX * CAP * swell) / 120)
       const o = { ...scaled, restRefraction: scaled.refraction * REST_BEND, cornerRadius: radius * CAP * swell }
-      const lens = pressedLens(s.press.x, { w: BOX * CAP, h: BOX * CAP }, { w: BOX * CAP * swell, h: BOX * CAP * swell }, 0, o)
+      const lens = pressedLens(s.press.x, { w: BOX * CAP, h: BOX * CAP }, { w: BOX * CAP * swell, h: BOX * CAP * swell }, 0, o, s.focus)
       lens.radius = radius * (lens.hy / (BOX / 2))
       return { ...lens, x: MARGIN.x + BOX / 2, y: MARGIN.top + BOX / 2, stretchX: 1, stretchY: 1, shiftX: 0 }
     },
   })
+
+  useEffect(() => {
+    const ctrlEl = canvasRef.current?.parentElement
+    if (!ctrlEl) return
+    const ctrl = bindGlassFocusElevation(ctrlEl, {
+      isDisabled: () => ctrlEl.matches(":disabled, [aria-disabled='true']"),
+      onUpdate: (lvl) => {
+        sim.current.focus = lvl
+        invalidate()
+      },
+    })
+    return () => ctrl.destroy()
+  }, [invalidate])
 
   const canvas: ReactNode = (
     <canvas

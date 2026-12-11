@@ -6,7 +6,8 @@
 > - **Phase 1**：右侧观测与轻量控制 Skill 派出的外部 CLI Agent 会话（`review-plan` / `review-changes` / `delegate` / `dispatch`）
 > - **Phase 2**：面板内直接交互的 Codex CLI Agent GUI（底层对接 `codex app-server`）
 > - **Phase 3 预留**：Computer Use 开关、macOS 系统权限状态条、截图帧预览与坐标标注扩展槽位
-> **配套高保真可交互原型**：[codex-pane-demo.html](./codex-pane-demo.html)
+> **配套高保真可交互原型**：[codex-pane-demo.html](./codex-pane-demo.html)  
+> **现行前端工程与液态玻璃动效规范**：[frontend-interaction-and-liquid-glass-spec.md](./frontend-interaction-and-liquid-glass-spec.md)（React 19 + Vite `web-src/` 工程、液态玻璃双渲染层、失焦轻阴影与聚焦 GSAP 平滑升降规范）
 
 ---
 
@@ -72,6 +73,8 @@
 | 凭证刷新（预留） | `window.sidecar.auth.requestCredentialRefresh()` | 宿主认证异常时触发刷新引导 | 提示用户在终端检查 `codex login` |
 
 ### 1.4 零构建技术栈与通信传输约束
+
+> **演进说明**：当前实际前端已升级为 `web-src/`（React 19 + Tailwind CSS v4 + 液态玻璃双渲染层 + GSAP 焦点阴影过渡）编译至 `sidecars/agy_orch_panel/web/` 运行产物；前端工程边界、动效与轮询规范以 [frontend-interaction-and-liquid-glass-spec.md](./frontend-interaction-and-liquid-glass-spec.md) 为准。
 
 - **零构建前端**：采用原生 HTML5 + CSS3（CSS Variables、`color-mix()`、Grid/Flex）+ 原生 ES Modules，无需 Vite/Webpack/React/Tailwind 编译，插件目录即运行产物，支持热更新与离线零 CDN 加载（不强依赖 Google Fonts 外部请求，优先继承宿主 `--font-family` 与 `--editor-font-family`）。
 - **兼容 `SidecarApp` 的实时同步策略**：经核查 `sidecar_sdk/index.mjs`，官方 `SidecarApp` 的 `app.api(path, handler, method)` 为标准缓冲响应模型（支持返回 JSON 或 `Response`），且远程主机访问经由宿主 per-sidecar loopback gateway 转发。因此前端实时流**不强依赖长连接 SSE**，而采用**游标增量拉取 + 自适应短/长轮询（Cursor Delta Polling / Long-Poll）**：

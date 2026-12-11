@@ -16,8 +16,9 @@
 // change `highlightClassName` to recolour the lens. COPY VERBATIM. MIT.
 
 import { SegmentedControl, SegmentedControlItem } from '@ui-sdk/react/segmented-control'
-import type { ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 
+import { useGlassFocusElevation } from './glass-elevation'
 import { GlassLens } from './glass-lens'
 
 export type GlassTabOption<T extends string> = { value: T; label: ReactNode; icon?: ReactNode; 'aria-label'?: string }
@@ -61,6 +62,8 @@ export function GlassTabs<T extends string>({
   className = '',
   ...aria
 }: GlassTabsProps<T>) {
+  const probeRef = useRef<HTMLSpanElement>(null)
+  useGlassFocusElevation(probeRef, { resolveHost: (el) => el.parentElement })
   const vertical = orientation === 'vertical'
   const corners = /(^|\s)!?rounded-/.test(className) ? '' : vertical ? stacked[size] : 'rounded-full'
   return (
@@ -75,6 +78,7 @@ export function GlassTabs<T extends string>({
       data-glass-host=""
       className={`relative isolate inline-flex ${vertical ? 'flex-col items-stretch' : 'items-center'} gap-1 ${corners} bg-black/[0.05] p-1 dark:bg-white/[0.08] ${className}`}
     >
+      <span ref={probeRef} aria-hidden className="hidden" />
       <GlassLens value={value} orientation={orientation} />
       {options.map((o) => {
         const selected = o.value === value
@@ -94,6 +98,10 @@ export function GlassTabs<T extends string>({
                 aria-hidden
                 data-glass-highlight=""
                 className={`absolute inset-0 rounded-full [[data-glass-moving]_&]:opacity-0 ${highlightClassName}`}
+                style={{
+                  boxShadow:
+                    '0 calc(0.5px + 2.5px * var(--glass-elev, 0)) calc(1.5px + 8.5px * var(--glass-elev, 0)) rgb(0 0 0 / calc(0.02 + 0.09 * var(--glass-elev, 0)))',
+                }}
               />
             )}
             {o.icon && <span className="relative z-20 flex">{o.icon}</span>}

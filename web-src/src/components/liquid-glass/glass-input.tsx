@@ -87,8 +87,9 @@ const sizes: Record<GlassInputSize, { h: number; pad: number; text: string; icon
 const APART = 1.25
 
 // Search's field glass: Button's glass with a frosted face that takes a quarter of the kit's
-// light, a hairline of dark on its very edge, vivid colour through it and Card's shadow. The same
-// values as OPTICS in glass-search.tsx, so a field and a search field side by side are one material.
+// light, a hairline of dark on its very edge, vivid colour through it and a focus-elevated flush
+// shadow (whisper-light at rest, lifted on focus). The same values as OPTICS in glass-search.tsx,
+// so a field and a search field side by side are one material.
 const OPTICS: GlassOptics = {
   outlineColor: '#000000',
   outlineAlpha: 0.13,
@@ -99,9 +100,9 @@ const OPTICS: GlassOptics = {
   rim: 0.75,
   mirror: 0.25,
   saturation: 2,
-  shadow: 1.74,
-  shadowSoftness: 4.17,
-  shadowOffset: 1.82,
+  shadow: 1.1,
+  shadowSoftness: 2.2,
+  shadowOffset: 1.2,
   shadowFlush: true,
 }
 
@@ -109,7 +110,7 @@ const OPTICS: GlassOptics = {
 const fallback: Record<GlassMaterial, string> = {
   // Text follows the glass's own tone once it draws, so it reads on any backdrop.
   clear:
-    'border border-black/10 bg-white/70 text-neutral-900 shadow-sm backdrop-blur-md dark:border-white/15 dark:bg-neutral-900/70 dark:text-white data-[glass-tone=dark]:text-white data-[glass-tone=light]:text-neutral-900',
+    'border border-black/10 bg-white/70 text-neutral-900 shadow-[0_1px_2px_rgb(0_0_0/0.03)] focus-within:shadow-sm backdrop-blur-md dark:border-white/15 dark:bg-neutral-900/70 dark:text-white data-[glass-tone=dark]:text-white data-[glass-tone=light]:text-neutral-900',
   tinted: '',
 }
 

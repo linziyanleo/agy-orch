@@ -33,6 +33,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 
 import { drawAround, drawDom } from './dom-snapshot'
+import { bindGlassFocusElevation, glassShadowScale } from './glass-elevation'
 import { GlassStyles } from './glass-layer'
 import { SPRINGS, clamp, getGlassEngine, lerp, mixRgb, smooth, stepSpring, surfaceColorOf, type GlassView, type Rgb, type Spring } from './engine'
 
@@ -729,6 +730,7 @@ export function GlassSlideToConfirm({
       if (engine) engine.wake()
       else if (!raf) raf = requestAnimationFrame(loop)
     }
+    let focusLevel = 0
 
     const view: GlassView = {
       canvas,
@@ -761,6 +763,7 @@ export function GlassSlideToConfirm({
         const box = root.getBoundingClientRect()
         const cx = pad + shown + d / 2
         const gl = engine
+        const shScale = glassShadowScale(Math.max(pc, focusLevel))
         return {
           left: -padX,
           top: -padTop,
@@ -774,9 +777,9 @@ export function GlassSlideToConfirm({
           radius: 999,
           bodyX: 0,
           bevel: lerp(OPTION_UNITS * 0.42, 62 * OPTICS, pc),
-          shadow: 0.12 * lerp(0.55, 1, pc),
-          shadowSoftness: 34 * OPTICS * lerp(0.6, 1, pc),
-          shadowOffset: 22 * OPTICS * lerp(0.5, 1, pc),
+          shadow: 0.12 * shScale.opacity,
+          shadowSoftness: 34 * OPTICS * shScale.softness,
+          shadowOffset: 22 * OPTICS * shScale.offset,
           strength: 1,
           color: mixRgb(color, fillColor, clamp(dissolve.x)),
           surface,
@@ -939,6 +942,14 @@ export function GlassSlideToConfirm({
     root.addEventListener('keydown', onKeyDown)
     root.addEventListener('keyup', onKeyUp)
     root.addEventListener('blur', letGo)
+    const focusElev = bindGlassFocusElevation(root, {
+      isDisabled: () => root.hasAttribute('data-disabled'),
+      onUpdate: (lvl) => {
+        focusLevel = lvl
+        root.style.setProperty('--glass-elev', lvl.toFixed(4))
+        wake()
+      },
+    })
     const io = new IntersectionObserver(([entry]) => {
       view.visible = entry.isIntersecting
       // The thumb is glass at rest too: white, then the fill's colour once confirmed.
@@ -985,6 +996,8 @@ export function GlassSlideToConfirm({
       root.removeEventListener('keydown', onKeyDown)
       root.removeEventListener('keyup', onKeyUp)
       root.removeEventListener('blur', letGo)
+      focusElev.destroy()
+      root.style.removeProperty('--glass-elev')
       root.style.cursor = ''
       delete root.dataset.glassMoving
       delete root.dataset.glassTraveling
@@ -1061,7 +1074,11 @@ export function GlassSlideToConfirm({
       >
         <span
           data-glass-slide="disc"
-          className={`absolute inset-0 rounded-full bg-white shadow-[0_1px_2px_rgb(0_0_0/0.14),0_3px_8px_rgb(0_0_0/0.12)] [[data-glass-moving]_&]:opacity-0`}
+          className="absolute inset-0 rounded-full bg-white [[data-glass-moving]_&]:opacity-0"
+          style={{
+            boxShadow:
+              '0 calc(1px + 1px * var(--glass-elev, 0)) calc(2px + 3px * var(--glass-elev, 0)) rgb(0 0 0 / calc(0.045 + 0.095 * var(--glass-elev, 0))), 0 calc(2px + 4px * var(--glass-elev, 0)) calc(4px + 10px * var(--glass-elev, 0)) rgb(0 0 0 / calc(0.03 + 0.09 * var(--glass-elev, 0)))',
+          }}
         />
         <span data-glass-slide="mark" className={`relative flex ${mirror ? MARK_GLOW : ''}`}>
           <span data-glass-slide="glyph" className="flex">

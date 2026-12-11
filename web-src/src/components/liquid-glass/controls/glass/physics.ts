@@ -1,5 +1,7 @@
 // Springs and the rest → pressed lens morph, ported from the hero slider engine.
 
+import { glassShadowScale } from '../../glass-elevation'
+
 export type Spring = { x: number; v: number }
 
 /** Damped spring toward `target` (omega = speed, zeta = damping ratio; 1 = critical). */
@@ -119,9 +121,11 @@ export function pressedLens(
   lens: { w: number; h: number },
   frostAtRest: number,
   o: GlassOptics = sliderOptics,
+  focus = 0,
 ): Omit<LensState, 'x' | 'y' | 'stretchX' | 'stretchY' | 'shiftX'> {
   const p = Math.max(-0.12, Math.min(1.15, press))
   const pc = saturate(press)
+  const shScale = glassShadowScale(Math.max(pc, saturate(focus) * 0.9))
   const hx = lerp(rest.w / 2, lens.w / 2, p)
   const hy = lerp(rest.h / 2, lens.h / 2, p)
   const frost = frostAtRest * (1 - pc)
@@ -143,9 +147,9 @@ export function pressedLens(
     inner: o.innerShading * clear,
     topRefl: o.topReflection * clear,
     // Only clear glass casts a shadow; a frosted pill sits flat.
-    shadowOpacity: o.shadowOpacity * lerp(0.55, 1, pc) * clear,
-    shadowSoftness: o.shadowSoftness * lerp(0.6, 1, pc),
-    shadowOffset: o.shadowOffset * lerp(0.5, 1, pc),
+    shadowOpacity: o.shadowOpacity * shScale.opacity * clear,
+    shadowSoftness: o.shadowSoftness * shScale.softness,
+    shadowOffset: o.shadowOffset * shScale.offset,
   }
 }
 

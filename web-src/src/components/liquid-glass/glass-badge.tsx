@@ -16,8 +16,9 @@
 import { useEffect, useRef } from 'react'
 
 import { drawAround, drawDom } from './dom-snapshot'
+import { bindGlassFocusElevation } from './glass-elevation'
 import { GlassStyles } from './glass-layer'
-import { getGlassEngine, rgbCss, surfaceColorOf, type GlassView, type Rgb } from './engine'
+import { getGlassEngine, lerp, rgbCss, surfaceColorOf, type GlassView, type Rgb } from './engine'
 
 export type GlassBadgeProps = {
   children: string
@@ -56,6 +57,7 @@ export function GlassBadge({ children, dotColor, speed = 0.4, tint = 0.82, class
     let still = false
     let rate = 1
     let hovered = false
+    let focusLevel = 0
     const snap = { canvas: document.createElement('canvas'), small: document.createElement('canvas'), stale: true, at: 0 }
 
     const measure = () => {
@@ -107,9 +109,9 @@ export function GlassBadge({ children, dotColor, speed = 0.4, tint = 0.82, class
           radius: 999,
           bodyX: 0,
           bevel: OPTION_UNITS * 0.42,
-          shadow: 0.1,
-          shadowSoftness: 30 * OPTICS,
-          shadowOffset: 12 * OPTICS,
+          shadow: lerp(0.025, 0.1, focusLevel),
+          shadowSoftness: 30 * OPTICS * lerp(0.6, 1, focusLevel),
+          shadowOffset: 12 * OPTICS * lerp(0.55, 1, focusLevel),
           strength: 1,
           color: surface,
           surface,
@@ -230,6 +232,12 @@ export function GlassBadge({ children, dotColor, speed = 0.4, tint = 0.82, class
     }
     parent?.addEventListener('pointerenter', enter)
     parent?.addEventListener('pointerleave', leave)
+    const focusElev = bindGlassFocusElevation(host, {
+      onUpdate: (lvl) => {
+        focusLevel = lvl
+        dirty()
+      },
+    })
     engine.add(view)
     return () => {
       engine.remove(view)
@@ -238,6 +246,7 @@ export function GlassBadge({ children, dotColor, speed = 0.4, tint = 0.82, class
       ro.disconnect()
       parent?.removeEventListener('pointerenter', enter)
       parent?.removeEventListener('pointerleave', leave)
+      focusElev.destroy()
       delete host.dataset.glassReady
     }
   }, [children, dotColor, speed, tint])

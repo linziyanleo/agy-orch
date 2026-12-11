@@ -4,8 +4,9 @@
 // Needs @ui-sdk/core and @ui-sdk/react.
 
 import { Switch as SwitchControl } from '@ui-sdk/react/switch'
-import { useId, useRef, type PointerEvent } from 'react'
+import { useEffect, useId, useRef, type PointerEvent } from 'react'
 
+import { bindGlassFocusElevation, type GlassFocusController } from '../glass-elevation'
 import { drawTrack, scaleOptics } from './glass/draw'
 import { PRESS, pressedLens, saturate, sliderOptics, stepSpring, type Spring } from './glass/physics'
 import { useGlassCanvas } from './glass/useGlassCanvas'
@@ -64,14 +65,18 @@ export function Switch({
   const sim = useRef({
     pos: { x: on ? 1 : 0, v: 0 } as Spring,
     press: { x: 0, v: 0 } as Spring,
+    focus: 0,
     pressed: false,
     dragPos: null as number | null,
   })
+  const disabledRef = useRef(disabled)
+  disabledRef.current = disabled
+  const focusCtrlRef = useRef<GlassFocusController | null>(null)
   // One pointer at a time (a second finger changes nothing), and where it has been lately: a flick toggles whatever the knob's place.
   const drag = useRef<{ id: number; startX: number; startPos: number; moved: boolean; trail: { x: number; t: number }[] } | null>(null)
   const pointerToggled = useRef(false)
 
-  const { canvasRef } = useGlassCanvas({
+  const { canvasRef, invalidate } = useGlassCanvas({
     width: (TRACK.w + MARGIN.x * 2) * unit,
     height: (TRACK.h + MARGIN.top + MARGIN.bottom) * unit,
     unit,
@@ -104,7 +109,7 @@ export function Switch({
       })
       const k = (KNOB.h * lensScale) / 120
       const o = { ...scaleOptics(sliderOptics, k), refraction, cornerRadius: 999 }
-      const lens = pressedLens(s.press.x, KNOB, { w: KNOB.w * lensScale, h: KNOB.h * lensScale }, 1, o)
+      const lens = pressedLens(s.press.x, KNOB, { w: KNOB.w * lensScale, h: KNOB.h * lensScale }, 1, o, s.focus)
       return {
         ...lens,
         x: MARGIN.x + PAD + KNOB.w / 2 + s.pos.x * travel,
@@ -118,6 +123,27 @@ export function Switch({
       }
     },
   })
+
+  useEffect(() => {
+    const ctrlEl = canvasRef.current?.parentElement
+    if (!ctrlEl) return
+    const ctrl = bindGlassFocusElevation(ctrlEl, {
+      isDisabled: () => disabledRef.current || ctrlEl.matches(":disabled, [aria-disabled='true']"),
+      onUpdate: (lvl) => {
+        sim.current.focus = lvl
+        invalidate()
+      },
+    })
+    focusCtrlRef.current = ctrl
+    return () => {
+      focusCtrlRef.current = null
+      ctrl.destroy()
+    }
+  }, [invalidate])
+
+  useEffect(() => {
+    focusCtrlRef.current?.sync()
+  }, [disabled])
 
   const localX = (e: PointerEvent<HTMLButtonElement>) => e.clientX - e.currentTarget.getBoundingClientRect().left
   const onPointerDown = (e: PointerEvent<HTMLButtonElement>) => {

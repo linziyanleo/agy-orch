@@ -13,8 +13,9 @@
 // and stays still under the pointer: a card holds content, it is not a button. Size and
 // padding are yours, with classes. COPY VERBATIM. MIT — https://github.com/bilalgursen/liquid-glass
 
-import { useMemo, type CSSProperties, type HTMLAttributes, type ReactNode } from 'react'
+import { useMemo, useRef, type CSSProperties, type HTMLAttributes, type ReactNode } from 'react'
 
+import { useGlassFocusElevation } from './glass-elevation'
 import { GlassLayer, type GlassMaterial, type GlassOptics } from './glass-layer'
 
 export type GlassCardProps = {
@@ -29,6 +30,8 @@ export type GlassCardProps = {
   live?: boolean
   /** Fine-tuning of the glass: tint colour, a rim line, frost mix, bend, light and shadow. Merged over the card's own. */
   optics?: GlassOptics
+  /** Keep the focus/active elevation shadow lifted even without DOM focus. */
+  elevated?: boolean
   className?: string
 } & Omit<HTMLAttributes<HTMLDivElement>, 'children' | 'className'>
 
@@ -63,7 +66,8 @@ const CARD_OPTICS: GlassOptics = {
   cursorLight: false,
   shadow: 0,
 }
-const SHADOW = '0 16.5px 36px rgba(0, 0, 0, 0.08), 0 26.4px 55.9px rgba(0, 0, 0, 0.08)'
+const SHADOW =
+  '0 calc(3px + 11px * var(--glass-elev, 0)) calc(10px + 22px * var(--glass-elev, 0)) rgb(0 0 0 / calc(0.025 + 0.05 * var(--glass-elev, 0))), 0 calc(8px + 16px * var(--glass-elev, 0)) calc(20px + 32px * var(--glass-elev, 0)) rgb(0 0 0 / calc(0.02 + 0.05 * var(--glass-elev, 0)))'
 const TINT = 0.85
 /** Dark glass: its own tint colour and cover, a white line just inside the rim and a faint black outline on the very edge. */
 const DARK = { tintColor: '#282828', tint: 0.62, borderColor: '#ffffff', borderAlpha: 0.45, outlineColor: '#000000', outlineAlpha: 0.17 }
@@ -78,7 +82,9 @@ const fallback: Record<GlassMaterial, string> = {
   tinted: '',
 }
 
-export function GlassCard({ children, material = 'clear', tint, blur = BLUR, live = false, optics, className = '', style, ...rest }: GlassCardProps) {
+export function GlassCard({ children, material = 'clear', tint, blur = BLUR, live = false, optics, elevated = false, className = '', style, ...rest }: GlassCardProps) {
+  const hostRef = useRef<HTMLDivElement>(null)
+  useGlassFocusElevation(hostRef, { active: elevated })
   // Rounded unless you bring your own corners: any `rounded-*` class replaces the default
   // (the stylesheet's order, not the class order, would otherwise decide which one wins).
   const corners = /(^|\s)!?rounded-/.test(className) ? '' : 'rounded-[28px]'
@@ -106,7 +112,7 @@ export function GlassCard({ children, material = 'clear', tint, blur = BLUR, liv
     [optics, tint],
   )
   return (
-    <div data-glass-host="" className={`${corners} ${fallback[material]} ${className}`} style={{ ...look, ...style }} {...rest}>
+    <div ref={hostRef} data-glass-host="" className={`${corners} ${fallback[material]} ${className}`} style={{ ...look, ...style }} {...rest}>
       {/* The glass layer must be the host's first child. */}
       <GlassLayer material={material} tint={tint ?? TINT} blur={blur} live={live} swell={false} optics={glass} />
       {/* The drop shadow, under the glass: an outer box-shadow never paints inside its own box. */}
