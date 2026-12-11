@@ -102,14 +102,15 @@ function resolveHostPreloadJs() {
   return null;
 }
 
-function buildStandalonePreloadJs(token, defaultWorkspace) {
+function buildStandalonePreloadJs(token, defaultWorkspace, defaultConversationId = "") {
   const safeToken = JSON.stringify(token);
   const safeWorkspace = JSON.stringify(defaultWorkspace ? [`file://${defaultWorkspace}`] : []);
+  const safeDefaultConversationId = JSON.stringify(defaultConversationId || "");
   return `(function() {
   const token = ${safeToken};
   const workspaces = ${safeWorkspace};
   const params = new URLSearchParams(window.location.search || "");
-  const conversationId = params.get("conversationId") || "";
+  const conversationId = (params.get("conversationId") || "").trim() || ${safeDefaultConversationId};
   function secureFetch(url, options = {}) {
     const headers = new Headers(options.headers || {});
     if (options.body && !headers.has("Content-Type")) {
@@ -172,7 +173,7 @@ export function createPanelServer({
   const startedAt = new Date().toISOString();
 
   const hostPreload = !isStandalone ? resolveHostPreloadJs() : null;
-  const preloadJs = hostPreload || buildStandalonePreloadJs(token, defaultWorkspace);
+  const preloadJs = hostPreload || buildStandalonePreloadJs(token, defaultWorkspace, defaultConversationId);
 
   const handleApi = createApiHandler({
     runStore,

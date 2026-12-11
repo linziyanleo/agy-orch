@@ -29,6 +29,13 @@ import { apiJson, getSidecar, uriToFsPath } from "@/lib/api";
 import { invalidateRolesCache, prefetchConfigCaches } from "@/lib/config-cache";
 import { persistLang, resolveIndependentInitialLang, translate } from "@/lib/i18n";
 import { defaultRunTab, shouldRefreshRun } from "@/lib/run-detail";
+import {
+  buildSummaryQueryString,
+  extractConversationIdFromEvent,
+  extractHostContextFromMessage,
+  readLiveConversationId,
+  RunsSyncController,
+} from "@/lib/runs-sync";
 import { useLiquidTheme } from "@/lib/theme";
 import type {
   ArchiveDialogState,
@@ -66,11 +73,13 @@ const DEFAULT_POLICIES = [
   { id: "never", label: "never" },
 ];
 
-function hardReloadPanel(bustKey?: string) {
+function hardReloadPanel(bustKey?: string, explicitConversationId?: string) {
   try {
     const url = new URL(window.location.href);
-    const convId = getSidecar().conversationId || "";
-    if (convId && !url.searchParams.get("conversationId")) {
+    const convId =
+      (explicitConversationId || "").trim() ||
+      readLiveConversationId(getSidecar(), window.location.search, window.location.hash);
+    if (convId) {
       url.searchParams.set("conversationId", convId);
     }
     url.searchParams.set("_r", bustKey || String(Date.now()));
@@ -160,8 +169,18 @@ function syncDraftFromCapabilities(prev: ChatDraftConfig, cap: CapabilitiesData 
 }
 
 export function App() {
-  const sidecar = useMemo(() => getSidecar(), []);
   const { theme, toggleTheme } = useLiquidTheme();
+
+  // Synchronous single source of truth for conversationId, workspaceUris, runScope, poll queue & req seq
+  const syncRef = useRef<RunsSyncController | null>(null);
+  if (!syncRef.current) {
+    const initialConvId =
+      typeof window !== "undefined"
+        ? readLiveConversationId(getSidecar(), window.location.search, window.location.hash)
+        : "";
+    syncRef.current = new RunsSyncController({ conversationId: initialConvId });
+  }
+  const syncCtrl = syncRef.current;
 
   // Independent language state — NEVER overridden by theme messages or backend uiLang
   const [lang, setLangState] = useState<UiLang>(() => resolveIndependentInitialLang());
@@ -197,8 +216,8 @@ export function App() {
   const isWideHeader = viewportWidth >= 740;
 
   // Core app state
-  const [conversationId] = useState(() => sidecar.conversationId || "");
-  const [workspaceUris, setWorkspaceUris] = useState<string[]>([]);
+  const [conversationId, setConversationId] = useState<string>(() => syncCtrl.conversationId);
+  const [workspaceUris, setWorkspaceUris] = useState<string[]>(() => syncCtrl.workspaceUris);
   const [domain, setDomain] = useState<DomainTab>("runs");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("roles");
@@ -230,12 +249,10 @@ export function App() {
   });
 
   // Phase 1: Skill Runs state
-  const [runScope, setRunScope] = useState<RunScope>(() =>
-    sidecar.conversationId ? "conversation" : "workspace",
-  );
-  const [runCommandFilter, setRunCommandFilter] = useState("all");
+  const [runScope, setRunScope] = useState<RunScope>(() => syncCtrl.runScope);
+  const [runCommandFilter, setRunCommandFilter] = useState(() => syncCtrl.runCommandFilter);
   const [runAgentFilter, setRunAgentFilter] = useState("all");
-  const [runArchiveFilter, setRunArchiveFilter] = useState<ArchiveFilter>("active");
+  const [runArchiveFilter, setRunArchiveFilter] = useState<ArchiveFilter>(() => syncCtrl.runArchiveFilter);
   const [archivedRunsCount, setArchivedRunsCount] = useState(0);
   const [staleRunsCount, setStaleRunsCount] = useState(0);
   const [runQuery, setRunQuery] = useState("");
@@ -307,18 +324,14 @@ export function App() {
       nextTitle = translate(lang, "tabStale", { brand });
     }
     document.title = nextTitle;
-    sidecar.ui?.setTabTitle?.(nextTitle);
-  }, [lang, summary, domain, sidecar]);
+    getSidecar().ui?.setTabTitle?.(nextTitle);
+  }, [lang, summary, domain]);
 
-  // Keep latest state in a ref for async polling closure
+  // Keep latest UI state in a ref for async polling closure.
+  // Authoritative conversationId / workspaceUris / runScope / runCommandFilter / runArchiveFilter live in `syncCtrl`.
   const latestRef = useRef({
     lang,
     domain,
-    conversationId,
-    workspaceUris,
-    runScope,
-    runCommandFilter,
-    runArchiveFilter,
     chatArchiveFilter,
     runs,
     selectedRunId,
@@ -332,11 +345,6 @@ export function App() {
   latestRef.current = {
     lang,
     domain,
-    conversationId,
-    workspaceUris,
-    runScope,
-    runCommandFilter,
-    runArchiveFilter,
     chatArchiveFilter,
     runs,
     selectedRunId,
@@ -348,52 +356,88 @@ export function App() {
     hotUpdating,
   };
 
-  const buildRunsQs = useCallback(
-    (scope: RunScope, command: string, convId: string, uris: string[], archived: ArchiveFilter) => {
-      return new URLSearchParams({
-        scope,
-        conversationId: convId,
-        workspaceUris: uris.join(","),
-        command,
-        archived,
-        limit: "50",
-      }).toString();
+  const syncHostConversationId = useCallback(
+    (opts: { pushed?: string | null; triggerPoll?: boolean } = {}) => {
+      const res = syncCtrl.syncConversationId({
+        sidecar: getSidecar(),
+        search: typeof window !== "undefined" ? window.location.search : "",
+        hash: typeof window !== "undefined" ? window.location.hash : "",
+        ...(opts.pushed !== undefined ? { pushed: opts.pushed } : {}),
+      });
+      if (res.changed) {
+        setConversationId(res.conversationId);
+      }
+      if (res.scopeChanged) {
+        setRunScope(res.runScope);
+      }
+      if ((res.changed || res.scopeChanged) && syncCtrl.runScope === "conversation") {
+        latestRef.current.selectedParentReport = null;
+        latestRef.current.selectedRunId = null;
+        latestRef.current.selectedRunDetail = null;
+        setSelectedParentReport(null);
+        setSelectedRunId(null);
+        setSelectedRunDetail(null);
+        setRunSubtab(null);
+      }
+      if ((res.changed || res.scopeChanged) && opts.triggerPoll !== false) {
+        void pollTickRef.current?.(true);
+      }
+      return res;
     },
-    [],
+    [syncCtrl],
+  );
+
+  const applyWorkspaceUris = useCallback(
+    (rawUris: unknown, { triggerPoll = false }: { triggerPoll?: boolean } = {}) => {
+      const res = syncCtrl.applyWorkspaceUris(rawUris);
+      if (res.changed) {
+        setWorkspaceUris(res.workspaceUris);
+      }
+      if (res.workspaceUris[0]) {
+        setDraftConfig((prev) => (prev.cwd ? prev : { ...prev, cwd: uriToFsPath(res.workspaceUris[0]) }));
+      }
+      const convRes = syncHostConversationId({ triggerPoll: false });
+      if (triggerPoll || convRes.changed || convRes.scopeChanged) {
+        void pollTickRef.current?.(true);
+      }
+      return res;
+    },
+    [syncCtrl, syncHostConversationId],
   );
 
   const refreshRunsList = useCallback(
-    async (overrideScope?: RunScope, overrideCmd?: string, overrideArchived?: ArchiveFilter) => {
-      const cur = latestRef.current;
-      const sc = overrideScope ?? cur.runScope;
-      const cmd = overrideCmd ?? cur.runCommandFilter;
-      const arch = overrideArchived ?? cur.runArchiveFilter;
-      const queryQs = buildRunsQs(sc, cmd, cur.conversationId, cur.workspaceUris, arch);
-      const scopeQs = buildRunsQs(sc, "all", cur.conversationId, cur.workspaceUris, arch);
-      type RunsResp = { runs?: RunSummary[]; archivedCount?: number; staleCount?: number };
-      const scopedReq = apiJson<RunsResp>(`/api/runs?${scopeQs}`);
-      const [allRes, filteredRes] = await Promise.all([
-        scopedReq,
-        queryQs === scopeQs ? scopedReq : apiJson<RunsResp>(`/api/runs?${queryQs}`),
-      ]);
-      const allList = allRes.runs || [];
-      const filteredList = filteredRes.runs || [];
-      setScopeRuns(allList);
-      setRuns(filteredList);
-      setArchivedRunsCount(allRes.archivedCount ?? 0);
-      setStaleRunsCount(allRes.staleCount ?? 0);
-      if (
-        latestRef.current.isWide &&
-        !latestRef.current.selectedRunId &&
-        !latestRef.current.selectedParentReport &&
-        filteredList.length > 0
-      ) {
-        setRunSubtab(null);
-        setSelectedRunId(filteredList[0].runId);
-      }
-      return filteredList;
+    async (
+      overrideScope?: RunScope,
+      overrideCmd?: string,
+      overrideArchived?: ArchiveFilter,
+      opts: { force?: boolean } = {},
+    ) => {
+      return syncCtrl.refreshRuns({
+        fetchJson: (url) => apiJson(url),
+        overrideScope,
+        overrideCmd,
+        overrideArchived,
+        force: Boolean(opts.force),
+        onApply: ({ allList, filteredList, archivedCount, staleCount }) => {
+          latestRef.current.runs = filteredList;
+          setScopeRuns(allList);
+          setRuns(filteredList);
+          setArchivedRunsCount(archivedCount);
+          setStaleRunsCount(staleCount);
+          if (
+            latestRef.current.isWide &&
+            !latestRef.current.selectedRunId &&
+            !latestRef.current.selectedParentReport &&
+            filteredList.length > 0
+          ) {
+            latestRef.current.selectedRunId = filteredList[0].runId;
+            setRunSubtab(null);
+            setSelectedRunId(filteredList[0].runId);
+          }
+        },
+      });
     },
-    [buildRunsQs],
+    [syncCtrl],
   );
 
   const refreshSelectedRunDetail = useCallback(async (ifRevision?: string) => {
@@ -401,8 +445,8 @@ export function App() {
     const id = cur.selectedRunId;
     if (!id) return;
     const qs = new URLSearchParams({
-      conversationId: cur.conversationId,
-      workspaceUris: cur.workspaceUris.join(","),
+      conversationId: syncCtrl.conversationId,
+      workspaceUris: syncCtrl.workspaceUris.join(","),
       includeEvents: "0",
     });
     const key = `${id}?${qs}`;
@@ -419,7 +463,7 @@ export function App() {
     } finally {
       if (detailRequest.current === request) detailRequest.current = null;
     }
-  }, []);
+  }, [syncCtrl]);
 
   const activateThread = useCallback((id: string | null, detail: CodexThreadDetail | null = null) => {
     setSelectedThreadId((prevId) => {
@@ -446,7 +490,7 @@ export function App() {
       const cur = latestRef.current;
       const arch = overrideArchived ?? cur.chatArchiveFilter;
       const qs = new URLSearchParams({
-        workspaceUris: cur.workspaceUris.join(","),
+        workspaceUris: syncCtrl.workspaceUris.join(","),
         archived: arch,
         limit: "30",
         ...(syncServer ? { sync: "1" } : {}),
@@ -462,7 +506,7 @@ export function App() {
       }
       return list;
     },
-    [],
+    [syncCtrl],
   );
 
   const refreshSelectedThreadDetail = useCallback(async (threadIdOverride?: string | null) => {
@@ -575,103 +619,174 @@ export function App() {
     }
   }, []);
 
-  // Adaptive Polling Loop
-  const pollInFlightRef = useRef(false);
+  // Adaptive Polling Loop (with queued forced polls so boot/workspace/conversation triggers are never dropped)
   const pollTimerRef = useRef<number | null>(null);
-  const lastRunsPollKeyRef = useRef("");
   const lastThreadsCursorRef = useRef("");
 
-  const pollTick = useCallback(async (force = false) => {
-    if (pollInFlightRef.current || latestRef.current.hotUpdating) return;
-    pollInFlightRef.current = true;
-    let latestSum: SummaryData | null = null;
-    try {
-      const cur = latestRef.current;
-      const summaryQs = new URLSearchParams({
-        conversationId: cur.conversationId,
-        workspaceUris: cur.workspaceUris.join(","),
-      });
-      const sum = await apiJson<SummaryData>(`/api/summary?${summaryQs.toString()}`);
-      latestSum = sum;
-      setSummary(sum);
-
-      if (initialBootIdRef.current && sum.bootId && sum.bootId !== initialBootIdRef.current) {
-        hardReloadPanel(sum.bootId);
-        return;
+  const pollTick = useCallback(
+    (force = false) => {
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = null;
       }
-      if (
-        initialAssetVersionRef.current &&
-        sum.assetVersion &&
-        sum.assetVersion !== initialAssetVersionRef.current
-      ) {
-        setAssetChanged(true);
-      }
+      let latestSum: SummaryData | null = null;
+      return syncCtrl.runPoll(
+        force,
+        async (effectiveForce) => {
+          try {
+            const convSync = syncHostConversationId({ triggerPoll: false });
+            const forceFetch = effectiveForce || convSync.changed || convSync.scopeChanged;
+            const sigBeforeSummary = syncCtrl.contextSignature();
+            const summaryQs = buildSummaryQueryString({
+              conversationId: syncCtrl.conversationId,
+              workspaceUris: syncCtrl.workspaceUris,
+              force: forceFetch,
+            });
+            const sum = await apiJson<SummaryData>(`/api/summary?${summaryQs}`);
+            latestSum = sum;
+            setSummary(sum);
 
-      const runsPollKey = `${sum.runsStateCursor || ""}|${cur.runScope}|${cur.runCommandFilter}|${cur.runArchiveFilter}|${cur.conversationId}|${cur.workspaceUris.join(",")}`;
-      const threadsCursorKey = `${sum.cursor}|${cur.chatArchiveFilter}|${cur.workspaceUris.join(",")}`;
-      const shouldPollRuns = force || !sum.runsStateCursor || runsPollKey !== lastRunsPollKeyRef.current;
-      const shouldPollThreads = force || threadsCursorKey !== lastThreadsCursorRef.current;
+            if (initialBootIdRef.current && sum.bootId && sum.bootId !== initialBootIdRef.current) {
+              hardReloadPanel(sum.bootId, syncCtrl.conversationId);
+              return { stop: true };
+            }
+            if (
+              initialAssetVersionRef.current &&
+              sum.assetVersion &&
+              sum.assetVersion !== initialAssetVersionRef.current
+            ) {
+              setAssetChanged(true);
+            }
 
-      const [listedRuns] = await Promise.all([
-        shouldPollRuns ? refreshRunsList() : Promise.resolve(latestRef.current.runs),
-        shouldPollThreads ? refreshThreadsList() : Promise.resolve(undefined),
-      ]);
-      if (shouldPollRuns) lastRunsPollKeyRef.current = runsPollKey;
-      if (shouldPollThreads) lastThreadsCursorRef.current = threadsCursorKey;
+            syncHostConversationId({ triggerPoll: false });
+            const contextChangedDuringSummary = syncCtrl.contextSignature() !== sigBeforeSummary;
+            const { shouldPoll: shouldPollRuns, pollKey: runsPollKey } = syncCtrl.shouldPollRuns(
+              sum.runsStateCursor,
+              forceFetch || contextChangedDuringSummary,
+            );
+            const threadsCursorKey = `${sum.cursor}|${latestRef.current.chatArchiveFilter}|${syncCtrl.workspaceUris.join(",")}`;
+            const shouldPollThreads =
+              forceFetch || contextChangedDuringSummary || threadsCursorKey !== lastThreadsCursorRef.current;
 
-      const { domain, selectedRunId, selectedRunDetail, selectedParentReport } = latestRef.current;
-      if (domain === "runs" && selectedRunId && !selectedParentReport) {
-        const listed = listedRuns.find(run => run.runId === selectedRunId);
-        const detail = selectedRunDetail?.runId === selectedRunId ? selectedRunDetail : null;
-        if (shouldRefreshRun(detail, listed)) {
-          await refreshSelectedRunDetail(!listed && detail?.executionStatus !== "running" ? detail?.detailRevision : undefined);
-        }
-      } else if (latestRef.current.domain === "codex" && latestRef.current.selectedThreadId) {
-        await refreshSelectedThreadDetail();
-      }
+            const [runsRes] = await Promise.all([
+              shouldPollRuns
+                ? refreshRunsList(undefined, undefined, undefined, {
+                    force: forceFetch || contextChangedDuringSummary,
+                  })
+                : Promise.resolve(null),
+              shouldPollThreads ? refreshThreadsList() : Promise.resolve(undefined),
+            ]);
 
-      setLastSync(
-        new Date().toLocaleTimeString(latestRef.current.lang, { hour: "2-digit", minute: "2-digit" }),
+            if (runsRes && runsRes.applied && !contextChangedDuringSummary) {
+              syncCtrl.markRunsPolled(runsPollKey);
+            }
+            if (contextChangedDuringSummary) {
+              syncCtrl.pendingForcePoll = true;
+            }
+            if (shouldPollThreads) lastThreadsCursorRef.current = threadsCursorKey;
+
+            const listedRuns = runsRes && runsRes.applied ? runsRes.filteredList : latestRef.current.runs;
+            const { domain, selectedRunId, selectedRunDetail, selectedParentReport } = latestRef.current;
+            if (domain === "runs" && selectedRunId && !selectedParentReport) {
+              const listed = listedRuns.find((run) => run.runId === selectedRunId);
+              const detail = selectedRunDetail?.runId === selectedRunId ? selectedRunDetail : null;
+              if (shouldRefreshRun(detail, listed)) {
+                await refreshSelectedRunDetail(
+                  !listed && detail?.executionStatus !== "running" ? detail?.detailRevision : undefined,
+                );
+              }
+            } else if (latestRef.current.domain === "codex" && latestRef.current.selectedThreadId) {
+              await refreshSelectedThreadDetail();
+            }
+
+            setLastSync(
+              new Date().toLocaleTimeString(latestRef.current.lang, { hour: "2-digit", minute: "2-digit" }),
+            );
+            setSyncError("");
+          } catch (err) {
+            setSyncError((err as Error).message);
+          }
+        },
+        {
+          isBlocked: () => latestRef.current.hotUpdating,
+          onIdle: () => {
+            if (pollTimerRef.current !== null) window.clearTimeout(pollTimerRef.current);
+            const cur = latestRef.current;
+            const active =
+              cur.selectedRunDetail?.executionStatus === "running" ||
+              cur.selectedThreadDetail?.status === "running" ||
+              cur.selectedThreadDetail?.status === "waiting_approval" ||
+              (latestSum?.runningSkillRunsCount || 0) > 0 ||
+              (latestSum?.runningCodexTurnsCount || 0) > 0 ||
+              cur.runs.some((r) => r.executionStatus === "running");
+            const delay = document.hidden ? 15_000 : active ? 650 : 2800;
+            pollTimerRef.current = window.setTimeout(() => void pollTickRef.current?.(), delay);
+          },
+        },
       );
-      setSyncError("");
-    } catch (err) {
-      setSyncError((err as Error).message);
-    } finally {
-      pollInFlightRef.current = false;
-      if (pollTimerRef.current !== null) window.clearTimeout(pollTimerRef.current);
-      const cur = latestRef.current;
-      const active =
-        cur.selectedRunDetail?.executionStatus === "running" ||
-        cur.selectedThreadDetail?.status === "running" ||
-        cur.selectedThreadDetail?.status === "waiting_approval" ||
-        (latestSum?.runningSkillRunsCount || 0) > 0 ||
-        (latestSum?.runningCodexTurnsCount || 0) > 0 ||
-        cur.runs.some((r) => r.executionStatus === "running");
-      const delay = document.hidden ? 15_000 : active ? 650 : 2800;
-      pollTimerRef.current = window.setTimeout(() => void pollTick(), delay);
-    }
-  }, [refreshRunsList, refreshThreadsList, refreshSelectedRunDetail, refreshSelectedThreadDetail]);
+    },
+    [
+      syncCtrl,
+      syncHostConversationId,
+      refreshRunsList,
+      refreshThreadsList,
+      refreshSelectedRunDetail,
+      refreshSelectedThreadDetail,
+    ],
+  );
   pollTickRef.current = pollTick;
 
   // Boot effect
   useEffect(() => {
-    const unsub = sidecar.onWorkspaceChange?.((uris) => {
-      const next = Array.isArray(uris) ? uris : [];
-      setWorkspaceUris(next);
-      if (next[0]) {
-        setDraftConfig((prev) => (prev.cwd ? prev : { ...prev, cwd: uriToFsPath(next[0]) }));
-      }
-      void pollTick(true);
+    syncCtrl.resetDisposed();
+    const liveSidecar = getSidecar();
+
+    const unsubWorkspace = liveSidecar.onWorkspaceChange?.((uris) => {
+      applyWorkspaceUris(uris, { triggerPoll: true });
     });
 
+    const unsubConversation = liveSidecar.onConversationChange?.((next) => {
+      const conv = extractConversationIdFromEvent(next);
+      if (conv !== null) {
+        syncHostConversationId({ pushed: conv, triggerPoll: true });
+      }
+    });
+
+    const onHostMessage = (ev: MessageEvent) => {
+      const ctx = extractHostContextFromMessage(ev?.data);
+      if (!ctx) return;
+      let shouldForcePoll = false;
+      if (ctx.workspaceUris !== undefined) {
+        const wsRes = applyWorkspaceUris(ctx.workspaceUris, { triggerPoll: false });
+        if (wsRes.changed || ctx.workspaceUris.length > 0) shouldForcePoll = true;
+      }
+      if (ctx.conversationId !== undefined) {
+        const convRes = syncHostConversationId({ pushed: ctx.conversationId, triggerPoll: false });
+        if (convRes.changed || convRes.scopeChanged) shouldForcePoll = true;
+      }
+      if (shouldForcePoll) {
+        void pollTick(true);
+      }
+    };
+    window.addEventListener("message", onHostMessage);
+
     (async () => {
+      const bootSidecar = getSidecar();
+      syncHostConversationId({ triggerPoll: false });
       try {
-        const uris = await sidecar.getWorkspaceUris?.();
-        if (Array.isArray(uris)) {
-          setWorkspaceUris(uris);
-          if (uris[0]) {
-            setDraftConfig((prev) => (prev.cwd ? prev : { ...prev, cwd: uriToFsPath(uris[0]) }));
+        if (typeof bootSidecar.getConversationId === "function") {
+          const conv = await bootSidecar.getConversationId();
+          if (typeof conv === "string" && conv.trim()) {
+            syncHostConversationId({ pushed: conv.trim(), triggerPoll: false });
           }
+        }
+      } catch {
+        // ignore
+      }
+      try {
+        const uris = await bootSidecar.getWorkspaceUris?.();
+        if (Array.isArray(uris)) {
+          applyWorkspaceUris(uris, { triggerPoll: false });
         }
       } catch {
         // ignore
@@ -681,22 +796,36 @@ export function App() {
       await pollTick(true);
     })();
 
-    const onVis = () => {
-      if (!document.hidden) void pollTick(true);
+    const onForeground = () => {
+      if (document.hidden) return;
+      syncHostConversationId({ triggerPoll: false });
+      void pollTick(true);
     };
-    const onFocus = () => {
-      if (!document.hidden) void pollTick(true);
+    const onLocationChange = () => {
+      syncHostConversationId({ triggerPoll: true });
     };
-    document.addEventListener("visibilitychange", onVis);
-    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onForeground);
+    window.addEventListener("focus", onForeground);
+    window.addEventListener("pageshow", onForeground);
+    window.addEventListener("popstate", onLocationChange);
+    window.addEventListener("hashchange", onLocationChange);
 
     return () => {
-      unsub?.();
-      document.removeEventListener("visibilitychange", onVis);
-      window.removeEventListener("focus", onFocus);
-      if (pollTimerRef.current !== null) window.clearTimeout(pollTimerRef.current);
+      syncCtrl.dispose();
+      unsubWorkspace?.();
+      unsubConversation?.();
+      window.removeEventListener("message", onHostMessage);
+      document.removeEventListener("visibilitychange", onForeground);
+      window.removeEventListener("focus", onForeground);
+      window.removeEventListener("pageshow", onForeground);
+      window.removeEventListener("popstate", onLocationChange);
+      window.removeEventListener("hashchange", onLocationChange);
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
     };
-  }, [sidecar, loadCapabilities, pollTick]);
+  }, [syncCtrl, applyWorkspaceUris, syncHostConversationId, loadCapabilities, pollTick]);
 
   // Check upstream updates at launch and every 30 minutes while Orch Console is in the foreground
   useEffect(() => {
@@ -757,8 +886,12 @@ export function App() {
 
   const handleChangeRunFilter = useCallback(
     async (scope: RunScope, command: string) => {
-      const sameScope = scope === runScope;
-      lastRunsPollKeyRef.current = "";
+      const prevScope = syncCtrl.runScope;
+      const scopeChanged = scope !== prevScope;
+      syncCtrl.setRunFilter(scope, command, { markUserSelected: true });
+      latestRef.current.selectedParentReport = null;
+      latestRef.current.selectedRunId = null;
+      latestRef.current.selectedRunDetail = null;
       setRunScope(scope);
       setRunCommandFilter(command);
       setSelectedParentReport(null);
@@ -767,31 +900,68 @@ export function App() {
       setEventFilter("all");
       setRunSubtab(null);
       setFindingFilter("all");
-      if (!sameScope) setScopeRuns([]);
+      if (scopeChanged) setScopeRuns([]);
+
+      const liveSidecar = getSidecar();
+      const convSync = syncHostConversationId({ triggerPoll: false });
+      let convDetected = convSync.changed;
+      if (scope === "conversation" && !syncCtrl.conversationId && typeof liveSidecar.getConversationId === "function") {
+        try {
+          const fetchedConv = await liveSidecar.getConversationId();
+          if (typeof fetchedConv === "string" && fetchedConv.trim()) {
+            const pushedRes = syncHostConversationId({ pushed: fetchedConv.trim(), triggerPoll: false });
+            if (pushedRes.changed) convDetected = true;
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (syncCtrl.workspaceUris.length === 0 && typeof liveSidecar.getWorkspaceUris === "function") {
+        try {
+          const uris = await liveSidecar.getWorkspaceUris();
+          if (Array.isArray(uris) && uris.length > 0) {
+            applyWorkspaceUris(uris, { triggerPoll: false });
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      // If another filter change happened while awaiting host getters, let the newer call win.
+      if (syncCtrl.runCommandFilter !== command || (scopeChanged && syncCtrl.runScope !== scope)) {
+        return;
+      }
+
       try {
-        await refreshRunsList(scope, command);
+        await refreshRunsList(syncCtrl.runScope, command, undefined, { force: true });
         setSyncError("");
+        if (convDetected) {
+          void pollTickRef.current?.(true);
+        }
       } catch (err) {
         setSyncError((err as Error).message);
       }
     },
-    [runScope, refreshRunsList],
+    [syncCtrl, syncHostConversationId, applyWorkspaceUris, refreshRunsList],
   );
 
   const handleChangeRunArchiveFilter = useCallback(
     async (next: ArchiveFilter) => {
-      lastRunsPollKeyRef.current = "";
+      syncCtrl.setRunArchiveFilter(next);
+      latestRef.current.selectedParentReport = null;
+      latestRef.current.selectedRunId = null;
+      latestRef.current.selectedRunDetail = null;
       setRunArchiveFilter(next);
       setSelectedParentReport(null);
       setSelectedRunId(null);
       setSelectedRunDetail(null);
       try {
-        await refreshRunsList(undefined, undefined, next);
+        await refreshRunsList(undefined, undefined, next, { force: true });
       } catch (err) {
         setSyncError((err as Error).message);
       }
     },
-    [refreshRunsList],
+    [syncCtrl, refreshRunsList],
   );
 
   const handleChangeChatArchiveFilter = useCallback(
@@ -820,7 +990,7 @@ export function App() {
           method: "POST",
           body: JSON.stringify({ archived: true }),
         });
-        if (latestRef.current.selectedRunId === runId && latestRef.current.runArchiveFilter === "active") {
+        if (latestRef.current.selectedRunId === runId && syncCtrl.runArchiveFilter === "active") {
           setSelectedRunId(null);
           setSelectedRunDetail(null);
         }
@@ -830,7 +1000,7 @@ export function App() {
         toast.error((err as Error).message);
       }
     },
-    [tr, pollTick],
+    [syncCtrl, tr, pollTick],
   );
 
   const handleRestoreRun = useCallback(
@@ -840,7 +1010,7 @@ export function App() {
           method: "POST",
           body: JSON.stringify({ archived: false }),
         });
-        if (latestRef.current.selectedRunId === runId && latestRef.current.runArchiveFilter === "archived") {
+        if (latestRef.current.selectedRunId === runId && syncCtrl.runArchiveFilter === "archived") {
           setSelectedRunId(null);
           setSelectedRunDetail(null);
         }
@@ -850,7 +1020,7 @@ export function App() {
         toast.error((err as Error).message);
       }
     },
-    [tr, pollTick],
+    [syncCtrl, tr, pollTick],
   );
 
   const handleArchiveThread = useCallback(
@@ -900,15 +1070,15 @@ export function App() {
         const out = await apiJson<{ cleanedCount?: number; cleanedRunIds?: string[] }>("/api/runs/clean-stale", {
           method: "POST",
           body: JSON.stringify({
-            scope: cur.runScope,
-            conversationId: cur.conversationId,
-            workspaceUris: cur.workspaceUris.join(","),
+            scope: syncCtrl.runScope,
+            conversationId: syncCtrl.conversationId,
+            workspaceUris: syncCtrl.workspaceUris.join(","),
           }),
         });
         const n = out.cleanedCount || 0;
         if (
           cur.selectedRunId &&
-          cur.runArchiveFilter === "active" &&
+          syncCtrl.runArchiveFilter === "active" &&
           out.cleanedRunIds?.includes(cur.selectedRunId)
         ) {
           setSelectedRunId(null);
@@ -924,7 +1094,7 @@ export function App() {
           method: "POST",
           body: JSON.stringify({ archived: true }),
         });
-        if (latestRef.current.selectedRunId === modal.targetId && latestRef.current.runArchiveFilter === "active") {
+        if (latestRef.current.selectedRunId === modal.targetId && syncCtrl.runArchiveFilter === "active") {
           setSelectedRunId(null);
           setSelectedRunDetail(null);
         }
@@ -949,7 +1119,7 @@ export function App() {
         await pollTick(true);
       }
     },
-    [tr, pollTick],
+    [syncCtrl, tr, pollTick],
   );
 
   const applyRunActionDetail = useCallback((detail: RunDetail) => {
@@ -1311,7 +1481,8 @@ export function App() {
     if (!message || shareModal.sending) return;
     setShareModal((prev) => (prev ? { ...prev, sending: true } : null));
     try {
-      const res = await sidecar.agent?.sendMessage(message, conversationId || undefined);
+      const targetConv = syncCtrl.conversationId || conversationId || undefined;
+      const res = await getSidecar().agent?.sendMessage(message, targetConv);
       setShareModal(null);
       toast.success(res?.copied ? tr("shareCopiedStandalone") : tr("shareSentMain"));
     } catch (err) {
@@ -1319,7 +1490,7 @@ export function App() {
       toast.error(tr("shareFailed", { msg: (err as Error).message }));
       throw err;
     }
-  }, [shareModal, sidecar, conversationId, tr]);
+  }, [shareModal, syncCtrl, conversationId, tr]);
 
   const handleRetryCodex = useCallback(async () => {
     try {
@@ -1346,7 +1517,7 @@ export function App() {
           if (health?.ok && bootChanged) {
             setHotUpdateMsg(tr("msgReloadReady"));
             const bust = String(health.bootId || health.assetVersion || Date.now());
-            setTimeout(() => hardReloadPanel(bust), 180);
+            setTimeout(() => hardReloadPanel(bust, syncCtrl.conversationId), 180);
             return;
           }
         } catch {
@@ -1357,7 +1528,7 @@ export function App() {
       setHotUpdateMsg("");
       toast.error(tr("msgReloadTimeout"));
     },
-    [tr],
+    [syncCtrl, tr],
   );
 
   const handleHotReload = useCallback(async () => {
@@ -1372,14 +1543,14 @@ export function App() {
       if (out.restarting) {
         await waitForRespawn(out.previousBootId || initialBootIdRef.current);
       } else {
-        hardReloadPanel();
+        hardReloadPanel(undefined, syncCtrl.conversationId);
       }
     } catch (err) {
       setHotUpdating(false);
       setHotUpdateMsg("");
       toast.error((err as Error).message);
     }
-  }, [hotUpdating, tr, waitForRespawn]);
+  }, [hotUpdating, syncCtrl, tr, waitForRespawn]);
 
   const handleHotUpdate = useCallback(async () => {
     if (hotUpdating) return;
@@ -1404,14 +1575,14 @@ export function App() {
         toast.info(tr("msgReloadDeferred"));
         await loadUpdateStatus({ fetchRemote: true, silent: true });
       } else {
-        hardReloadPanel();
+        hardReloadPanel(undefined, syncCtrl.conversationId);
       }
     } catch (err) {
       setHotUpdating(false);
       setHotUpdateMsg("");
       toast.error((err as Error).message);
     }
-  }, [hotUpdating, tr, waitForRespawn, loadUpdateStatus]);
+  }, [hotUpdating, syncCtrl, tr, waitForRespawn, loadUpdateStatus]);
 
   const openSettings = useCallback(
     (tab?: SettingsTab) => {
@@ -1554,7 +1725,7 @@ export function App() {
               size="sm"
               material="tinted"
               className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
-              onClick={() => hardReloadPanel()}
+              onClick={() => hardReloadPanel(undefined, syncCtrl.conversationId)}
             >
               {tr("clickHotRefresh")}
             </GlassButton>
@@ -1569,11 +1740,18 @@ export function App() {
           domain={domain}
           settingsOpen={settingsOpen}
           onDomainChange={(next) => {
+            latestRef.current.domain = next;
             setDomain(next);
-            if (next === "runs" && !isWide) {
-              setSelectedParentReport(null);
-              setSelectedRunId(null);
-              setSelectedRunDetail(null);
+            if (next === "runs") {
+              syncHostConversationId({ triggerPoll: false });
+              if (!isWide) {
+                latestRef.current.selectedParentReport = null;
+                latestRef.current.selectedRunId = null;
+                latestRef.current.selectedRunDetail = null;
+                setSelectedParentReport(null);
+                setSelectedRunId(null);
+                setSelectedRunDetail(null);
+              }
             }
             if (next === "codex") {
               if (!capabilities?.modelsLoaded) void refreshCodexModels({ forceRefresh: false });
@@ -1928,7 +2106,7 @@ export function App() {
         onOpenAgentSettings={openAgentSettings}
         onCreateThread={handleCreateThread}
         shareModal={shareModal}
-        isStandalone={Boolean(sidecar.isStandalone)}
+        isStandalone={Boolean(getSidecar().isStandalone)}
         conversationId={conversationId}
         onCloseShare={() => setShareModal(null)}
         onToggleShareSection={(idx, enabled) =>

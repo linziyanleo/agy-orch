@@ -331,38 +331,65 @@ export class RunStore {
     return cursor;
   }
 
-  #lookupHostContext(conversationId, roots) {
+  #lookupHostContext(conversationId, roots, force = false) {
     const dataDir = process.env.ANTIGRAVITY_APP_DATA_DIR;
     if (!dataDir || (!conversationId && !roots.length)) return null;
     const key = JSON.stringify([dataDir, conversationId, roots]);
-    if (this.#lastProjectLookup?.key === key && this.#lastProjectLookup.expires > Date.now()) {
+    if (!force && this.#lastProjectLookup?.key === key && this.#lastProjectLookup.expires > Date.now()) {
       return this.#lastProjectLookup.context;
     }
-    const context = { projectId: "", workspaceRoots: [], conversations: new Set() };
+    const context = { projectId: "", title: "", workspaceRoots: [], conversations: new Set() };
     let db;
+    let failed = false;
+    let matchedConversationRow = false;
+    const dbPath = path.join(dataDir, "conversation_summaries.db");
     try {
-      db = new DatabaseSync(path.join(dataDir, "conversation_summaries.db"), { readOnly: true });
-      if (conversationId) {
-        const row = db.prepare("SELECT project_id, workspace_uris, title FROM conversation_summaries WHERE conversation_id = ?").get(conversationId);
-        context.projectId = row?.project_id || "";
-        context.title = row?.title || "";
-        if (row?.workspace_uris) context.workspaceRoots = normalizeWorkspaceUris(JSON.parse(row.workspace_uris));
-      }
-      const effectiveRoots = roots.length ? roots : context.workspaceRoots;
-      if (effectiveRoots.length) {
-        const rows = db.prepare(`
-          SELECT conversation_id FROM conversation_summaries
-          WHERE EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(workspace_uris) THEN workspace_uris ELSE '[]' END) AS ws
-            WHERE ws.value IN (SELECT value FROM json_each(?)))
-        `).all(JSON.stringify(effectiveRoots.map((root) => pathToFileURL(root).href)));
-        for (const row of rows) context.conversations.add(row.conversation_id);
+      if (fs.existsSync(dbPath)) {
+        db = new DatabaseSync(dbPath, { readOnly: true });
+        if (conversationId) {
+          const row = db.prepare("SELECT project_id, workspace_uris, title FROM conversation_summaries WHERE conversation_id = ?").get(conversationId);
+          if (row) {
+            matchedConversationRow = true;
+            context.projectId = row.project_id || "";
+            context.title = row.title || "";
+            if (row.workspace_uris) {
+              try {
+                context.workspaceRoots = normalizeWorkspaceUris(JSON.parse(row.workspace_uris));
+              } catch {
+                // ignore malformed workspace_uris JSON
+              }
+            }
+          }
+        }
+        const effectiveRoots = roots.length ? roots : context.workspaceRoots;
+        if (effectiveRoots.length) {
+          const rows = db.prepare(`
+            SELECT conversation_id FROM conversation_summaries
+            WHERE EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(workspace_uris) THEN workspace_uris ELSE '[]' END) AS ws
+              WHERE ws.value IN (SELECT value FROM json_each(?)))
+          `).all(JSON.stringify(effectiveRoots.map((root) => pathToFileURL(root).href)));
+          for (const row of rows) {
+            if (row?.conversation_id) context.conversations.add(row.conversation_id);
+          }
+        }
       }
     } catch {
+      failed = true;
       // Older hosts can omit the local index. Path matches remain available.
     } finally {
       db?.close();
     }
-    this.#lastProjectLookup = { key, context, expires: Date.now() + 30_000 };
+    const hasMeaningfulContext = Boolean(
+      context.projectId ||
+      context.title ||
+      context.workspaceRoots.length > 0 ||
+      context.conversations.size > 0
+    );
+    if (!failed && hasMeaningfulContext && (!conversationId || matchedConversationRow)) {
+      this.#lastProjectLookup = { key, context, expires: Date.now() + 30_000 };
+    } else if (this.#lastProjectLookup?.key === key) {
+      this.#lastProjectLookup = null;
+    }
     return context;
   }
 
@@ -718,9 +745,22 @@ export class RunStore {
     linkedThreadsByRunId = null,
     force = false,
   } = {}) {
-    const all = this.#scanAllRuns(force);
+    let all = this.#scanAllRuns(force);
+    if (
+      !force &&
+      scope === "conversation" &&
+      conversationId &&
+      !all.some((run) => run.conversation_id === conversationId)
+    ) {
+      all = this.#scanAllRuns(true);
+    }
     const roots = normalizeWorkspaceUris(workspaceUris);
-    const { currentProject, effectiveRoots, hostContext } = this.#scopeContext(conversationId, roots, projectId);
+    const { currentProject, effectiveRoots, hostContext } = this.#scopeContext(
+      conversationId,
+      roots,
+      projectId,
+      { force, allRuns: all },
+    );
     const maxItems = Math.max(1, Math.min(200, Number(limit) || 50));
     const archiveMode = archived === "archived" || archived === "all" ? archived : "active";
 
@@ -802,8 +842,14 @@ export class RunStore {
     return activity;
   }
 
-  getStateCursor(linkedThreadsByRunId = null) {
-    const all = this.#scanAllRuns();
+  getStateCursor(linkedThreadsByRunId = null, options = {}) {
+    const {
+      conversationId = "",
+      projectId = "",
+      workspaceUris = [],
+      force = false,
+    } = options && typeof options === "object" ? options : {};
+    const all = this.#scanAllRuns(force);
     const parts = [String(this.#archiveStore.getVersion())];
     const parentIds = [];
     const seenParents = new Set();
@@ -823,18 +869,32 @@ export class RunStore {
       }
     }
     for (const convId of parentIds) {
-      parts.push(`parent:${convId}:${this.#getParentCursor(convId)}`);
+      parts.push(`parent:${convId}:${this.#getParentCursor(convId, force)}`);
+    }
+    const roots = normalizeWorkspaceUris(workspaceUris);
+    if (conversationId || roots.length > 0 || projectId) {
+      const { currentProject, effectiveRoots, hostContext } = this.#scopeContext(
+        conversationId,
+        roots,
+        projectId,
+        { force, allRuns: all },
+      );
+      const convList = hostContext?.conversations ? [...hostContext.conversations].sort() : [];
+      parts.push(
+        `scope:${conversationId}:${currentProject || ""}:${effectiveRoots.join(",")}:${convList.join(",")}`,
+      );
     }
     return crypto.createHash("sha256").update(parts.join("|")).digest("hex").slice(0, 16);
   }
 
-  #scopeContext(conversationId, roots, projectId) {
-    const runProject = projectId || (conversationId && this.#scanAllRuns().find(
+  #scopeContext(conversationId, roots, projectId, { force = false, allRuns = null } = {}) {
+    const runs = allRuns ?? this.#scanAllRuns(force);
+    const runProject = projectId || (conversationId && runs.find(
       (run) => run.conversation_id === conversationId && run.project_id
     )?.project_id);
-    const hostContext = this.#lookupHostContext(conversationId, roots);
+    const hostContext = this.#lookupHostContext(conversationId, roots, force);
     return {
-      currentProject: runProject || hostContext?.projectId,
+      currentProject: runProject || hostContext?.projectId || "",
       effectiveRoots: roots.length ? roots : (hostContext?.workspaceRoots || []),
       hostContext,
     };
@@ -878,7 +938,7 @@ export class RunStore {
     return { ok: true, cleanedCount: staleIds.length, cleanedRunIds: staleIds };
   }
 
-  getSummaryCounts({ conversationId = "", projectId = "", workspaceUris = [], linkedThreadsByRunId = null } = {}) {
+  getSummaryCounts({ conversationId = "", projectId = "", workspaceUris = [], linkedThreadsByRunId = null, force = false } = {}) {
     const { runs, cursor } = this.listRuns({
       scope: conversationId ? "conversation" : "workspace",
       conversationId,
@@ -886,6 +946,7 @@ export class RunStore {
       workspaceUris,
       limit: 100,
       linkedThreadsByRunId,
+      force,
     });
     let runningSkillRunsCount = 0;
     let unresolvedBlockingFindingsCount = 0;
