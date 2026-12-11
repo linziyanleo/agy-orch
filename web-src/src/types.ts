@@ -216,6 +216,18 @@ export interface RunEventItem {
   };
 }
 
+export interface RunEventPage {
+  source: string | null;
+  startOffset: number;
+  endOffset: number;
+  nextBefore: string | null;
+  items: Array<RunEventItem & {
+    offset: number;
+    byteLength: number;
+    lineStatus?: "oversized" | "malformed";
+  }>;
+}
+
 export interface RunChangedFile {
   path: string;
   status: string;
@@ -226,6 +238,7 @@ export interface RunChangedFile {
 
 export interface RunSummary {
   runId: string;
+  detailRevision?: string;
   taskId: string;
   goalTitle?: string;
   taskScope?: string;
@@ -265,6 +278,7 @@ export interface RunSummary {
   };
   liveActivity?: {
     summary?: string;
+    updatedAt?: string;
   };
 }
 
@@ -275,6 +289,7 @@ export interface ParentActivity {
 }
 
 export interface RunDetail extends RunSummary {
+  resultSources?: { record: string; lastMessage: string | null; events: string };
   events?: {
     totalCount: number;
     items: RunEventItem[];

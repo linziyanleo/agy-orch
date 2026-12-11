@@ -25,6 +25,8 @@ import { GlassFilterDropdown } from "@/components/GlassFilterDropdown";
 import { GlassLoading } from "@/components/GlassLoading";
 import { GlassButton, GlassTabs } from "@/components/liquid-glass";
 import { openFileInHost } from "@/lib/api";
+import { defaultRunTab } from "@/lib/run-detail";
+import { useRunEvents } from "@/lib/use-run-events";
 import { BackendLogo } from "@/lib/brand-icons";
 import {
   formatAcceptanceStatus,
@@ -127,6 +129,10 @@ export function RunDetailPane({
   onSwitchToCodex,
   tr,
 }: RunDetailPaneProps) {
+  const findingsInInspector = showInspector && run?.parsedOutput?.kind === "review";
+  const activeTab = findingsInInspector && subtab === "findings" ? defaultRunTab(run.executionStatus) : subtab;
+  const stream = useRunEvents(activeTab === "stream" ? run?.runId ?? null : null,
+    run?.executionStatus === "running" ? run.liveActivity?.updatedAt : run?.executionStatus);
   if (!run && selectedRunId) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
@@ -175,27 +181,18 @@ export function RunDetailPane({
   }
 
   const findings = run.parsedOutput?.kind === "review" ? run.parsedOutput.findings || [] : [];
-  const findingsInInspector = showInspector && run.parsedOutput?.kind === "review";
-  const activeTab: RunSubtab = findingsInInspector && subtab === "findings" ? "stream" : subtab;
 
   const rounds = scopeRuns
     .filter((r) => r.taskId === run.taskId && r.command === run.command && r.cwd === run.cwd && (r.round || 0) > 0)
     .sort((a, b) => (a.round || 0) - (b.round || 0));
 
-  const events = run.events?.items || [];
+  const events = stream.page?.items || [];
   const eventTypeSet = Array.from(new Set(events.map((e) => e.itemType)));
   const filteredEvents = events.filter((e) => eventFilter === "all" || e.itemType === eventFilter);
 
   const subtabOptions: Array<{ value: RunSubtab; label: React.ReactNode }> = [
-    {
-      value: "stream",
-      label: (
-        <span className="inline-flex items-center gap-1.5">
-          {tr("subtabStream")}
-          <span className="font-mono text-[10.5px] opacity-65 tabular-nums">{run.events?.totalCount || 0}</span>
-        </span>
-      ),
-    },
+    { value: "overview", label: tr("subtabResult") },
+    { value: "stream", label: tr("subtabStream") },
     ...(!findingsInInspector
       ? [
           {
@@ -230,7 +227,6 @@ export function RunDetailPane({
         </span>
       ),
     },
-    { value: "overview", label: tr("subtabOverview") },
     ...(run.backend === "codex" && run.backendSessionId
       ? [{ value: "history" as const, label: tr("runHistory") }] : []),
   ];
@@ -478,6 +474,22 @@ export function RunDetailPane({
         {activeTab === "history" && <RunHistory key={run.runId} run={run} tr={tr} />}
         {activeTab === "stream" && (
           <div className="flex flex-col gap-2.5">
+            {stream.error && (
+              <div className="flex items-center gap-2 text-[12px]" role="alert">
+                <span>{stream.error}</span>
+                <GlassButton size="sm" onClick={stream.retry}>{tr("retryEvents")}</GlassButton>
+              </div>
+            )}
+            {stream.page && events.length > 0 && (
+              <div className="flex items-center gap-2 text-[12px] text-[var(--lg-muted-fg)]">
+                <span>{tr(stream.page.nextBefore ? "recentEventLines" : "allEventLines", { n: events.length })}</span>
+                {stream.page.nextBefore && (
+                  <GlassButton size="sm" disabled={stream.loadingEarlier} onClick={stream.loadEarlier}>
+                    {tr(stream.loadingEarlier ? "loading" : "earlierEvents")}
+                  </GlassButton>
+                )}
+              </div>
+            )}
             {events.length > 0 && (
               <div>
                 <GlassFilterDropdown
@@ -505,11 +517,14 @@ export function RunDetailPane({
 
             {filteredEvents.length === 0 ? (
               <div className="py-12 text-center text-[12.5px] text-[var(--lg-muted-fg)]">
-                {run.executionStatus === "running" ? tr("waitingEvents") : tr("noEvents")}
+                {!stream.page ? (stream.error ? "" : tr("loading")) :
+                  events.length > 0 ? tr("noMatchingEvents") :
+                  run.executionStatus === "running" ? tr("waitingEvents") :
+                  tr(stream.page.source ? "noEvents" : "missingEventLog")}
               </div>
             ) : (
               <div className="overflow-hidden rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface)]">
-                {filteredEvents.map((ev, idx) => {
+                {filteredEvents.map((ev) => {
                   const meta = EVENT_TYPES[ev.itemType] || EVENT_TYPES.system;
                   const toneCls =
                     ev.status === "failed"
@@ -528,13 +543,14 @@ export function RunDetailPane({
                   const rowHeader = (
                     <>
                       <time className="shrink-0 font-mono text-[11px] text-[var(--lg-muted-fg)] tabular-nums">
-                        {ev.timestamp ? new Date(ev.timestamp).toLocaleTimeString(lang) : `#${ev.seq}`}
+                        {ev.timestamp ? new Date(ev.timestamp).toLocaleTimeString(lang) : `@${ev.offset} B`}
                       </time>
                       <span className={`shrink-0 ${toneCls}`} title={tr(meta.labelKey)}>
                         <HugeiconsIcon icon={meta.icon} className="size-3.5" />
                       </span>
                       <span className="min-w-0 flex-1 truncate text-[var(--lg-fg)]">
-                        {formatEventTitle(ev.title, meta.labelKey, tr)}
+                        {ev.lineStatus ? tr(ev.lineStatus === "oversized" ? "oversizedEvent" : "malformedEvent", { n: ev.byteLength }) :
+                          formatEventTitle(ev.title, meta.labelKey, tr)}
                       </span>
                       {ev.command?.exitCode !== null && ev.command?.exitCode !== undefined && (
                         <span
@@ -553,7 +569,7 @@ export function RunDetailPane({
                   if (!hasBody) {
                     return (
                       <div
-                        key={ev.seq ?? ev.id ?? idx}
+                        key={ev.offset}
                         className="exec-block flex items-center gap-2.5 border-b border-[var(--lg-border)] px-3 py-2 text-[12px] last:border-b-0"
                       >
                         {rowHeader}
@@ -563,7 +579,7 @@ export function RunDetailPane({
 
                   return (
                     <details
-                      key={ev.seq ?? ev.id ?? idx}
+                      key={ev.offset}
                       open={ev.itemType === "error"}
                       className="disclose exec-block group border-b border-[var(--lg-border)] last:border-b-0"
                     >
@@ -728,7 +744,34 @@ export function RunDetailPane({
         {/* OVERVIEW TAB */}
         {activeTab === "overview" && (
           <div className="flex flex-col gap-3">
+            {run.resultSources && (
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[11.5px]">
+                <span className="text-[var(--lg-muted-fg)]">{tr("resultSources")}</span>
+                {([
+                  ["resultRecord", run.resultSources.record],
+                  ["resultFile", run.resultSources.lastMessage],
+                  ["eventFile", run.resultSources.events],
+                ] as const).map(([label, file]) => file && (
+                  <button key={label} title={file} className="cursor-pointer text-[var(--lg-primary)] underline"
+                    onClick={() => openFileInHost(run.effectiveCwd, file)}>
+                    {tr(label)} · {file.split("/").pop()}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface)] p-4">
+              {outSummary && <RunReport key={run.runId} run={run} tr={tr} text={outSummary} />}
+              {customJson && <pre className="overflow-auto whitespace-pre-wrap break-words">{customJson}</pre>}
+              {(run.parsedOutput?.kind === "delegate" || run.parsedOutput?.kind === "review") && (
+                <details className="mt-2 text-[12px]">
+                  <summary className="cursor-pointer">{tr("structuredResult")}</summary>
+                  <pre className="overflow-auto whitespace-pre-wrap break-words">{JSON.stringify(run.parsedOutput, null, 2)}</pre>
+                </details>
+              )}
+              {!run.parsedOutput && <span className="text-[12px] text-[var(--lg-muted-fg)]">{tr("noRunResult")}</span>}
+            </div>
+            <details className="rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface)] p-4">
+              <summary className="cursor-pointer text-[12px]">{tr("subtabOverview")}</summary>
               <dl className="m-0 grid grid-cols-[92px_minmax(0,1fr)] gap-x-3 gap-y-2 text-[12px]">
                 <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvRunId")}</dt>
                 <dd className="m-0 font-mono break-all text-[var(--lg-fg)]">{run.runId}</dd>
@@ -764,21 +807,7 @@ export function RunDetailPane({
                   {formatFreshnessStatus(run.freshnessStatus, tr)}
                 </dd>
               </dl>
-            </div>
-
-            {outSummary && (
-              <div className="rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface)] p-4">
-                <RunReport key={run.runId} run={run} tr={tr} text={outSummary} />
-              </div>
-            )}
-
-            {customJson && (
-              <div className="rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface)] p-4">
-                <pre className="m-0 max-h-96 overflow-auto rounded-xl bg-[var(--lg-code)] p-3 font-mono text-[11.5px] leading-relaxed">
-                  {customJson}
-                </pre>
-              </div>
-            )}
+            </details>
           </div>
         )}
       </div>

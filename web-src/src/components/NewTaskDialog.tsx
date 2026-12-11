@@ -151,7 +151,7 @@ export function NewTaskDialog({
     }
     setStarting(true);
     try {
-      const res = await apiJson<{ ok: boolean; runId: string; run: RunDetail | null }>("/api/runs/start", {
+      const res = await apiJson<{ ok: boolean; runId: string; run: RunDetail | null }>("/api/runs/start?includeEvents=0", {
         method: "POST",
         body: JSON.stringify({
           command,

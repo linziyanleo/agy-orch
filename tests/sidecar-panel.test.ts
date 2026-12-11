@@ -457,6 +457,33 @@ test("sidecar panel: auth, Phase 1 runs/events/diff/dispose, and Phase 2 app-ser
   assert.equal(detail.events.items.length, 3);
   assert.equal(detail.parsedOutput.findings.length, 2);
 
+  const leanUrl = `${base}/api/runs/${runId}?includeEvents=0`;
+  const logLookups = t.mock.method(fs, "lstatSync");
+  const lean = await (await fetch(leanUrl, { headers: authHeaders })).json();
+  assert.ok(!logLookups.mock.calls.some(call => call.arguments[0] === eventsPath));
+  logLookups.mock.restore();
+  assert.equal("events" in lean, false);
+  assert.deepEqual(lean.parsedOutput, detail.parsedOutput);
+  assert.equal(lean.resultSources.events, eventsPath);
+  const unchanged = await fetch(`${leanUrl}&ifRevision=${encodeURIComponent(lean.detailRevision)}`, { headers: authHeaders });
+  assert.deepEqual(await unchanged.json(), { unchanged: true });
+  fs.renameSync(repoDir, repoDir + "-offline");
+  try {
+    const offline = await (await fetch(`${leanUrl}&ifRevision=${encodeURIComponent(lean.detailRevision)}`, { headers: authHeaders })).json();
+    assert.equal(offline.canTakeover, false);
+    assert.equal(offline.takeoverBlockedReason, "missing_directory");
+    assert.notEqual(offline.detailRevision, lean.detailRevision);
+  } finally {
+    fs.renameSync(repoDir + "-offline", repoDir);
+  }
+  const tailUrl = `${base}/api/runs/${runId}/events?limit=2`;
+  const recent = await (await fetch(tailUrl, { headers: authHeaders })).json();
+  const earlier = await (await fetch(`${tailUrl}&before=${encodeURIComponent(recent.nextBefore)}`, { headers: authHeaders })).json();
+  assert.equal(earlier.endOffset, recent.startOffset);
+  assert.equal(earlier.nextBefore, null);
+  assert.deepEqual([...earlier.items, ...recent.items].map((e: { itemType: string }) => e.itemType), ["system", "command_execution", "agent_message"]);
+  assert.equal((await fetch(`${tailUrl}&before=nope`, { headers: authHeaders })).status, 400);
+
   const diffRes = await fetch(`${base}/api/runs/${runId}/diff?file=app.ts`, { headers: authHeaders });
   assert.equal(diffRes.status, 200);
   const diffJson = (await diffRes.json()) as { unifiedDiff: string };
@@ -473,6 +500,9 @@ test("sidecar panel: auth, Phase 1 runs/events/diff/dispose, and Phase 2 app-ser
     }),
   });
   assert.equal(disposeRes.status, 200);
+  const updated = await (await fetch(`${leanUrl}&ifRevision=${encodeURIComponent(lean.detailRevision)}`, { headers: authHeaders })).json();
+  assert.notEqual(updated.detailRevision, lean.detailRevision);
+  assert.equal(updated.parsedOutput.findings[0].disposition.action, "minimal_fix");
   const disposed = (await disposeRes.json()) as { unresolvedBlockingIds: string[] };
   assert.deepEqual(disposed.unresolvedBlockingIds, []);
 

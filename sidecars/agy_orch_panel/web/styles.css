@@ -1103,10 +1103,6 @@
     max-height: calc(var(--spacing) * 72);
   }
 
-  .max-h-96 {
-    max-height: calc(var(--spacing) * 96);
-  }
-
   .max-h-\[210px\] {
     max-height: 210px;
   }

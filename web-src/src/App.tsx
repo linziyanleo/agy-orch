@@ -27,6 +27,7 @@ import { TopBar } from "@/components/TopBar";
 import { apiJson, getSidecar, uriToFsPath } from "@/lib/api";
 import { invalidateRolesCache, prefetchConfigCaches } from "@/lib/config-cache";
 import { persistLang, resolveIndependentInitialLang, translate } from "@/lib/i18n";
+import { defaultRunTab, shouldRefreshRun } from "@/lib/run-detail";
 import { useLiquidTheme } from "@/lib/theme";
 import type {
   ArchiveDialogState,
@@ -216,7 +217,8 @@ export function App() {
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [selectedRunDetail, setSelectedRunDetail] = useState<RunDetail | null>(null);
-  const [runSubtab, setRunSubtab] = useState<RunSubtab>("stream");
+  const [runSubtab, setRunSubtab] = useState<RunSubtab | null>(null);
+  const detailRequest = useRef<{ key: string } | null>(null);
   const [findingFilter, setFindingFilter] = useState<FindingFilter>("all");
   const [eventFilter, setEventFilter] = useState("all");
   const [expandedDiffFile, setExpandedDiffFile] = useState<string | null>(null);
@@ -350,6 +352,7 @@ export function App() {
       setArchivedRunsCount(allRes.archivedCount ?? 0);
       setStaleRunsCount(allRes.staleCount ?? 0);
       if (latestRef.current.isWide && !latestRef.current.selectedRunId && filteredList.length > 0) {
+        setRunSubtab(null);
         setSelectedRunId(filteredList[0].runId);
       }
       return filteredList;
@@ -357,21 +360,27 @@ export function App() {
     [buildRunsQs],
   );
 
-  const refreshSelectedRunDetail = useCallback(async (runIdOverride?: string | null) => {
+  const refreshSelectedRunDetail = useCallback(async (ifRevision?: string) => {
     const cur = latestRef.current;
-    const id = runIdOverride !== undefined ? runIdOverride : cur.selectedRunId;
-    if (!id) {
-      setSelectedRunDetail(null);
-      return;
-    }
+    const id = cur.selectedRunId;
+    if (!id) return;
     const qs = new URLSearchParams({
       conversationId: cur.conversationId,
       workspaceUris: cur.workspaceUris.join(","),
-      eventsLimit: "250",
+      includeEvents: "0",
     });
-    const detail = await apiJson<RunDetail>(`/api/runs/${encodeURIComponent(id)}?${qs}`);
-    if (latestRef.current.selectedRunId === id || runIdOverride === id) {
-      setSelectedRunDetail(detail);
+    const key = `${id}?${qs}`;
+    if (detailRequest.current?.key === key) return;
+    const request = { key };
+    detailRequest.current = request;
+    if (ifRevision) qs.set("ifRevision", ifRevision);
+    try {
+      const detail = await apiJson<RunDetail | { unchanged: true }>(`/api/runs/${encodeURIComponent(id)}?${qs}`);
+      if (detailRequest.current === request && latestRef.current.selectedRunId === id && !("unchanged" in detail)) {
+        setSelectedRunDetail(detail);
+      }
+    } finally {
+      if (detailRequest.current === request) detailRequest.current = null;
     }
   }, []);
 
@@ -547,10 +556,15 @@ export function App() {
         setAssetChanged(true);
       }
 
-      await Promise.all([refreshRunsList(), refreshThreadsList()]);
+      const [listedRuns] = await Promise.all([refreshRunsList(), refreshThreadsList()]);
 
-      if (latestRef.current.domain === "runs" && latestRef.current.selectedRunId) {
-        await refreshSelectedRunDetail();
+      const { domain, selectedRunId, selectedRunDetail } = latestRef.current;
+      if (domain === "runs" && selectedRunId) {
+        const listed = listedRuns.find(run => run.runId === selectedRunId);
+        const detail = selectedRunDetail?.runId === selectedRunId ? selectedRunDetail : null;
+        if (shouldRefreshRun(detail, listed)) {
+          await refreshSelectedRunDetail(!listed && detail?.executionStatus !== "running" ? detail?.detailRevision : undefined);
+        }
       } else if (latestRef.current.domain === "codex" && latestRef.current.selectedThreadId) {
         await refreshSelectedThreadDetail();
       }
@@ -617,9 +631,9 @@ export function App() {
   // Auto-load detail when selection changes
   useEffect(() => {
     if (domain === "runs" && selectedRunId) {
-      void refreshSelectedRunDetail(selectedRunId);
+      void refreshSelectedRunDetail().catch(err => setSyncError(err.message));
     }
-  }, [domain, selectedRunId, refreshSelectedRunDetail]);
+  }, [domain, selectedRunId, conversationId, workspaceUris, refreshSelectedRunDetail]);
 
   useEffect(() => {
     if (domain === "codex" && selectedThreadId) {
@@ -629,25 +643,18 @@ export function App() {
 
   // Actions
   const handleSelectRun = useCallback(
-    async (runId: string, review = false, sameRoundGroup = false) => {
+    (runId: string, review = false, sameRoundGroup = false) => {
       if (selectedRunId !== runId) setSelectedRunDetail(null);
       setSelectedRunId(runId);
       if (!sameRoundGroup) {
-        setRunSubtab(review ? "findings" : "stream");
+        setRunSubtab(review ? "findings" : null);
         setFindingFilter(review ? "unresolved" : "all");
         setEventFilter("all");
       }
       setDomain("runs");
       setExpandedDiffFile(null);
-      try {
-        await refreshSelectedRunDetail(runId);
-      } catch (err) {
-        const msg = (err as Error).message;
-        setSyncError(msg);
-        toast.error(msg);
-      }
     },
-    [selectedRunId, refreshSelectedRunDetail],
+    [selectedRunId],
   );
 
   const handleChangeRunFilter = useCallback(
@@ -658,20 +665,17 @@ export function App() {
       setSelectedRunId(null);
       setSelectedRunDetail(null);
       setEventFilter("all");
-      setRunSubtab("stream");
+      setRunSubtab(null);
       setFindingFilter("all");
       if (!sameScope) setScopeRuns([]);
       try {
-        const nextRuns = await refreshRunsList(scope, command);
-        if (latestRef.current.isWide && nextRuns[0]) {
-          await refreshSelectedRunDetail(nextRuns[0].runId);
-        }
+        await refreshRunsList(scope, command);
         setSyncError("");
       } catch (err) {
         setSyncError((err as Error).message);
       }
     },
-    [runScope, refreshRunsList, refreshSelectedRunDetail],
+    [runScope, refreshRunsList],
   );
 
   const handleChangeRunArchiveFilter = useCallback(
@@ -680,15 +684,12 @@ export function App() {
       setSelectedRunId(null);
       setSelectedRunDetail(null);
       try {
-        const nextRuns = await refreshRunsList(undefined, undefined, next);
-        if (latestRef.current.isWide && nextRuns[0]) {
-          await refreshSelectedRunDetail(nextRuns[0].runId);
-        }
+        await refreshRunsList(undefined, undefined, next);
       } catch (err) {
         setSyncError((err as Error).message);
       }
     },
-    [refreshRunsList, refreshSelectedRunDetail],
+    [refreshRunsList],
   );
 
   const handleChangeChatArchiveFilter = useCallback(
@@ -848,39 +849,45 @@ export function App() {
     [tr, pollTick],
   );
 
+  const applyRunActionDetail = useCallback((detail: RunDetail) => {
+    if (latestRef.current.selectedRunId !== detail.runId) return;
+    detailRequest.current = null;
+    setSelectedRunDetail(detail);
+  }, []);
+
   const handleCancelRun = useCallback(
     async (runId: string) => {
       if (!(await askStopRun())) return;
       try {
-        const out = await apiJson<{ run: RunDetail }>(`/api/runs/${encodeURIComponent(runId)}/cancel`, {
+        const out = await apiJson<{ run: RunDetail }>(`/api/runs/${encodeURIComponent(runId)}/cancel?includeEvents=0`, {
           method: "POST",
           body: "{}",
         });
-        if (latestRef.current.selectedRunId === runId) setSelectedRunDetail(out.run);
+        applyRunActionDetail(out.run);
         toast.success(tr("runCancelled"));
         await pollTick();
       } catch (err) {
         toast.error(tr("cancelFailed", { msg: (err as Error).message }));
       }
     },
-    [askStopRun, tr, pollTick],
+    [applyRunActionDetail, askStopRun, tr, pollTick],
   );
 
   const handleCheckFreshness = useCallback(
     async (runId: string) => {
       try {
         const out = await apiJson<{ run: RunDetail }>(
-          `/api/runs/${encodeURIComponent(runId)}/check-freshness`,
+          `/api/runs/${encodeURIComponent(runId)}/check-freshness?includeEvents=0`,
           { method: "POST", body: "{}" },
         );
-        if (latestRef.current.selectedRunId === runId) setSelectedRunDetail(out.run);
+        applyRunActionDetail(out.run);
         toast.success(tr("freshnessUpdated", { status: out.run?.freshnessStatus }));
         await pollTick();
       } catch (err) {
         toast.error(tr("freshnessFailed", { msg: (err as Error).message }));
       }
     },
-    [tr, pollTick],
+    [applyRunActionDetail, tr, pollTick],
   );
 
   const handleSaveDisposition = useCallback(
@@ -923,11 +930,11 @@ export function App() {
             },
           ],
         };
-        const out = await apiJson<{ run: RunDetail }>(`/api/runs/${encodeURIComponent(runId)}/dispose`, {
+        const out = await apiJson<{ run: RunDetail }>(`/api/runs/${encodeURIComponent(runId)}/dispose?includeEvents=0`, {
           method: "POST",
           body: JSON.stringify(payload),
         });
-        if (latestRef.current.selectedRunId === runId) setSelectedRunDetail(out.run);
+        applyRunActionDetail(out.run);
         setDisposeDrafts((prev) => {
           const next = new Map(prev);
           next.delete(key);
@@ -947,7 +954,7 @@ export function App() {
         toast.error(tr("dispositionSaveFailed", { msg: (err as Error).message }));
       }
     },
-    [selectedRunDetail, disposeDrafts, tr, pollTick],
+    [applyRunActionDetail, selectedRunDetail, disposeDrafts, tr, pollTick],
   );
 
   const handleToggleDiff = useCallback(
@@ -1577,7 +1584,8 @@ export function App() {
                   lang={lang}
                   isNarrow={!isWide}
                   showInspector={showInspector && isWide}
-                  subtab={runSubtab}
+                  key={selectedRunId}
+                  subtab={runSubtab ?? defaultRunTab(selectedRunDetail?.executionStatus ?? "")}
                   findingFilter={findingFilter}
                   eventFilter={eventFilter}
                   expandedDiffFile={expandedDiffFile}
@@ -1835,6 +1843,7 @@ export function App() {
         loadingModels={loadingModels}
         onRefreshModels={() => refreshCodexModels({ forceRefresh: true })}
         onTaskStarted={(runId, detail) => {
+          setRunSubtab(null);
           setSelectedRunId(runId);
           if (detail) setSelectedRunDetail(detail);
           setDomain("runs");

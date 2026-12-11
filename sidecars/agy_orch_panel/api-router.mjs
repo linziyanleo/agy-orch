@@ -307,7 +307,7 @@ export function createApiHandler({
     }
     // Match official SidecarApp (sidecar_sdk/index.mjs): non-GET strictly requires token;
     // loopback GET requests from plugin:// / SafeContentFrame may omit custom headers.
-    const privateRunData = /^\/api\/runs\/[^/]+\/(history|source)$/.test(url.pathname);
+    const privateRunData = /^\/api\/runs\/[^/]+\/(history|source|events)$/.test(url.pathname);
     if (req.method === "GET" && !url.pathname.startsWith("/_sidecar/") && !privateRunData) {
       return true;
     }
@@ -883,6 +883,7 @@ export function createApiHandler({
           return true;
         }
         const detail = await runStore.getRunDetail(started.run.run_id, {
+          includeEvents: url.searchParams.get("includeEvents") !== "0",
           conversationId: conversationId || "",
           workspaceUris: "",
           linkedThreadsByRunId: codexSupervisor.linkedThreadsByRunId,
@@ -907,7 +908,7 @@ export function createApiHandler({
         return true;
       }
 
-      const runMatch = /^\/api\/runs\/([^/]+)(?:\/(diff|dispose|check-freshness|cancel|share-preview|archive|history|source|parent-activity))?$/.exec(pathname);
+      const runMatch = /^\/api\/runs\/([^/]+)(?:\/(events|diff|dispose|check-freshness|cancel|share-preview|archive|history|source|parent-activity))?$/.exec(pathname);
       if (runMatch) {
         const runId = decodeURIComponent(runMatch[1]);
         const sub = runMatch[2] || "";
@@ -918,6 +919,7 @@ export function createApiHandler({
           projectId: url.searchParams.get("projectId") || hostProject(conversationId),
           workspaceUris,
           linkedThreadsByRunId: codexSupervisor.linkedThreadsByRunId,
+          includeEvents: url.searchParams.get("includeEvents") !== "0",
         };
 
         // The host's authenticated POST transport is also used for private
@@ -930,6 +932,11 @@ export function createApiHandler({
         }
 
         if (!sub && method === "GET") {
+          const ifRevision = url.searchParams.get("ifRevision");
+          if (ifRevision && ifRevision === runStore.getDetailRevision(runId, ctx.linkedThreadsByRunId)) {
+            sendJson(res, 200, { unchanged: true });
+            return true;
+          }
           const afterEventSeq = Number(url.searchParams.get("afterEventSeq")) || 0;
           const eventsLimit = Number(url.searchParams.get("eventsLimit")) || 200;
           const includeStderr = url.searchParams.get("includeStderr") !== "0";
@@ -963,6 +970,17 @@ export function createApiHandler({
             return true;
           }
           sendJson(res, 200, await codexSupervisor.readRunHistory(run));
+          return true;
+        }
+
+        if (sub === "events" && method === "GET") {
+          const page = await runStore.getRunEventPage(runId, {
+            before: url.searchParams.get("before"),
+            limit: Number(url.searchParams.get("limit") ?? 32),
+          });
+          if (!page) sendJson(res, 404, { error: "Run not found", code: "RUN_NOT_FOUND" });
+          else if (page.error) sendJson(res, page.status, { error: page.error });
+          else sendJson(res, 200, page);
           return true;
         }
 

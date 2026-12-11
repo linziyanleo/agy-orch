@@ -14,6 +14,7 @@ import { reportSources } from "../../skills/agy-orch/scripts/runtime/report-sour
 import { resolveAcpLaunch } from "./acp-client.mjs";
 import { ArchiveStore } from "./archive-store.mjs";
 import { readLocalText, readParentActivity } from "./parent-activity.mjs";
+import { MAX_EVENT_LINE_BYTES, readRunEventPage } from "./run-event-page.mjs";
 import {
   computeFindingCounts,
   readStderrTail,
@@ -22,6 +23,7 @@ import { canonicalizeCwd, getRunsDir } from "../../skills/agy-orch/scripts/runti
 import { cancelRun, disposeRun } from "../../skills/agy-orch/scripts/runtime/runner.ts";
 import { getUnresolvedBlockingFindings } from "../../skills/agy-orch/scripts/runtime/schema-validate.ts";
 import {
+  getRunFilePath,
   loadRun,
   loadRunPacket,
   loadTask,
@@ -39,7 +41,6 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-const MAX_EVENT_LINE_BYTES = 256 * 1024;
 const MAX_CACHED_EVENTS = 1500;
 const MAX_DIFF_CHARS = 120_000;
 const SCAN_THROTTLE_MS = 250;
@@ -93,6 +94,11 @@ function resolveMatchSource(run, conversationId, workspaceRoots, projectId) {
     }
   }
   return "global";
+}
+
+function takeoverState(run) {
+  if (run?.backend !== "codex" || !run.backend_session_id || run.execution_status === "running") return "unavailable";
+  return fs.statSync(run.effective_cwd, { throwIfNoEntry: false })?.isDirectory() ? "ready" : "missing_directory";
 }
 
 function normalizeJsonlEvent(event, seq) {
@@ -605,7 +611,15 @@ export class RunStore {
     }
   }
 
-  #toListItem(run, matchSource, linkedThreadsByRunId) {
+  getDetailRevision(runId, linkedThreadsByRunId, stat, takeover) {
+    if (!/^[A-Za-z0-9._-]{3,128}$/.test(runId)) return null;
+    stat ??= fs.statSync(getRunFilePath(runId), { throwIfNoEntry: false });
+    if (!stat) return null;
+    return [stat.dev, stat.ino, stat.size, stat.mtimeMs, this.#archiveStore.getRunArchivedAt(runId),
+      linkedThreadsByRunId?.get(runId), takeover ?? takeoverState(loadRun(runId))].join(":");
+  }
+
+  #toListItem(run, matchSource, linkedThreadsByRunId, revision) {
     const findingCounts =
       run.parsed_output && "findings" in run.parsed_output
         ? computeFindingCounts(run.parsed_output, run.dispositions || [])
@@ -614,11 +628,7 @@ export class RunStore {
       run.execution_status === "running"
         ? inspectRunActivity(run.raw_events_path)
         : null;
-    const resumableSession =
-      run.backend === "codex" &&
-      Boolean(run.backend_session_id) &&
-      run.execution_status !== "running";
-    const missingDirectory = resumableSession && !fs.statSync(run.effective_cwd, { throwIfNoEntry: false })?.isDirectory();
+    const takeover = takeoverState(run);
     const linkedThreadId = linkedThreadsByRunId?.get(run.run_id) ?? null;
     const archivedAt = this.#archiveStore.getRunArchivedAt(run.run_id);
     let description = this.#descriptionCache.get(run);
@@ -629,6 +639,7 @@ export class RunStore {
 
     return {
       runId: run.run_id,
+      detailRevision: revision ?? this.getDetailRevision(run.run_id, linkedThreadsByRunId, this.#runFileCache.get(`${run.run_id}.json`), takeover),
       taskId: run.task_id,
       conversationId: run.conversation_id ?? null,
       projectId: run.project_id ?? null,
@@ -653,8 +664,8 @@ export class RunStore {
       boundaryViolation: run.boundary_violation,
       verdictValid: run.verdict_valid,
       backendSessionId: run.backend_session_id,
-      canTakeover: resumableSession && !missingDirectory,
-      takeoverBlockedReason: missingDirectory ? "missing_directory" : null,
+      canTakeover: takeover === "ready",
+      takeoverBlockedReason: takeover === "missing_directory" ? takeover : null,
       linkedThreadId,
       changedFilesCount: Array.isArray(run.changed_files) ? run.changed_files.length : 0,
       ...(findingCounts
@@ -693,12 +704,7 @@ export class RunStore {
   } = {}) {
     const all = this.#scanAllRuns(force);
     const roots = normalizeWorkspaceUris(workspaceUris);
-    const runProject = projectId || (conversationId && all.find(
-      (run) => run.conversation_id === conversationId && run.project_id
-    )?.project_id);
-    const hostContext = !runProject && (scope === "workspace" || scope === "unassigned")
-      ? this.#lookupHostContext(conversationId, roots) : null;
-    const currentProject = runProject || hostContext?.projectId;
+    const { currentProject, hostContext } = this.#scopeContext(conversationId, roots, projectId);
     const maxItems = Math.max(1, Math.min(200, Number(limit) || 50));
     const archiveMode = archived === "archived" || archived === "all" ? archived : "active";
 
@@ -775,6 +781,14 @@ export class RunStore {
     return activity;
   }
 
+  #scopeContext(conversationId, roots, projectId) {
+    const runProject = projectId || (conversationId && this.#scanAllRuns().find(
+      (run) => run.conversation_id === conversationId && run.project_id
+    )?.project_id);
+    const hostContext = !runProject ? this.#lookupHostContext(conversationId, roots) : null;
+    return { currentProject: runProject || hostContext?.projectId, hostContext };
+  }
+
   setRunArchived(runId, archived) {
     if (!runId || !/^[A-Za-z0-9._-]{3,128}$/.test(runId)) {
       return { ok: false, status: 400, error: "Invalid runId" };
@@ -847,6 +861,7 @@ export class RunStore {
     {
       afterEventSeq = 0,
       eventsLimit = 200,
+      includeEvents = true,
       includeStderr = true,
       conversationId = "",
       projectId = "",
@@ -855,22 +870,30 @@ export class RunStore {
     } = {}
   ) {
     if (!runId || !/^[A-Za-z0-9._-]{3,128}$/.test(runId)) return null;
+    const stat = fs.statSync(getRunFilePath(runId), { throwIfNoEntry: false });
+    if (!stat) return null;
     const run = loadRun(runId);
     if (!run) return null;
 
     const roots = normalizeWorkspaceUris(workspaceUris);
-    const matchSource = resolveMatchSource(run, conversationId, roots, projectId);
-    const listItem = this.#toListItem(run, matchSource, linkedThreadsByRunId);
+    const { currentProject, hostContext } = this.#scopeContext(conversationId, roots, projectId);
+    const matchSource = hostContext?.conversations.has(run.conversation_id)
+      ? "workspace" : resolveMatchSource(run, conversationId, roots, currentProject);
+    const listItem = this.#toListItem(run, matchSource, linkedThreadsByRunId,
+      this.getDetailRevision(runId, linkedThreadsByRunId, stat, takeoverState(run)));
 
-    const eventStream = this.#readRunEventsIncremental(run);
-    const afterSeqNum = Math.max(0, Number(afterEventSeq) || 0);
-    const limitNum = Math.max(1, Math.min(500, Number(eventsLimit) || 200));
-    const filteredEvents =
-      afterSeqNum > 0
+    let events;
+    if (includeEvents) {
+      const eventStream = this.#readRunEventsIncremental(run);
+      const afterSeqNum = Math.max(0, Number(afterEventSeq) || 0);
+      const limitNum = Math.max(1, Math.min(500, Number(eventsLimit) || 200));
+      const items = afterSeqNum > 0
         ? eventStream.items.filter((e) => e.seq > afterSeqNum).slice(-limitNum)
         : eventStream.items.slice(-limitNum);
+      events = { ...eventStream, items };
+    }
 
-    const { statusMap, numstatMap } = await getGitDiffStats(run.effective_cwd);
+    const { statusMap, numstatMap } = await getGitDiffStats(run.changed_files?.length ? run.effective_cwd : null);
     const violationsSet = new Set(run.boundary_violations || []);
     const changedFiles = (run.changed_files || []).map((filePath) => {
       const stat = numstatMap.get(filePath);
@@ -949,12 +972,12 @@ export class RunStore {
       boundaryViolations: run.boundary_violations || [],
       changedFiles,
       parsedOutput,
-      events: {
-        cursor: eventStream.cursor,
-        truncated: eventStream.truncated,
-        totalCount: eventStream.totalCount,
-        items: filteredEvents,
+      resultSources: {
+        record: getRunFilePath(runId),
+        lastMessage: run.last_message_path || null,
+        events: path.join(getRunsDir(), `${runId}.events.jsonl`),
       },
+      ...(events ? { events } : {}),
       ...(stderrTail ? { stderrTail } : {}),
     };
   }
@@ -984,6 +1007,14 @@ export class RunStore {
       }
     }
     return null;
+  }
+
+  async getRunEventPage(runId, options = {}) {
+    if (!/^[A-Za-z0-9._-]{3,128}$/.test(runId)) return null;
+    const run = loadRun(runId);
+    if (!run) return null;
+    return readRunEventPage(path.join(getRunsDir(), `${runId}.events.jsonl`),
+      run.execution_status === "running", options, normalizeJsonlEvent);
   }
 
   async getRunFileDiff(runId, relFile) {
