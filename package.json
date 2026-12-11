@@ -33,6 +33,7 @@
     "scripts/",
     "plugin.json",
     "assets/logo.png",
+    "assets/logo-mono.svg",
     "skills/agy-orch/",
     "sidecars/agy_orch_panel/",
     "README.md",

@@ -6,6 +6,7 @@
 import { Checkbox as CheckboxControl } from '@ui-sdk/react/checkbox'
 import { useEffect, useId, useRef, type ReactNode } from 'react'
 
+import { useLiquidGlass } from '../../../lib/visual-mode.ts'
 import { bindGlassFocusElevation } from '../glass-elevation'
 import { roundRect, scaleOptics } from './glass/draw'
 import { PRESS, pressedLens, saturate, sliderOptics, stepSpring, type Spring } from './glass/physics'
@@ -46,6 +47,7 @@ export function useGlassCap({
   pressed,
   swell,
   color,
+  enabled = true,
   drawMark,
 }: {
   box: number
@@ -54,8 +56,11 @@ export function useGlassCap({
   pressed: () => boolean
   swell: number
   color?: string
+  enabled?: boolean
   drawMark: (ctx: CanvasRenderingContext2D, progress: number, cx: number, cy: number, box: number, tokens: GlassTokens) => void
 }) {
+  const liquidGlass = useLiquidGlass()
+  const active = enabled && liquidGlass
   const unit = box / BOX
   const sim = useRef({ fill: { x: on ? 1 : 0, v: 0 } as Spring, press: { x: 0, v: 0 } as Spring, focus: 0 })
   const size = { width: (BOX + MARGIN.x * 2) * unit, height: (BOX + MARGIN.top + MARGIN.bottom) * unit }
@@ -100,9 +105,10 @@ export function useGlassCap({
       lens.radius = radius * (lens.hy / (BOX / 2))
       return { ...lens, x: MARGIN.x + BOX / 2, y: MARGIN.top + BOX / 2, stretchX: 1, stretchY: 1, shiftX: 0 }
     },
-  })
+  }, active)
 
   useEffect(() => {
+    if (!active) return
     const ctrlEl = canvasRef.current?.parentElement
     if (!ctrlEl) return
     const ctrl = bindGlassFocusElevation(ctrlEl, {
@@ -113,7 +119,9 @@ export function useGlassCap({
       },
     })
     return () => ctrl.destroy()
-  }, [invalidate])
+  }, [invalidate, active])
+
+  if (!active) return null
 
   const canvas: ReactNode = (
     <canvas
@@ -140,6 +148,7 @@ export function Checkbox({
   swell = 1.18,
 }: CheckboxProps) {
   const id = useId()
+  const liquidGlass = useLiquidGlass()
   const [on, setOn] = useSyncedState(checked, onChange)
   const box = boxSizes[size]
   const pressedRef = useRef(false)
@@ -150,6 +159,7 @@ export function Checkbox({
     pressed: () => pressedRef.current,
     swell,
     color,
+    enabled: liquidGlass,
     drawMark(ctx, progress, cx, cy, b) {
       if (progress <= 0.02) return
       // The check stroke draws itself in as the fill arrives.
@@ -188,10 +198,38 @@ export function Checkbox({
         onPointerUp={() => (pressedRef.current = false)}
         onPointerLeave={() => (pressedRef.current = false)}
         onPointerCancel={() => (pressedRef.current = false)}
+        data-flat-checkbox={!liquidGlass ? '' : undefined}
         className={`relative shrink-0 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${focusRing}`}
         style={{ width: box, height: box, borderRadius: shape === 'circle' ? box / 2 : box * 0.3 }}
       >
-        {canvas}
+        {liquidGlass ? (
+          canvas
+        ) : (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 flex items-center justify-center border transition-colors duration-150"
+            style={{
+              borderRadius: shape === 'circle' ? box / 2 : Math.max(4, Math.round(box * 0.28)),
+              backgroundColor: on ? (color ?? 'var(--lg-fg)') : 'var(--lg-surface)',
+              borderColor: on ? (color ?? 'var(--lg-fg)') : 'var(--lg-border-strong)',
+              color: on ? 'var(--lg-bg)' : 'transparent',
+            }}
+          >
+            {on && (
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={2.2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                style={{ width: Math.round(box * 0.65), height: Math.round(box * 0.65) }}
+              >
+                <path d="M3.5 8.4 6.6 11.4 12.5 4.8" />
+              </svg>
+            )}
+          </span>
+        )}
       </CheckboxControl>
       {label && (
         <label htmlFor={id} className="relative flex cursor-pointer flex-col justify-center select-none" style={{ minHeight: box }}>

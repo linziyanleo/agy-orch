@@ -203,6 +203,7 @@ export function GlassDialogContent({ children, className = '', dim = DIM, tint =
         }}
         render={
           <GlassCard
+            data-glass-dialog=""
             tint={tint}
             blur={blur}
             optics={glass}
@@ -212,7 +213,7 @@ export function GlassDialogContent({ children, className = '', dim = DIM, tint =
         {...rest}
       >
         {/* A deeper shadow than a card's, under it: the pane stands off the page. */}
-        <span aria-hidden className="pointer-events-none absolute inset-0 -z-[3] rounded-[inherit] shadow-[0_28px_70px_rgb(0_0_0/0.16)]" />
+        <span aria-hidden data-glass-shadow="" className="pointer-events-none absolute inset-0 -z-[3] rounded-[inherit] shadow-[0_28px_70px_rgb(0_0_0/0.16)]" />
         {children}
       </DialogContent>
     </>

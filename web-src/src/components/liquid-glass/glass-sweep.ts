@@ -93,6 +93,7 @@
 // COPY THIS FILE VERBATIM. MIT — https://github.com/bilalgursen/liquid-glass
 
 import { drawDom } from './dom-snapshot'
+import { getLiquidGlassEnabled } from '../../lib/visual-mode.ts'
 import { clamp, getGlassEngine, surfaceColorOf } from './engine'
 import { GATHER, leanPage, warmLean, type PageLean } from './glass-gather'
 import { COVER_ZONE, defaultStyle, duration, makeParticles, newFront, particleAt, rimLumps, waveFront, type Palette, type Rect, type RGB, type WaveStyle, type WaveType } from './glass-wave-model'
@@ -1022,7 +1023,7 @@ function veilOf({ zone, along, lag, center, sideways, far }: { zone: number; alo
 let playing = false
 
 /** Whether a sweep can play here and now: not on a hidden page, not under reduced motion, and with view transitions. */
-const canSweep = () => typeof document !== 'undefined' && !document.hidden && typeof document.startViewTransition === 'function' && !matchMedia('(prefers-reduced-motion: reduce)').matches
+const canSweep = () => getLiquidGlassEnabled() && typeof document !== 'undefined' && !document.hidden && typeof document.startViewTransition === 'function' && !matchMedia('(prefers-reduced-motion: reduce)').matches
 
 /**
  * The page's lean towards a point, around what was pressed. That one is left as it is, live, and

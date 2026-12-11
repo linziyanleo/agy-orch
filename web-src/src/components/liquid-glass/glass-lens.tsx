@@ -32,6 +32,7 @@
 
 import { useEffect, useRef } from 'react'
 
+import { useLiquidGlass } from '../../lib/visual-mode.ts'
 import { drawAround } from './dom-snapshot'
 import { glassShadowScale } from './glass-elevation'
 import { GlassStyles } from './glass-layer'
@@ -166,6 +167,8 @@ export type GlassLensProps = {
 }
 
 export function GlassLens({ value, orientation, disabled = false }: GlassLensProps) {
+  const liquidGlass = useLiquidGlass()
+  const effectivelyDisabled = disabled || !liquidGlass
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const syncRef = useRef<((slide: boolean) => void) | null>(null)
 
@@ -173,7 +176,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
     const canvas = canvasRef.current
     const root = canvas?.parentElement
     const ctx = canvas?.getContext('2d')
-    const engine = disabled ? null : getGlassEngine()
+    const engine = effectivelyDisabled ? null : getGlassEngine()
     if (!canvas || !root || !ctx || !engine) return
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
 
@@ -645,7 +648,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
       delete root.dataset.glassMoving
       delete root.dataset.glassTraveling
     }
-  }, [disabled, orientation])
+  }, [effectivelyDisabled, orientation])
 
   useEffect(() => {
     syncRef.current?.(true)
@@ -654,11 +657,13 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
   return (
     <>
       <GlassStyles />
-      <canvas
-        ref={canvasRef}
-        aria-hidden
-        style={{ position: 'absolute', zIndex: 30, maxWidth: 'none', pointerEvents: 'none', width: 0, height: 0 }}
-      />
+      {!effectivelyDisabled && (
+        <canvas
+          ref={canvasRef}
+          aria-hidden
+          style={{ position: 'absolute', zIndex: 30, maxWidth: 'none', pointerEvents: 'none', width: 0, height: 0 }}
+        />
+      )}
     </>
   )
 }

@@ -251,6 +251,8 @@ export function GlassInput({
     <InputGroup
       ref={host}
       data-glass-host=""
+      data-glass-kind="input"
+      data-glass-material={material}
       style={{ height: s.h, paddingLeft: s.pad, paddingRight: s.pad }}
       className={`group/glass relative inline-flex shrink-0 cursor-text items-center gap-2 rounded-full has-[input:disabled]:cursor-not-allowed has-[input:disabled]:opacity-40 ${s.text} ${s.icon} ${width} ${fallback[material]} ${className}`}
     >

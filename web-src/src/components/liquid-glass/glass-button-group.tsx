@@ -188,6 +188,8 @@ export function GlassButtonGroup({
       disabled={disabled}
       loop={loop}
       data-glass-host=""
+      data-glass-kind="group"
+      data-glass-material={material}
       data-glass-tempo={tempo}
       data-glass-fill={popup && material === 'tinted' ? '' : undefined}
       className={`inline-flex shrink-0 ${vertical ? 'flex-col items-stretch' : 'items-center'} ${corners} ${bodies[size].pad} font-semibold whitespace-nowrap select-none ${fallback[material]} ${white} ${className}`}

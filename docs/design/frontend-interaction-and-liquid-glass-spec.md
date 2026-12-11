@@ -64,7 +64,63 @@
 
 ---
 
-## 4. 渐进披露、轮询性能与开发验证工作流
+## 4. 平面单色模式（液态玻璃关闭态）与单色彩线条 Logo 规范
+
+为兼顾偏好简洁平面界面、低 GPU 负载或与宿主单色线性侧栏保持视觉一致的用户，Orch 控制台提供可 0ms 无刷新热切的 **液态玻璃 / 平面单色** 双视觉模式。
+
+### 4.1 持久化与首屏无闪烁契约
+
+- **状态存储**：`web-src/src/lib/visual-mode.ts` 统一管理全局状态，持久化键为 `localStorage["agy-orch.liquid-glass.v1"]`（取值为 `"on"` | `"off"`，默认 `"on"`），并同步写入 `<html data-liquid-glass="on" | "off">`。
+- **响应式订阅**：导出 `getLiquidGlassEnabled()`、`setLiquidGlassEnabled(enabled)`、`subscribeLiquidGlass(cb)` 及基于 `useSyncExternalStore` 的 React Hook `useLiquidGlass()`，确保所有 UI 组件与 WebGL2 渲染层 0ms 即时响应且支持跨标签页 `storage` 同步。
+- **首屏防闪烁**：`sidecars/agy_orch_panel/web/index.html` 在 `<head>` 中于样式表加载前执行轻量同步内联脚本，提前设置 `document.documentElement.dataset.liquidGlass`，并配合 `styles.css` 让预挂载 `.boot-mark` 在 `data-liquid-glass="off"` 下直接显示 `/logo-mono.svg` 单色线条 Logo，杜绝彩色 3D 球体首帧闪烁。
+- **设置入口**：「设置 → 系统（System）」顶部提供「外观与渲染（Appearance & rendering）」卡片与热切开关，明确提示关闭后禁用 WebGL2 光学折射与玻璃模糊并切换为平面单色线条风格。
+
+### 4.2 关闭液态玻璃后的零 GPU 静音与平面表面规范
+
+当 `html[data-liquid-glass="off"]` 生效时：
+
+| 维度 | 强制行为 |
+| --- | --- |
+| **WebGL2 与 Canvas 引擎静音** | `GlassLayer`、`GlassLens`、`GlassPopupAnchor`、`GlassPopupSurface`、`GlassBadge`、`GlassSlideToConfirm`、`controls/{Switch,Checkbox,RangeSlider}` 与 `useGlassCanvas` 全部订阅 `useLiquidGlass()`；关闭时卸载 `<canvas>`、释放视图句柄、清理 `data-glass-ready` / `data-glass-tone` 并短路 `followGlass` / `canGather` / `canSweep`，做到零 WebGL2 渲染与零 GPU 占用。 |
+| **弹层平滑降级** | `GlassPopupSurface` 关闭时自动在宿主写入 `data-glass-off=""`，使下拉菜单、气泡与选择面板直接以 `1px solid var(--lg-border-strong)` + `var(--lg-surface)` 纯色平面面板显示，无需等待 60s 离场动画。 |
+| **基础平面表单控件** | `Switch`、`Checkbox`、`RangeSlider` 在关闭态渲染纯 CSS 平面控件（不挂载 `<canvas>`），完整保留原有 `@ui-sdk/react` ARIA 语义、键盘操作与拖拽交互。 |
+| **平面视觉表面** | 移除 `.lg-optical-canvas` 彩色径向光斑与 `.lg-grid-overlay` 网格，全面移除 `backdrop-filter`、多层次重投影（`[data-glass-shadow]` / `[data-glass-card-shadow]`）与文字渐变/阴影（`.orch-brand-title` 回归纯色 `var(--lg-fg)`），统一采用 `1px solid var(--lg-border)` / `var(--lg-border-strong)` 与清晰的单色线条/边框反馈。 |
+
+### 4.3 CSS `mask-image` 按透明度染色契约
+
+在平面单色模式下，项目主 Logo 与全部后端品牌图标统一通过 CSS 透明度遮罩染色（`.mono-mask-icon`）：
+
+```css
+.mono-mask-icon {
+  display: inline-block;
+  flex-shrink: 0;
+  background-color: currentColor;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+}
+```
+
+- **主 Logo（`OrchLogo` 与 `.boot-mark`）**：在 `data-liquid-glass="off"` 下不渲染 3D 球体图片与轨道光晕粒子，改为对 `/logo-mono.svg` 应用 `mask-image` + `-webkit-mask-image` + `background-color: currentColor`，自动跟随明暗主题与悬停反馈染色。
+- **后端品牌图标（`web-src/src/lib/brand-icons.tsx` / `BackendLogo`）**：Codex、Antigravity、Claude Code、Qoder、OpenCode、Pi 及默认终端图标在关闭态统一渲染为 `24×24` 透明底/透明内部单色线条 SVG data-URI，并通过 `mask-image` + `-webkit-mask-image` + `background-color: currentColor` 染色，消除彩虹渐变色块，与全界面线条视觉保持一致。
+
+### 4.4 `assets/logo.png` 在 `chuanban-antigravity-theme-patch`「原味图标」模式下的调研与 `logo-mono.svg` 规格
+
+1. **宿主调研结论（已核实）**：
+   - **现状一（未覆写导致视觉割裂）**：`Anarcadia/chuanban-antigravity-theme-patch`（v6.3.7–v6.3.14，`core/theme.css` & `core/runtime.js`，Issue #76）的 `html[data-ag-token-icon="monochrome"]` 仅针对 `chuanban-token-analytics` 与 `amark` 显式覆写了单色 `mask-image` SVG 图标（隐藏原 `<img>`，通过 `::after` + `background-color: currentColor` + `mask-image` 渲染 `16×16`、`viewBox="0 0 24 24"`、`1.85px` 圆角描边线条）。因此 `agy-orch` 的彩色 `assets/logo.png` 在船板「原味图标」模式下仍呈现高饱和度 3D 拟物玻璃球，与原生线性侧栏风格突兀。
+   - **现状二（直接施加 `mask-image` 会糊成实心剪影）**：`assets/logo.png`（512×512 RGBA PNG）与 `sidecars/agy_orch_panel/web/logo.png`（256×256 RGBA PNG）中心蓝球区域不透明度 `alpha === 255` 占比达 100%（白色 `>_` 叠在实心蓝球上而未镂空）。直接对其使用 CSS `mask-image` 按 alpha 染色会导致整颗球与环带糊成实心黑/白剪影，`>_` 与环带层次完全丧失。
+   - **架构决策**：保留 `assets/logo.png`（方形 RGBA PNG）供彩色/液态玻璃模式与 `plugin.json` 清单使用（保证插件打包兼容）；新增完全一致的透明底纯线条 SVG 资产 `assets/logo-mono.svg` 与 `sidecars/agy_orch_panel/web/logo-mono.svg`（并通过 Sidecar `STATIC_ASSETS` 以 `image/svg+xml; charset=utf-8` 提供 `/logo-mono.svg`），用于面板平面单色模式染色及后续适配船板「原味图标」。
+2. **`logo-mono.svg` 设计规格**：
+   - 画布与描边：`viewBox="0 0 24 24"`、`fill="none"`、`stroke="#000"`、`stroke-width="1.85"`、`stroke-linecap="round"`、`stroke-linejoin="round"`，完全对齐 Antigravity 原生 Lucide 图标与船板「原味图标」规范。
+   - 透明镂空约束：100% 透明底与透明球体内部（禁止任何不透明背景矩形或实心球体填充），仅描边线条与右下前景轨道节点具有不透明度，保证 CSS `mask-image` 按透明度染色后清晰锐利。
+   - 造型要素：保留 `agy-orch` 核心辨识特征——球体主轮廓（在前景轨道穿行处留出干净断口形成前后遮挡空间感）+ `-16deg` 倾斜轨道环 + 右下前景小实心轨道节点（`fill="#000" stroke="none"`）+ 球体中上部清晰的 `>_` 终端提示符，在 `16×16`、`24×24`、`36×36`、`44×44` 明暗背景下均保持锐利不糊连。
+
+---
+
+## 5. 渐进披露、轮询性能与开发验证工作流
 
 1. **轻量列表与可读标题优先**：
    - 侧栏保持「搜索框 + 单一 Popover 筛选」结构；任务卡片与组头优先显示可读标题与范围描述，技术 ID（如短 `taskId`）仅在悬停时呈现。

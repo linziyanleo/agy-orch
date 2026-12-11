@@ -204,6 +204,8 @@ export function SwipeArchiveCard({
     <div
       ref={containerRef}
       data-swipe-card=""
+      data-swipe-selected={selected ? "true" : undefined}
+      data-swipe-tone={tone}
       data-swipe-armed={armed ? "true" : undefined}
       className={`group/swipe relative overflow-hidden ${radiusOuter} transition-[opacity,max-height,margin] duration-200 ${
         committing ? "pointer-events-none opacity-0" : "opacity-100"

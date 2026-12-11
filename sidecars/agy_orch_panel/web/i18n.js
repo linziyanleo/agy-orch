@@ -652,6 +652,11 @@
       notDetected: "未检测",
       notFound: "未找到",
       noGitCommit: "无 Git 提交信息",
+      appearanceTitle: "外观与渲染",
+      liquidGlassLabel: "液态玻璃",
+      liquidGlassModeOn: "液态玻璃",
+      liquidGlassModeOff: "平面单色",
+      liquidGlassDesc: "开启时使用 WebGL2 光学折射与玻璃模糊；关闭后零刷新切换为平面组件与单色彩线条风格（Logo 与品牌图标按透明度染色）。",
     },
 
     en: {
@@ -1302,6 +1307,11 @@
       notDetected: "Not detected",
       notFound: "Not found",
       noGitCommit: "No Git commit",
+      appearanceTitle: "Appearance & rendering",
+      liquidGlassLabel: "Liquid Glass",
+      liquidGlassModeOn: "Liquid Glass",
+      liquidGlassModeOff: "Flat mono",
+      liquidGlassDesc: "Enables WebGL2 optical refraction and frosted glass; turn off for instant flat surfaces and monochrome line styling (alpha-masked logo and brand icons).",
     },
   };
 

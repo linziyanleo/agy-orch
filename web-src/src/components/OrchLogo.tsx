@@ -1,27 +1,40 @@
 import { useId } from "react";
+import { useLiquidGlass } from "@/lib/visual-mode";
 
 export interface OrchLogoProps {
-  /** `md` = 36px (wide header), `sm` = 30px (narrow AUX_PANE header) */
+  /** `md` = 36px/44px (wide header), `sm` = 24px/36px (narrow AUX_PANE header) */
   size?: "sm" | "md";
   className?: string;
 }
 
 /**
- * Project glass-orb logo (`/logo.png`) wrapped in a 3D-tilted Liquid Glass orbital hover stage.
- * Hovering the parent `.orch-brand-trigger` awakens:
- *   1. Rotating optical caustic halo (cyan / sapphire / amber refraction)
- *   2. Split back & front liquid-glass elliptical orbit rings matching the logo's -16deg ring plane
- *   3. Two 3D-occluded liquid-glass droplet beads (amber-gold & crystal-cyan) orbiting around the sphere
- *   4. Subtle buoyant micro-tilt + sweeping specular glass glint over the orb
+ * Project logo:
+ * - Liquid Glass ON: glass-orb logo (`/logo.png`) wrapped in a 3D-tilted Liquid Glass orbital hover stage.
+ * - Liquid Glass OFF (flat monochrome): transparent monochrome line SVG (`/logo-mono.svg`) tinted via CSS
+ *   `mask-image` / `-webkit-mask-image` + `background-color: currentColor`, adapting automatically to light/dark themes.
  */
 export function OrchLogo({ size = "md", className = "" }: OrchLogoProps) {
+  const liquidGlass = useLiquidGlass();
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const gradBack = `orch-orb-b-${uid}`;
   const gradFront = `orch-orb-f-${uid}`;
   const gradSpec = `orch-orb-s-${uid}`;
 
+  if (!liquidGlass) {
+    return (
+      <span
+        data-orch-logo-mode="mono"
+        className={`orch-logo-stage orch-logo-mono ${size === "sm" ? "orch-logo-sm" : "orch-logo-md"} ${className}`}
+        aria-hidden="true"
+      >
+        <span className="mono-mask-icon orch-logo-mono-mark" />
+      </span>
+    );
+  }
+
   return (
     <span
+      data-orch-logo-mode="glass"
       className={`orch-logo-stage ${size === "sm" ? "orch-logo-sm" : "orch-logo-md"} ${className}`}
       aria-hidden="true"
     >
