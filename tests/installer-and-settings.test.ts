@@ -8,10 +8,9 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import vm from "node:vm";
 
+import { probeCdpPorts } from "../scripts/install.mjs";
 import { createPanelServer } from "../sidecars/agy_orch_panel/main.mjs";
-import { buildSettingsInjection, getRendererSocket } from "../sidecars/agy_orch_panel/settings-bridge.mjs";
 import { getBackend, resolveRunSettings } from "../skills/agy-orch/scripts/runtime/config.ts";
 import { formatResultSummaryView, formatStatusView } from "../skills/agy-orch/scripts/runtime/disclosure.ts";
 import { runExecutionCommand } from "../skills/agy-orch/scripts/runtime/runner.ts";
@@ -457,46 +456,127 @@ if (process.argv.includes("--help")) {
   assert.deepEqual(fs.readdirSync(path.dirname(config)), ["config.json"]);
 });
 
-test("native settings bridge builds a private, idempotent renderer payload and filters CDP targets", () => {
-  const options = { port: 48124, token: 'one-boot"token\\\n', bootId: "boot-one" };
-  const source = buildSettingsInjection(options);
-  const script = new vm.Script(source);
-  assert.match(source, /AGY Orch 模型与热更新配置/);
-  assert.match(source, /\/api\/config\/roles/);
-  assert.match(source, /\/api\/system\/hot-update/);
-  assert.match(source, /settingsTabRoles/);
-  assert.match(source, /hostTabSystem/);
-  assert.match(source, /createRole/);
-  assert.match(source, /prompt_text/);
-  assert.match(source, /output_schema/);
-  let listeners = 0;
-  let disconnected = 0;
-  const document = {
-    documentElement: { dataset: {} },
-    getElementById: () => null,
-    querySelectorAll: () => [],
-  };
-  const context = vm.createContext({
-    document, AbortController,
-    MutationObserver: class {
-      observe() { listeners++; }
-      disconnect() { disconnected++; }
-    },
+test("host Settings Models card mount is removed while panel config, hot-reload and CDP diagnosis keep working", async (t) => {
+  const sidecarDir = path.join(root, "sidecars", "agy_orch_panel");
+  assert.equal(fs.existsSync(path.join(sidecarDir, "settings-bridge.mjs")), false);
+  assert.equal(fs.existsSync(path.join(sidecarDir, "settings-inject.js")), false);
+
+  const workerSource = fs.readFileSync(path.join(sidecarDir, "worker.mjs"), "utf8");
+  for (const forbidden of [
+    "settings-bridge",
+    "settings-inject",
+    "startSettingsBridge",
+    "agy-orch-model-settings",
+    "agy-orch-host-settings",
+  ]) {
+    assert.equal(workerSource.includes(forbidden), false, `worker.mjs must not reference ${forbidden}`);
+  }
+
+  // Verify host-mode sidecar never probes CDP or injects into Antigravity Settings,
+  // while panel-instances token auth, built-in config APIs, hot-reload, and read-only CDP diagnostics still work.
+  const home = tempDir(t);
+  const state = path.join(home, ".local/state/agy-orch");
+  const configDir = path.join(home, ".config/agy-orch");
+  const cdpRequests: string[] = [];
+  let cdpPort = 0;
+  const cdpServer = http.createServer((req, res) => {
+    cdpRequests.push(req.url || "/");
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify([
+      {
+        id: "abc123",
+        type: "page",
+        title: "Workspace - Antigravity",
+        url: "http://127.0.0.1:9000/c/thread",
+        webSocketDebuggerUrl: `ws://127.0.0.1:${cdpPort}/devtools/page/abc123`,
+      },
+    ]));
   });
-  assert.equal(script.runInContext(context), true);
-  assert.equal(typeof context.agyOrchModelPicker.mount, "function");
-  assert.equal(script.runInContext(context), true);
-  assert.equal(listeners, 1);
-  assert.equal(new vm.Script(buildSettingsInjection({ ...options, bootId: "boot-two" })).runInContext(context), true);
-  assert.equal(listeners, 2);
-  assert.equal(disconnected, 1);
-  assert.deepEqual(document.documentElement.dataset, { agyOrchSettingsBoot: "boot-two" });
-  const mainPage = { title: "Workspace - Antigravity Insiders", type: "page", id: "abc123",
-    url: "http://127.0.0.1:9000/c/thread", webSocketDebuggerUrl: "ws://localhost:9223/devtools/page/abc123" };
-  assert.equal(getRendererSocket(mainPage, 9223), "ws://127.0.0.1:9223/devtools/page/abc123");
-  assert.equal(getRendererSocket({ ...mainPage, type: "iframe" }, 9223), null);
-  assert.equal(getRendererSocket({ ...mainPage, url: "https://example.test/" }, 9223), null);
-  assert.equal(getRendererSocket({ ...mainPage, webSocketDebuggerUrl: "ws://example.test:9223/devtools/page/abc123" }, 9223), null);
+  cdpServer.listen(0, "127.0.0.1");
+  await once(cdpServer, "listening");
+  cdpPort = (cdpServer.address() as { port: number }).port;
+  t.after(async () => {
+    cdpServer.closeIdleConnections?.();
+    await new Promise((resolve) => cdpServer.close(resolve));
+  });
+
+  for (const rel of [
+    ".config/Antigravity/DevToolsActivePort",
+    "Library/Application Support/Antigravity/DevToolsActivePort",
+  ]) {
+    write(path.join(home, rel), `${cdpPort}\n/devtools/browser/test\n`);
+  }
+
+  const probePortServer = http.createServer();
+  probePortServer.listen(0, "127.0.0.1");
+  await once(probePortServer, "listening");
+  const { port } = probePortServer.address() as { port: number };
+  await new Promise((resolve) => probePortServer.close(resolve));
+
+  const supervisor = spawn(process.execPath, [path.join(sidecarDir, "main.mjs")], {
+    cwd: home,
+    env: {
+      ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+      XDG_CONFIG_HOME: path.join(home, ".config"),
+      AGY_ORCH_CONFIG_DIR: configDir,
+      AGY_ORCH_STATE_DIR: state,
+      ANTIGRAVITY_EXECUTABLE_DATA_DIR: state,
+      CODEX_HOME: path.join(home, ".codex"),
+      ANTIGRAVITY_SIDECAR_WEB_PORT: String(port),
+      ANTIGRAVITY_SIDECAR_UI_TOKEN: "",
+      AGY_ORCH_PANEL_NO_LISTEN: "",
+    },
+    stdio: "ignore",
+  });
+  t.after(async () => {
+    if (supervisor.exitCode === null && supervisor.signalCode === null) {
+      const exited = once(supervisor, "exit");
+      supervisor.kill("SIGTERM");
+      await exited;
+    }
+  });
+
+  const instanceDir = path.join(state, "panel-instances");
+  const getInstance = async () => {
+    const entry = fs.existsSync(instanceDir) && fs.readdirSync(instanceDir).find((name) => name.endsWith(".json"));
+    return entry ? readJson(path.join(instanceDir, entry)) : undefined;
+  };
+
+  const first = await waitFor(getInstance);
+  assert.equal(first.port, port);
+  assert.ok(typeof first.token === "string" && first.token.length > 0);
+
+  const headers = { "X-Sidecar-Token": first.token, "Content-Type": "application/json" };
+  const rolesRes = await fetch(`http://127.0.0.1:${port}/api/config/roles`, { headers });
+  assert.equal(rolesRes.status, 200);
+  const backendsRes = await fetch(`http://127.0.0.1:${port}/api/config/backends`, { headers });
+  assert.equal(backendsRes.status, 200);
+
+  const reloadRes = await fetch(`http://127.0.0.1:${port}/api/system/hot-reload`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  });
+  assert.equal(reloadRes.status, 200);
+  const reloaded = await waitFor(async () => {
+    const cur = await getInstance();
+    return cur?.bootId !== first.bootId ? cur : undefined;
+  });
+  assert.equal(reloaded.port, port);
+
+  // Confirm host-mode activation and hot-reload never contact local CDP endpoints.
+  await delay(250);
+  assert.deepEqual(cdpRequests, []);
+
+  // Confirm install.mjs read-only CDP diagnostics remain functional.
+  const cdpPorts = await probeCdpPorts({ home });
+  assert.equal(
+    cdpPorts.some((entry: { port: number; available: boolean }) => entry.port === cdpPort && entry.available),
+    true,
+  );
+  assert.ok(cdpRequests.includes("/json/list"));
 });
 
 test("roles API: create, update, reset, and delete custom roles with prompts and output schemas", async (t) => {

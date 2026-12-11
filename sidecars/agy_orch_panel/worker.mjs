@@ -17,7 +17,6 @@ import { createApiHandler } from "./api-router.mjs";
 import { ArchiveStore } from "./archive-store.mjs";
 import { CodexSupervisor } from "./codex-supervisor.mjs";
 import { RunStore } from "./run-store.mjs";
-import { startSettingsBridge } from "./settings-bridge.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, "../..");
@@ -280,7 +279,6 @@ if (isWorkerDirectEntry) {
   const defaultWorkspace = process.env.AGY_ORCH_DEFAULT_WORKSPACE || "";
 
   let shuttingDown = false;
-  let stopSettingsBridge = null;
 
   const panel = createPanelServer({
     port: 0,
@@ -302,8 +300,6 @@ if (isWorkerDirectEntry) {
     if (shuttingDown) return;
     shuttingDown = true;
     try {
-      stopSettingsBridge?.();
-      stopSettingsBridge = null;
       await panel.close();
     } catch {
       // ignore
@@ -313,20 +309,7 @@ if (isWorkerDirectEntry) {
 
   process.on("message", (msg) => {
     if (!msg || typeof msg !== "object") return;
-    if (msg.type === "activate" && !isStandalone && !shuttingDown && !stopSettingsBridge) {
-      const publicPort = Number(msg.publicPort || process.env.AGY_ORCH_PUBLIC_PORT || "0");
-      if (publicPort > 0) {
-        try {
-          stopSettingsBridge = startSettingsBridge({
-            port: publicPort,
-            token: settingsToken,
-            bootId: panel.bootId,
-          });
-        } catch {
-          // Panel remains usable without host settings bridge.
-        }
-      }
-    } else if (msg.type === "shutdown") {
+    if (msg.type === "shutdown") {
       void gracefulShutdown("supervisor-shutdown");
     }
   });
