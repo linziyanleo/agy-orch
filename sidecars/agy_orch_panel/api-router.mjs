@@ -281,6 +281,10 @@ export function createApiHandler({
   let retiring = false;
 
   const hasAnyActiveWork = () => Boolean(codexSupervisor.hasActiveWork || acpSupervisor?.hasActiveWork);
+  const hostProject = (conversationId) =>
+    !isStandalone && (!conversationId || conversationId === defaultConversationId)
+      ? process.env.ANTIGRAVITY_PROJECT_ID || ""
+      : "";
 
   function scheduleReload(force) {
     retiring = true;
@@ -624,6 +628,7 @@ export function createApiHandler({
         const buildSummary = () => {
           const runSummary = runStore.getSummaryCounts({
             conversationId,
+            projectId: url.searchParams.get("projectId") || hostProject(conversationId),
             workspaceUris,
             linkedThreadsByRunId: codexSupervisor.linkedThreadsByRunId,
           });
@@ -766,6 +771,7 @@ export function createApiHandler({
         const result = runStore.listRuns({
           scope,
           conversationId,
+          projectId: url.searchParams.get("projectId") || hostProject(conversationId),
           workspaceUris,
           command,
           status,
@@ -891,6 +897,7 @@ export function createApiHandler({
         const out = runStore.cleanStaleReviews({
           scope,
           conversationId,
+          projectId: body?.projectId || hostProject(conversationId),
           workspaceUris,
           linkedThreadsByRunId: codexSupervisor.linkedThreadsByRunId,
         });
@@ -906,6 +913,7 @@ export function createApiHandler({
         const workspaceUris = url.searchParams.get("workspaceUris") || "";
         const ctx = {
           conversationId,
+          projectId: url.searchParams.get("projectId") || hostProject(conversationId),
           workspaceUris,
           linkedThreadsByRunId: codexSupervisor.linkedThreadsByRunId,
         };

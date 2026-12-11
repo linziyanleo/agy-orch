@@ -5,7 +5,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 
 import { discoverBackends } from "../../skills/agy-orch/scripts/runtime/config.ts";
@@ -75,10 +76,10 @@ function isWithinDir(rootDir, targetDir) {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
-function resolveMatchSource(run, conversationId, workspaceRoots) {
-  if (conversationId && run.conversation_id) {
-    if (run.conversation_id === conversationId) return "conversation";
-    return "other_conversation";
+function resolveMatchSource(run, conversationId, workspaceRoots, projectId) {
+  if (conversationId && run.conversation_id === conversationId) return "conversation";
+  if (projectId && run.project_id) {
+    return run.project_id === projectId ? "project" : "global";
   }
   if (workspaceRoots.length > 0) {
     const runCwd = canonicalizeCwd(run.cwd);
@@ -315,6 +316,37 @@ export class RunStore {
   #cachedRuns = [];
   #changeListeners = new Set();
   #archiveStore;
+  #lastProjectLookup;
+
+  #lookupHostContext(conversationId, roots) {
+    const dataDir = process.env.ANTIGRAVITY_APP_DATA_DIR;
+    if (!dataDir || (!conversationId && !roots.length)) return null;
+    const key = JSON.stringify([dataDir, conversationId, roots]);
+    if (this.#lastProjectLookup?.key === key && this.#lastProjectLookup.expires > Date.now()) {
+      return this.#lastProjectLookup.context;
+    }
+    const context = { projectId: "", conversations: new Set() };
+    let db;
+    try {
+      db = new DatabaseSync(path.join(dataDir, "conversation_summaries.db"), { readOnly: true });
+      if (conversationId) {
+        context.projectId = db.prepare("SELECT project_id FROM conversation_summaries WHERE conversation_id = ?").get(conversationId)?.project_id || "";
+      } else {
+        const rows = db.prepare(`
+          SELECT conversation_id FROM conversation_summaries
+          WHERE EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(workspace_uris) THEN workspace_uris ELSE '[]' END) AS ws
+            WHERE ws.value IN (SELECT value FROM json_each(?)))
+        `).all(JSON.stringify(roots.map((root) => pathToFileURL(root).href)));
+        for (const row of rows) context.conversations.add(row.conversation_id);
+      }
+    } catch {
+      // Older hosts can omit the local index. Path matches remain available.
+    } finally {
+      db?.close();
+    }
+    this.#lastProjectLookup = { key, context, expires: Date.now() + 30_000 };
+    return context;
+  }
 
   constructor({ archiveStore } = {}) {
     this.#archiveStore = archiveStore || new ArchiveStore();
@@ -597,7 +629,8 @@ export class RunStore {
       runId: run.run_id,
       taskId: run.task_id,
       conversationId: run.conversation_id ?? null,
-      matchSource: matchSource === "other_conversation" ? "global" : matchSource,
+      projectId: run.project_id ?? null,
+      matchSource,
       archived: Boolean(archivedAt),
       archivedAt,
       command: run.command,
@@ -646,6 +679,7 @@ export class RunStore {
   listRuns({
     scope = "workspace",
     conversationId = "",
+    projectId = "",
     workspaceUris = [],
     command = "",
     status = "",
@@ -656,6 +690,12 @@ export class RunStore {
   } = {}) {
     const all = this.#scanAllRuns(force);
     const roots = normalizeWorkspaceUris(workspaceUris);
+    const runProject = projectId || (conversationId && all.find(
+      (run) => run.conversation_id === conversationId && run.project_id
+    )?.project_id);
+    const hostContext = !runProject && (scope === "workspace" || scope === "unassigned")
+      ? this.#lookupHostContext(conversationId, roots) : null;
+    const currentProject = runProject || hostContext?.projectId;
     const maxItems = Math.max(1, Math.min(200, Number(limit) || 50));
     const archiveMode = archived === "archived" || archived === "all" ? archived : "active";
 
@@ -663,17 +703,11 @@ export class RunStore {
     let archivedCount = 0;
     let staleCount = 0;
     for (const run of all) {
-      const matchSource = resolveMatchSource(run, conversationId, roots);
-      if (scope === "conversation") {
-        // Show exact conversation matches, plus unassigned same-workspace runs as weak matches
-        if (matchSource !== "conversation" && matchSource !== "workspace") {
-          continue;
-        }
-      } else if (scope === "workspace") {
-        if (roots.length > 0 && matchSource !== "conversation" && matchSource !== "workspace") {
-          continue;
-        }
-      }
+      const matchSource = hostContext?.conversations.has(run.conversation_id)
+        ? "workspace" : resolveMatchSource(run, conversationId, roots, currentProject);
+      if (scope === "conversation" && matchSource !== "conversation") continue;
+      if (scope === "unassigned" && (run.conversation_id || matchSource === "global")) continue;
+      if (scope === "workspace" && (roots.length || currentProject) && matchSource === "global") continue;
       if (command && command !== "all" && run.command !== command) continue;
       if (status && status !== "all" && run.execution_status !== status) continue;
 
@@ -723,12 +757,14 @@ export class RunStore {
   cleanStaleReviews({
     scope = "workspace",
     conversationId = "",
+    projectId = "",
     workspaceUris = [],
     linkedThreadsByRunId = null,
   } = {}) {
     const { runs } = this.listRuns({
       scope,
       conversationId,
+      projectId,
       workspaceUris,
       archived: "active",
       limit: 200,
@@ -743,10 +779,11 @@ export class RunStore {
     return { ok: true, cleanedCount: staleIds.length, cleanedRunIds: staleIds };
   }
 
-  getSummaryCounts({ conversationId = "", workspaceUris = [], linkedThreadsByRunId = null } = {}) {
+  getSummaryCounts({ conversationId = "", projectId = "", workspaceUris = [], linkedThreadsByRunId = null } = {}) {
     const { runs, cursor } = this.listRuns({
       scope: conversationId ? "conversation" : "workspace",
       conversationId,
+      projectId,
       workspaceUris,
       limit: 100,
       linkedThreadsByRunId,
@@ -778,6 +815,7 @@ export class RunStore {
       eventsLimit = 200,
       includeStderr = true,
       conversationId = "",
+      projectId = "",
       workspaceUris = [],
       linkedThreadsByRunId = null,
     } = {}
@@ -787,7 +825,7 @@ export class RunStore {
     if (!run) return null;
 
     const roots = normalizeWorkspaceUris(workspaceUris);
-    const matchSource = resolveMatchSource(run, conversationId, roots);
+    const matchSource = resolveMatchSource(run, conversationId, roots, projectId);
     const listItem = this.#toListItem(run, matchSource, linkedThreadsByRunId);
 
     const eventStream = this.#readRunEventsIncremental(run);

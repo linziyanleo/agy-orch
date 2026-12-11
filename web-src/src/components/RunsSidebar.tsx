@@ -44,6 +44,7 @@ export function getScopeLabel(scope: RunScope, tr: (k: string) => string): strin
   const map: Record<RunScope, string> = {
     conversation: "scopeConversation",
     workspace: "scopeWorkspace",
+    unassigned: "scopeUnassigned",
     all: "scopeEverywhere",
   };
   return tr(map[scope]);
@@ -306,7 +307,7 @@ export function RunsSidebar({
             triggerIcon={<HugeiconsIcon icon={Layers01Icon} className="size-3.5" />}
             triggerLabel={getScopeLabel(runScope, tr)}
             ariaLabel={`${tr("scopeLabel")} · ${getScopeLabel(runScope, tr)}`}
-            options={(["conversation", "workspace", "all"] as RunScope[]).map((sc) => ({
+            options={(["conversation", "workspace", "unassigned", "all"] as RunScope[]).map((sc) => ({
               value: sc,
               label: getScopeLabel(sc, tr),
             }))}

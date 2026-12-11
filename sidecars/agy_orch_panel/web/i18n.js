@@ -299,6 +299,7 @@
 
       // Scope & command filters
       scopeConversation: "当前对话",
+      scopeUnassigned: "本项目未关联会话的任务",
       scopeWorkspace: "当前工作区",
       scopeAll: "全部",
       cmdAll: "全部指令",
@@ -907,6 +908,7 @@
 
       // Scope & command filters
       scopeConversation: "Conversation",
+      scopeUnassigned: "Unassigned in project",
       scopeWorkspace: "Workspace",
       scopeAll: "All",
       cmdAll: "All commands",

@@ -1,7 +1,7 @@
 export type UiLang = "zh-CN" | "en";
 export type ThemeMode = "light" | "dark";
 export type DomainTab = "runs" | "codex";
-export type RunScope = "conversation" | "workspace" | "all";
+export type RunScope = "conversation" | "workspace" | "unassigned" | "all";
 export type RunSubtab = "stream" | "findings" | "diff" | "overview";
 export type FindingFilter = "unresolved" | "blocking" | "all";
 export type SettingsTab = "roles" | "agents" | "system";
