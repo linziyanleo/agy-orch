@@ -1,16 +1,31 @@
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  Cancel01Icon,
   Download01Icon,
   Plug01Icon,
   PowerServiceIcon,
   Refresh01Icon,
 } from "@hugeicons/core-free-icons";
-import { GlassActionButton, GlassButton, GlassTabs } from "@/components/liquid-glass";
+import type { CSSProperties } from "react";
+import { AgentSettingsPanel } from "@/components/AgentSettingsPanel";
+import {
+  GlassButton,
+  GlassButtonGroup,
+  GlassButtonGroupItem,
+  GlassTabs,
+} from "@/components/liquid-glass";
+import {
+  GlassDialog,
+  GlassDialogContent,
+  GlassDialogTitle,
+} from "@/components/liquid-glass/glass-dialog";
 import { RoleSettingsPanel } from "@/components/RoleSettingsPanel";
 import { formatRelativeTime } from "@/lib/i18n";
 import type { CapabilitiesData, SettingsTab, UiLang, UpdateStatusData } from "@/types";
 
-export interface SettingsPaneProps {
+export interface SettingsDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   lang: UiLang;
   settingsTab: SettingsTab;
   capabilities: CapabilitiesData | null;
@@ -23,10 +38,13 @@ export interface SettingsPaneProps {
   onHotUpdate: () => Promise<void>;
   onHotReload: () => Promise<void>;
   onRetryCodex: () => void;
+  onAgentsChanged: () => void;
   tr: (key: string, vars?: Record<string, unknown>) => string;
 }
 
-export function SettingsPane({
+export function SettingsDialog({
+  open,
+  onOpenChange,
   lang,
   settingsTab,
   capabilities,
@@ -39,8 +57,9 @@ export function SettingsPane({
   onHotUpdate,
   onHotReload,
   onRetryCodex,
+  onAgentsChanged,
   tr,
-}: SettingsPaneProps) {
+}: SettingsDialogProps) {
   const g = updateStatus?.git;
   const versionStr = `v${updateStatus?.sidecarVersion || capabilities?.sidecarVersion || "0.1.0"}`;
 
@@ -53,65 +72,104 @@ export function SettingsPane({
       {tr("statusLocalDirty")}
     </span>
   ) : g?.localHead ? (
-    <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--kind-new)]">
+    <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--lg-kind-new)]">
       {tr("statusUpToDate")}
     </span>
   ) : null;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      {/* Header */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border)] px-4 py-3">
-        <div className="flex items-center gap-2.5">
-          <h1 className="m-0 text-[15px] font-semibold tracking-[-0.015em] text-[var(--foreground)]">
-            {tr("settingsTitle")}
-          </h1>
-          <span className="rounded-full border border-[var(--border)] bg-[var(--muted)] px-2.5 py-0.5 font-mono text-[11px] text-[var(--muted-foreground)]">
-            {versionStr}
-          </span>
+    <GlassDialog open={open} onOpenChange={onOpenChange}>
+      <GlassDialogContent className="!flex !h-[min(86dvh,780px)] !max-h-[90dvh] !w-[min(56rem,calc(100%-1.5rem))] !flex-col !gap-0 overflow-hidden !rounded-[30px] !p-0">
+        {/* Modal Header (responsive: single Close button stays anchored top-right while tabs wrap cleanly below on narrow screens) */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[var(--lg-border)] px-4 py-3.5 sm:flex-nowrap sm:px-5">
+          <div className="order-1 flex min-w-0 items-center gap-2">
+            <GlassDialogTitle className="!m-0 truncate !text-[15.5px] !font-semibold !tracking-[-0.015em]">
+              {tr("settingsTitle")}
+            </GlassDialogTitle>
+            <span className="shrink-0 rounded-full border border-[var(--lg-border)] bg-[var(--lg-muted)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--lg-muted-fg)]">
+              {versionStr}
+            </span>
+          </div>
+
+          <GlassButton
+            size="sm"
+            material="tinted"
+            aria-label={tr("closeSettings")}
+            title={tr("closeSettings")}
+            className="order-2 w-8 shrink-0 bg-[#eceef2] !px-0 text-neutral-900 sm:order-3 dark:bg-[#23272e] dark:text-neutral-100"
+            onClick={() => onOpenChange(false)}
+          >
+            <HugeiconsIcon icon={Cancel01Icon} />
+          </GlassButton>
+
+          <GlassTabs
+            aria-label={tr("settingsTitle")}
+            size="sm"
+            value={settingsTab}
+            onValueChange={onSettingsTabChange}
+            className="order-3 w-full min-w-0 !gap-0.5 sm:order-2 sm:ml-auto sm:w-auto [&>[role=radio]]:min-w-0 [&>[role=radio]]:flex-1 [&>[role=radio]]:!px-2 [&>[role=radio]]:!text-[11.5px] sm:[&>[role=radio]]:flex-none sm:[&>[role=radio]]:!px-3"
+            options={[
+              { value: "roles" as const, label: tr("settingsTabRoles") },
+              { value: "agents" as const, label: tr("settingsTabAgents") },
+              {
+                value: "system" as const,
+                label: (
+                  <span className="inline-flex items-center gap-1.5">
+                    {tr("settingsTabSystem")}
+                    {g?.hasRemoteUpdate && <span className="size-1.5 rounded-full bg-amber-500" />}
+                  </span>
+                ),
+              },
+            ]}
+          />
         </div>
 
-        <GlassTabs
-          aria-label={tr("settingsTitle")}
-          size="sm"
-          value={settingsTab}
-          onValueChange={onSettingsTabChange}
-          options={[
-            { value: "roles" as const, label: tr("settingsTabRoles") },
-            {
-              value: "system" as const,
-              label: (
-                <span className="inline-flex items-center gap-1.5">
-                  {tr("settingsTabSystem")}
-                  {g?.hasRemoteUpdate && <span className="size-1.5 rounded-full bg-amber-500" />}
-                </span>
-              ),
-            },
-          ]}
-        />
-      </div>
-
-      {/* Scroll Body */}
-      <div className="scroll-body flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-4">
-        <div className="mx-auto flex w-full max-w-[780px] flex-col gap-3">
+        {/* Scrollable Modal Body */}
+        <div className="scroll-body flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto">
+          <div className="flex min-w-0 flex-col gap-3 overflow-x-clip px-4 py-4 sm:px-5">
           {settingsTab === "roles" ? (
-            <RoleSettingsPanel tr={tr} />
+            <RoleSettingsPanel
+              onOpenAgentSettings={() => onSettingsTabChange("agents")}
+              tr={tr}
+            />
+          ) : settingsTab === "agents" ? (
+            <AgentSettingsPanel onAgentsChanged={onAgentsChanged} tr={tr} />
           ) : (
-            <>
+            <div className="flex flex-col gap-3">
               {hotUpdating && (
-                <div className="rounded-2xl border border-[var(--primary)]/35 bg-[var(--primary)]/10 px-4 py-3 text-[12.5px]">
+                <div className="rounded-2xl border border-[var(--lg-primary)]/35 bg-[var(--lg-primary)]/10 px-4 py-3 text-[12.5px]">
                   <strong className="shimmer-text">{hotUpdateMsg || tr("msgPullingUpdate")}</strong>
                 </div>
               )}
 
-              {/* Card 1: Upstream Git Status */}
-              <section className="flex flex-col gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+              {/* Card 1: Unified Hot Update & Reload (status, check, hover-expanding update, hot reload & Git details) */}
+              <section className="flex flex-col gap-3 rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface)] p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[13.5px] font-semibold">{tr("hotUpdateTitle")}</span>
+                  <div className="flex items-center gap-2">
+                    <HugeiconsIcon icon={PowerServiceIcon} className="size-4 text-[var(--lg-primary)]" />
+                    <span className="text-[13.5px] font-semibold">{tr("hotUpdateTitle")}</span>
+                  </div>
                   {updateBadge}
                 </div>
-                <p className="m-0 text-[12px] text-[var(--muted-foreground)]">{tr("hotUpdateDesc")}</p>
-                <div>
+                <p className="m-0 text-[12px] text-[var(--lg-muted-fg)]">{tr("hotUpdateDesc")}</p>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <GlassButtonGroup
+                    size="sm"
+                    material="tinted"
+                    disabled={hotUpdating}
+                    className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
+                  >
+                    <GlassButtonGroupItem
+                      reveal={hotUpdating ? tr("hotUpdatingShort") : tr("btnHotUpdate")}
+                      disabled={hotUpdating}
+                      style={hotUpdating ? ({ "--glass-open": 1 } as CSSProperties) : undefined}
+                      onClick={() => void onHotUpdate()}
+                    >
+                      <HugeiconsIcon icon={Download01Icon} />
+                    </GlassButtonGroupItem>
+                  </GlassButtonGroup>
+
                   <GlassButton
                     size="sm"
                     material="tinted"
@@ -123,45 +181,7 @@ export function SettingsPane({
                   >
                     {checkingUpdate ? tr("btnChecking") : tr("btnCheckUpdate")}
                   </GlassButton>
-                </div>
 
-                {g && (
-                  <dl className="m-0 grid grid-cols-[100px_minmax(0,1fr)] gap-x-3 gap-y-1.5 border-t border-[var(--border)] pt-3 text-[12px]">
-                    <dt className="font-medium text-[var(--muted-foreground)]">{tr("kvBranchCommit")}</dt>
-                    <dd className="m-0 font-mono break-all text-[var(--foreground)]">
-                      {g.branch || "-"} @ {g.localHead?.slice(0, 12) || "-"}
-                      {g.remoteHead ? ` (${g.upstreamRef} · ${g.remoteHead.slice(0, 12)})` : ""}
-                      {g.dirty ? ` · ${tr("statusLocalDirty")}` : ""}
-                    </dd>
-                    <dt className="font-medium text-[var(--muted-foreground)]">{tr("kvPluginRoot")}</dt>
-                    <dd className="m-0 font-mono break-all text-[var(--foreground)]">{g.pluginRoot || "-"}</dd>
-                    <dt className="font-medium text-[var(--muted-foreground)]">{tr("kvLastChecked")}</dt>
-                    <dd className="m-0 font-mono text-[var(--foreground)]">{formatRelativeTime(lang, g.checkedAt)}</dd>
-                  </dl>
-                )}
-              </section>
-
-              {/* Card 2: Update & Restart (unified 32px `sm` row with symmetric GlassActionButton) */}
-              <section className="flex flex-col gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-                <div className="flex items-center gap-2">
-                  <HugeiconsIcon icon={PowerServiceIcon} className="size-4 text-[var(--primary)]" />
-                  <span className="text-[13.5px] font-semibold">{tr("reloadActions")}</span>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <GlassActionButton
-                    size="sm"
-                    material="tinted"
-                    className="!pl-3 bg-[#007AFF] text-white dark:bg-[#0A84FF]"
-                    icon={<HugeiconsIcon icon={Download01Icon} />}
-                    pendingLabel={tr("hotUpdatingShort")}
-                    successLabel={tr("hotUpdatedShort")}
-                    errorLabel={tr("hotUpdateFailedShort")}
-                    resetAfter={2600}
-                    disabled={hotUpdating}
-                    onAction={onHotUpdate}
-                  >
-                    {tr("btnHotUpdate")}
-                  </GlassActionButton>
                   <GlassButton
                     size="sm"
                     material="tinted"
@@ -172,30 +192,45 @@ export function SettingsPane({
                     {tr("btnHotReload")}
                   </GlassButton>
                 </div>
+
+                {g && (
+                  <dl className="m-0 grid grid-cols-[100px_minmax(0,1fr)] gap-x-3 gap-y-1.5 border-t border-[var(--lg-border)] pt-3 text-[12px]">
+                    <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvBranchCommit")}</dt>
+                    <dd className="m-0 font-mono break-all text-[var(--lg-fg)]">
+                      {g.branch || "-"} @ {g.localHead?.slice(0, 12) || "-"}
+                      {g.remoteHead ? ` (${g.upstreamRef} · ${g.remoteHead.slice(0, 12)})` : ""}
+                      {g.dirty ? ` · ${tr("statusLocalDirty")}` : ""}
+                    </dd>
+                    <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvPluginRoot")}</dt>
+                    <dd className="m-0 font-mono break-all text-[var(--lg-fg)]">{g.pluginRoot || "-"}</dd>
+                    <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvLastChecked")}</dt>
+                    <dd className="m-0 font-mono text-[var(--lg-fg)]">{formatRelativeTime(lang, g.checkedAt)}</dd>
+                  </dl>
+                )}
               </section>
 
-              {/* Card 3: Connection & Runtime */}
-              <section className="flex flex-col gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+              {/* Card 2: Runtime Environment & Connection */}
+              <section className="flex flex-col gap-3 rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface)] p-4">
                 <div className="flex items-center gap-2">
-                  <HugeiconsIcon icon={Plug01Icon} className="size-4 text-[var(--muted-foreground)]" />
-                  <span className="text-[13.5px] font-semibold">{tr("connectionActions")}</span>
+                  <HugeiconsIcon icon={Plug01Icon} className="size-4 text-[var(--lg-muted-fg)]" />
+                  <span className="text-[13.5px] font-semibold">{tr("runtimeEnvTitle")}</span>
                 </div>
                 <dl className="m-0 grid grid-cols-[100px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[12px]">
-                  <dt className="font-medium text-[var(--muted-foreground)]">{tr("kvSidecarPid")}</dt>
-                  <dd className="m-0 font-mono break-all text-[var(--foreground)]">
+                  <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvSidecarPid")}</dt>
+                  <dd className="m-0 font-mono break-all text-[var(--lg-fg)]">
                     {updateStatus?.pid || "-"} · {updateStatus?.bootId || capabilities?.bootId || "-"}
                   </dd>
-                  <dt className="font-medium text-[var(--muted-foreground)]">{tr("kvStateDir")}</dt>
-                  <dd className="m-0 font-mono break-all text-[var(--foreground)]">
+                  <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvStateDir")}</dt>
+                  <dd className="m-0 font-mono break-all text-[var(--lg-fg)]">
                     {updateStatus?.stateDir || "~/.local/state/agy-orch"}
                   </dd>
-                  <dt className="font-medium text-[var(--muted-foreground)]">{tr("kvCodexCli")}</dt>
-                  <dd className="m-0 font-mono break-all text-[var(--foreground)]">
+                  <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvCodexCli")}</dt>
+                  <dd className="m-0 font-mono break-all text-[var(--lg-fg)]">
                     {capabilities?.codexAppServer?.version || tr("notDetected")} (
                     {capabilities?.codexAppServer?.binaryPath || tr("notFound")})
                   </dd>
-                  <dt className="font-medium text-[var(--muted-foreground)]">{tr("kvAssetVersion")}</dt>
-                  <dd className="m-0 font-mono text-[var(--foreground)]">
+                  <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvAssetVersion")}</dt>
+                  <dd className="m-0 font-mono text-[var(--lg-fg)]">
                     {updateStatus?.assetVersion || capabilities?.assetVersion || "-"}
                   </dd>
                 </dl>
@@ -208,20 +243,13 @@ export function SettingsPane({
                   >
                     {tr("btnReconnectCodex")}
                   </GlassButton>
-                  <GlassButton
-                    size="sm"
-                    material="tinted"
-                    className="bg-[#eceef2] text-neutral-900 dark:bg-[#23272e] dark:text-neutral-100"
-                    onClick={() => window.location.reload()}
-                  >
-                    {tr("btnReloadUi")}
-                  </GlassButton>
                 </div>
               </section>
-            </>
+            </div>
           )}
+          </div>
         </div>
-      </div>
-    </div>
+      </GlassDialogContent>
+    </GlassDialog>
   );
 }

@@ -2,6 +2,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { FileSearchIcon, StopIcon } from "@hugeicons/core-free-icons";
 import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { GlassButton } from "@/components/liquid-glass";
+import { followGlass } from "@/components/liquid-glass/glass-layer";
 import {
   createConfirm,
   GlassDialog,
@@ -13,18 +14,22 @@ import {
   GlassDialogTitle,
 } from "@/components/liquid-glass/glass-dialog";
 import { GlassToaster, toast } from "@/components/liquid-glass/glass-toast";
+import { ArchiveSlideDialog } from "@/components/ArchiveSlideDialog";
 import { CodexInspector, CodexPane, CodexSidebar } from "@/components/CodexPane";
 import { FindingsPanel, type DispositionDraft } from "@/components/FindingsPanel";
 import { ModalsSection } from "@/components/ModalsSection";
 import { ModelPickerDialog } from "@/components/ModelPickerDialog";
 import { RunDetailPane, type DiffCacheEntry } from "@/components/RunDetailPane";
 import { RunsSidebar } from "@/components/RunsSidebar";
-import { SettingsPane } from "@/components/SettingsPane";
+import { SettingsDialog } from "@/components/SettingsPane";
 import { TopBar } from "@/components/TopBar";
 import { apiJson, getSidecar, uriToFsPath } from "@/lib/api";
+import { invalidateRolesCache, prefetchConfigCaches } from "@/lib/config-cache";
 import { persistLang, resolveIndependentInitialLang, translate } from "@/lib/i18n";
 import { useLiquidTheme } from "@/lib/theme";
 import type {
+  ArchiveDialogState,
+  ArchiveFilter,
   BackendCatalog,
   CapabilitiesData,
   ChatDraftConfig,
@@ -70,10 +75,10 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, { error
   render() {
     if (this.state.error) {
       return (
-        <div className="flex h-dvh items-center justify-center bg-[var(--background)] p-6 text-[var(--foreground)]">
-          <div className="max-w-lg rounded-2xl border border-[var(--kind-removed)]/40 bg-[var(--surface)] p-5 shadow-md">
-            <strong className="text-[14px] text-[var(--kind-removed)]">Orch Console render error</strong>
-            <pre className="mt-2 max-h-60 overflow-auto rounded-xl bg-[var(--code)] p-3 font-mono text-[11.5px]">
+        <div className="flex h-dvh items-center justify-center bg-[var(--lg-bg)] p-6 text-[var(--lg-fg)]">
+          <div className="max-w-lg rounded-2xl border border-[var(--lg-kind-removed)]/40 bg-[var(--lg-surface)] p-5 shadow-md">
+            <strong className="text-[14px] text-[var(--lg-kind-removed)]">Orch Console render error</strong>
+            <pre className="mt-2 max-h-60 overflow-auto rounded-xl bg-[var(--lg-code)] p-3 font-mono text-[11.5px]">
               {this.state.error.stack || this.state.error.message}
             </pre>
             <div className="mt-3">
@@ -160,7 +165,15 @@ export function App() {
   const [conversationId] = useState(() => sidecar.conversationId || "");
   const [workspaceUris, setWorkspaceUris] = useState<string[]>([]);
   const [domain, setDomain] = useState<DomainTab>("runs");
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("roles");
+  const slideTrackRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (slideTrackRef.current) {
+      followGlass(slideTrackRef.current);
+    }
+  }, [domain]);
 
   const [capabilities, setCapabilities] = useState<CapabilitiesData | null>(null);
   const initialBootIdRef = useRef("");
@@ -186,6 +199,10 @@ export function App() {
     sidecar.conversationId ? "conversation" : "workspace",
   );
   const [runCommandFilter, setRunCommandFilter] = useState("all");
+  const [runAgentFilter, setRunAgentFilter] = useState("all");
+  const [runArchiveFilter, setRunArchiveFilter] = useState<ArchiveFilter>("active");
+  const [archivedRunsCount, setArchivedRunsCount] = useState(0);
+  const [staleRunsCount, setStaleRunsCount] = useState(0);
   const [runQuery, setRunQuery] = useState("");
   const [scopeRuns, setScopeRuns] = useState<RunSummary[]>([]);
   const [runs, setRuns] = useState<RunSummary[]>([]);
@@ -200,8 +217,11 @@ export function App() {
   const [lastSync, setLastSync] = useState("");
   const [syncError, setSyncError] = useState("");
 
-  // Phase 2: Codex Chat state
+  // Phase 2: Chat state
   const [threads, setThreads] = useState<CodexThreadSummary[]>([]);
+  const [chatAgentFilter, setChatAgentFilter] = useState("all");
+  const [chatArchiveFilter, setChatArchiveFilter] = useState<ArchiveFilter>("active");
+  const [archivedThreadsCount, setArchivedThreadsCount] = useState(0);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [selectedThreadDetail, setSelectedThreadDetail] = useState<CodexThreadDetail | null>(null);
   const [draftConfig, setDraftConfig] = useState<ChatDraftConfig>({
@@ -223,6 +243,7 @@ export function App() {
   const [newThreadModalOpen, setNewThreadModalOpen] = useState(false);
   const [chatModelPickerOpen, setChatModelPickerOpen] = useState(false);
   const [shareModal, setShareModal] = useState<ShareModalState | null>(null);
+  const [archiveModal, setArchiveModal] = useState<ArchiveDialogState | null>(null);
   const [askStopRun] = useState(() => createConfirm());
 
   // Sync <html lang>, document.title, and host tab title whenever lang/summary/domain changes
@@ -254,6 +275,8 @@ export function App() {
     workspaceUris,
     runScope,
     runCommandFilter,
+    runArchiveFilter,
+    chatArchiveFilter,
     selectedRunId,
     selectedRunDetail,
     selectedThreadId,
@@ -268,6 +291,8 @@ export function App() {
     workspaceUris,
     runScope,
     runCommandFilter,
+    runArchiveFilter,
+    chatArchiveFilter,
     selectedRunId,
     selectedRunDetail,
     selectedThreadId,
@@ -276,32 +301,40 @@ export function App() {
     hotUpdating,
   };
 
-  const buildRunsQs = useCallback((scope: RunScope, command: string, convId: string, uris: string[]) => {
-    return new URLSearchParams({
-      scope,
-      conversationId: convId,
-      workspaceUris: uris.join(","),
-      command,
-      limit: "50",
-    }).toString();
-  }, []);
+  const buildRunsQs = useCallback(
+    (scope: RunScope, command: string, convId: string, uris: string[], archived: ArchiveFilter) => {
+      return new URLSearchParams({
+        scope,
+        conversationId: convId,
+        workspaceUris: uris.join(","),
+        command,
+        archived,
+        limit: "50",
+      }).toString();
+    },
+    [],
+  );
 
   const refreshRunsList = useCallback(
-    async (overrideScope?: RunScope, overrideCmd?: string) => {
+    async (overrideScope?: RunScope, overrideCmd?: string, overrideArchived?: ArchiveFilter) => {
       const cur = latestRef.current;
       const sc = overrideScope ?? cur.runScope;
       const cmd = overrideCmd ?? cur.runCommandFilter;
-      const queryQs = buildRunsQs(sc, cmd, cur.conversationId, cur.workspaceUris);
-      const scopeQs = buildRunsQs(sc, "all", cur.conversationId, cur.workspaceUris);
-      const scopedReq = apiJson<{ runs?: RunSummary[] }>(`/api/runs?${scopeQs}`);
+      const arch = overrideArchived ?? cur.runArchiveFilter;
+      const queryQs = buildRunsQs(sc, cmd, cur.conversationId, cur.workspaceUris, arch);
+      const scopeQs = buildRunsQs(sc, "all", cur.conversationId, cur.workspaceUris, arch);
+      type RunsResp = { runs?: RunSummary[]; archivedCount?: number; staleCount?: number };
+      const scopedReq = apiJson<RunsResp>(`/api/runs?${scopeQs}`);
       const [allRes, filteredRes] = await Promise.all([
         scopedReq,
-        queryQs === scopeQs ? scopedReq : apiJson<{ runs?: RunSummary[] }>(`/api/runs?${queryQs}`),
+        queryQs === scopeQs ? scopedReq : apiJson<RunsResp>(`/api/runs?${queryQs}`),
       ]);
       const allList = allRes.runs || [];
       const filteredList = filteredRes.runs || [];
       setScopeRuns(allList);
       setRuns(filteredList);
+      setArchivedRunsCount(allRes.archivedCount ?? 0);
+      setStaleRunsCount(allRes.staleCount ?? 0);
       if (latestRef.current.isWide && !latestRef.current.selectedRunId && filteredList.length > 0) {
         setSelectedRunId(filteredList[0].runId);
       }
@@ -341,21 +374,32 @@ export function App() {
     });
   }, [composerText]);
 
-  const refreshThreadsList = useCallback(async ({ syncServer = false } = {}) => {
-    const cur = latestRef.current;
-    const qs = new URLSearchParams({
-      workspaceUris: cur.workspaceUris.join(","),
-      limit: "30",
-      ...(syncServer ? { sync: "1" } : {}),
-    });
-    const data = await apiJson<{ threads?: CodexThreadSummary[] }>(`/api/codex/threads?${qs.toString()}`);
-    const list = data.threads || [];
-    setThreads(list);
-    if (!latestRef.current.selectedThreadId && list.length > 0) {
-      setSelectedThreadId(list[0].threadId);
-    }
-    return list;
-  }, []);
+  const refreshThreadsList = useCallback(
+    async ({
+      syncServer = false,
+      overrideArchived,
+    }: { syncServer?: boolean; overrideArchived?: ArchiveFilter } = {}) => {
+      const cur = latestRef.current;
+      const arch = overrideArchived ?? cur.chatArchiveFilter;
+      const qs = new URLSearchParams({
+        workspaceUris: cur.workspaceUris.join(","),
+        archived: arch,
+        limit: "30",
+        ...(syncServer ? { sync: "1" } : {}),
+      });
+      const data = await apiJson<{ threads?: CodexThreadSummary[]; archivedCount?: number }>(
+        `/api/codex/threads?${qs.toString()}`,
+      );
+      const list = data.threads || [];
+      setThreads(list);
+      setArchivedThreadsCount(data.archivedCount ?? 0);
+      if (!latestRef.current.selectedThreadId && list.length > 0) {
+        setSelectedThreadId(list[0].threadId);
+      }
+      return list;
+    },
+    [],
+  );
 
   const refreshSelectedThreadDetail = useCallback(async (threadIdOverride?: string | null) => {
     const cur = latestRef.current;
@@ -530,6 +574,7 @@ export function App() {
         // ignore
       }
       await loadCapabilities();
+      prefetchConfigCaches();
       await pollTick();
     })();
 
@@ -603,6 +648,180 @@ export function App() {
       }
     },
     [runScope, refreshRunsList, refreshSelectedRunDetail],
+  );
+
+  const handleChangeRunArchiveFilter = useCallback(
+    async (next: ArchiveFilter) => {
+      setRunArchiveFilter(next);
+      setSelectedRunId(null);
+      setSelectedRunDetail(null);
+      try {
+        const nextRuns = await refreshRunsList(undefined, undefined, next);
+        if (latestRef.current.isWide && nextRuns[0]) {
+          await refreshSelectedRunDetail(nextRuns[0].runId);
+        }
+      } catch (err) {
+        setSyncError((err as Error).message);
+      }
+    },
+    [refreshRunsList, refreshSelectedRunDetail],
+  );
+
+  const handleChangeChatArchiveFilter = useCallback(
+    async (next: ArchiveFilter) => {
+      setChatArchiveFilter(next);
+      setSelectedThreadId(null);
+      setSelectedThreadDetail(null);
+      try {
+        const nextThreads = await refreshThreadsList({ overrideArchived: next });
+        if (nextThreads[0]) {
+          activateThread(nextThreads[0].threadId);
+          await refreshSelectedThreadDetail(nextThreads[0].threadId);
+        }
+      } catch (err) {
+        setSyncError((err as Error).message);
+      }
+    },
+    [refreshThreadsList, activateThread, refreshSelectedThreadDetail],
+  );
+
+  const handleArchiveRun = useCallback(
+    async (runId: string) => {
+      try {
+        await apiJson(`/api/runs/${encodeURIComponent(runId)}/archive`, {
+          method: "POST",
+          body: JSON.stringify({ archived: true }),
+        });
+        if (latestRef.current.selectedRunId === runId && latestRef.current.runArchiveFilter === "active") {
+          setSelectedRunId(null);
+          setSelectedRunDetail(null);
+        }
+        toast.success(tr("runArchivedToast"));
+        await pollTick();
+      } catch (err) {
+        toast.error((err as Error).message);
+      }
+    },
+    [tr, pollTick],
+  );
+
+  const handleRestoreRun = useCallback(
+    async (runId: string) => {
+      try {
+        await apiJson(`/api/runs/${encodeURIComponent(runId)}/archive`, {
+          method: "POST",
+          body: JSON.stringify({ archived: false }),
+        });
+        if (latestRef.current.selectedRunId === runId && latestRef.current.runArchiveFilter === "archived") {
+          setSelectedRunId(null);
+          setSelectedRunDetail(null);
+        }
+        toast.success(tr("runUnarchivedToast"));
+        await pollTick();
+      } catch (err) {
+        toast.error((err as Error).message);
+      }
+    },
+    [tr, pollTick],
+  );
+
+  const handleArchiveThread = useCallback(
+    async (threadId: string) => {
+      try {
+        await apiJson(`/api/codex/threads/${encodeURIComponent(threadId)}/archive`, {
+          method: "POST",
+          body: JSON.stringify({ archived: true }),
+        });
+        if (latestRef.current.selectedThreadId === threadId && latestRef.current.chatArchiveFilter === "active") {
+          setSelectedThreadId(null);
+          setSelectedThreadDetail(null);
+        }
+        toast.success(tr("threadArchivedToast"));
+        await pollTick();
+      } catch (err) {
+        toast.error((err as Error).message);
+      }
+    },
+    [tr, pollTick],
+  );
+
+  const handleRestoreThread = useCallback(
+    async (threadId: string) => {
+      try {
+        await apiJson(`/api/codex/threads/${encodeURIComponent(threadId)}/archive`, {
+          method: "POST",
+          body: JSON.stringify({ archived: false }),
+        });
+        if (latestRef.current.selectedThreadId === threadId && latestRef.current.chatArchiveFilter === "archived") {
+          setSelectedThreadId(null);
+          setSelectedThreadDetail(null);
+        }
+        toast.success(tr("threadUnarchivedToast"));
+        await pollTick();
+      } catch (err) {
+        toast.error((err as Error).message);
+      }
+    },
+    [tr, pollTick],
+  );
+
+  const handleConfirmArchiveModal = useCallback(
+    async (modal: ArchiveDialogState) => {
+      if (modal.kind === "clean-stale") {
+        const cur = latestRef.current;
+        const out = await apiJson<{ cleanedCount?: number; cleanedRunIds?: string[] }>("/api/runs/clean-stale", {
+          method: "POST",
+          body: JSON.stringify({
+            scope: cur.runScope,
+            conversationId: cur.conversationId,
+            workspaceUris: cur.workspaceUris.join(","),
+          }),
+        });
+        const n = out.cleanedCount || 0;
+        if (
+          cur.selectedRunId &&
+          cur.runArchiveFilter === "active" &&
+          out.cleanedRunIds?.includes(cur.selectedRunId)
+        ) {
+          setSelectedRunId(null);
+          setSelectedRunDetail(null);
+        }
+        toast.success(n > 0 ? tr("staleCleanedToast", { n }) : tr("noStaleToClean"));
+        await pollTick();
+        return;
+      }
+
+      if (modal.kind === "archive-run" && modal.targetId) {
+        await apiJson(`/api/runs/${encodeURIComponent(modal.targetId)}/archive`, {
+          method: "POST",
+          body: JSON.stringify({ archived: true }),
+        });
+        if (latestRef.current.selectedRunId === modal.targetId && latestRef.current.runArchiveFilter === "active") {
+          setSelectedRunId(null);
+          setSelectedRunDetail(null);
+        }
+        toast.success(tr("runArchivedToast"));
+        await pollTick();
+        return;
+      }
+
+      if (modal.kind === "archive-thread" && modal.targetId) {
+        await apiJson(`/api/codex/threads/${encodeURIComponent(modal.targetId)}/archive`, {
+          method: "POST",
+          body: JSON.stringify({ archived: true }),
+        });
+        if (
+          latestRef.current.selectedThreadId === modal.targetId &&
+          latestRef.current.chatArchiveFilter === "active"
+        ) {
+          setSelectedThreadId(null);
+          setSelectedThreadDetail(null);
+        }
+        toast.success(tr("threadArchivedToast"));
+        await pollTick();
+      }
+    },
+    [tr, pollTick],
   );
 
   const handleCancelRun = useCallback(
@@ -956,6 +1175,7 @@ export function App() {
       toast.info(tr("connectingCodex"));
       await apiJson("/api/codex/retry", { method: "POST", body: "{}" });
       await loadCapabilities();
+      prefetchConfigCaches();
       await pollTick();
       toast.success(tr("codexReady"));
     } catch (err) {
@@ -1041,6 +1261,21 @@ export function App() {
     }
   }, [hotUpdating, tr, waitForRespawn, loadUpdateStatus]);
 
+  const openSettings = useCallback(
+    (tab?: SettingsTab) => {
+      if (tab) setSettingsTab(tab);
+      setSettingsOpen(true);
+      if ((tab || settingsTab) === "system" || !updateStatus) {
+        void loadUpdateStatus({ fetchRemote: false });
+      }
+    },
+    [settingsTab, updateStatus, loadUpdateStatus],
+  );
+
+  const openAgentSettings = useCallback(() => {
+    openSettings("agents");
+  }, [openSettings]);
+
   // Derived badge counters for TopBar
   const unresolvedBlockingTotal = useMemo(() => {
     const map = new Map<string, number>();
@@ -1057,11 +1292,23 @@ export function App() {
     [threads],
   );
 
-  // Chat Model Picker value & catalog
-  const chatCatalogs: BackendCatalog[] = useMemo(
-    () => [{ name: "codex", label: "Codex", models: capabilities?.models || [] }],
-    [capabilities?.models],
-  );
+  const discoveredBackends = useMemo(() => capabilities?.backends || [], [capabilities?.backends]);
+
+  // Chat Model Picker value & multi-Agent catalog
+  const chatCatalogs: BackendCatalog[] = useMemo(() => {
+    const list: BackendCatalog[] = [
+      { name: "codex", label: "Codex", models: capabilities?.models || [] },
+    ];
+    for (const b of discoveredBackends) {
+      if (!b.name || b.name === "codex") continue;
+      list.push({
+        name: b.name,
+        label: b.display_name || b.displayName || b.name,
+        models: [],
+      });
+    }
+    return list;
+  }, [capabilities?.models, discoveredBackends]);
 
   const chatPickerValue: ModelPickerValue = useMemo(() => {
     const overrides = selectedThreadId ? threadOverrides.get(selectedThreadId) : undefined;
@@ -1069,7 +1316,7 @@ export function App() {
     const model = overrides?.model || th?.model || draftConfig.model || "";
     const choice = capabilities?.models?.find((m) => m.id === model);
     return {
-      backend: "codex",
+      backend: th?.backend || "codex",
       model,
       effort: overrides?.effort || th?.effort || draftConfig.effort || choice?.defaultEffort || "",
       serviceTier: overrides?.serviceTier || th?.serviceTier || draftConfig.serviceTier || "default",
@@ -1081,16 +1328,24 @@ export function App() {
   const sandboxes = capabilities?.options?.sandboxes || DEFAULT_SANDBOXES;
   const policies = capabilities?.options?.approvalPolicies || DEFAULT_POLICIES;
 
-  const hasRightInspector =
-    isWide &&
-    showInspector &&
-    ((domain === "runs" && selectedRunDetail?.parsedOutput?.kind === "review") ||
-      (domain === "codex" && Boolean(selectedThreadDetail)));
+  const runsHasInspector =
+    isWide && showInspector && selectedRunDetail?.parsedOutput?.kind === "review";
+  const chatHasInspector = isWide && showInspector && Boolean(selectedThreadDetail);
 
-  const hasLeftSidebar = isWide && (domain === "runs" || domain === "codex");
+  const runsGridCols = isWide
+    ? runsHasInspector
+      ? "grid-cols-[clamp(280px,24vw,336px)_minmax(0,1fr)_clamp(320px,27vw,396px)] gap-3 p-3"
+      : "grid-cols-[clamp(280px,27vw,340px)_minmax(0,1fr)] gap-3 p-3"
+    : "grid-cols-1 gap-0 p-0";
+
+  const chatGridCols = isWide
+    ? chatHasInspector
+      ? "grid-cols-[clamp(280px,24vw,336px)_minmax(0,1fr)_clamp(320px,27vw,396px)] gap-3 p-3"
+      : "grid-cols-[clamp(280px,27vw,340px)_minmax(0,1fr)] gap-3 p-3"
+    : "grid-cols-1 gap-0 p-0";
 
   return (
-    <div className="lg-optical-canvas relative isolate grid h-dvh grid-rows-[auto_minmax(0,1fr)] overflow-hidden text-[var(--foreground)]">
+    <div className="lg-optical-canvas relative isolate grid h-dvh grid-rows-[auto_minmax(0,1fr)] overflow-hidden text-[var(--lg-fg)]">
       {/* Subtle architectural grid painted in plain DOM/CSS for authentic WebGL2 refraction */}
       <div aria-hidden="true" className="lg-grid-overlay pointer-events-none absolute inset-0 -z-10 opacity-85" />
 
@@ -1116,6 +1371,7 @@ export function App() {
           theme={theme}
           onToggleTheme={toggleTheme}
           domain={domain}
+          settingsOpen={settingsOpen}
           onDomainChange={(next) => {
             setDomain(next);
             if (next === "runs" && !isWide) {
@@ -1129,11 +1385,11 @@ export function App() {
             void pollTick();
           }}
           onToggleSettings={() => {
-            setDomain((prev) => {
-              const next = prev === "settings" ? "runs" : "settings";
-              if (next === "settings") void loadUpdateStatus({ fetchRemote: false });
-              return next;
-            });
+            if (settingsOpen) {
+              setSettingsOpen(false);
+            } else {
+              openSettings();
+            }
           }}
           onRefresh={() => void pollTick()}
           unresolvedBlocking={unresolvedBlockingTotal}
@@ -1145,190 +1401,269 @@ export function App() {
         />
       </div>
 
-      {/* Main Workspace Grid (Glass on controls, crisp plain panels per Liquid Glass layout guide) */}
-      <div
-        className={`grid min-h-0 overflow-hidden ${
-          isWide ? "gap-3 p-3" : "gap-0 p-0"
-        } ${
-          hasLeftSidebar && hasRightInspector
-            ? "grid-cols-[clamp(280px,24vw,336px)_minmax(0,1fr)_clamp(320px,27vw,396px)]"
-            : hasLeftSidebar
-              ? "grid-cols-[clamp(280px,27vw,340px)_minmax(0,1fr)]"
-              : "grid-cols-1"
-        }`}
-      >
-        {/* Left Sidebar (Wide mode only) */}
-        {hasLeftSidebar && (
-          <aside className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface-translucent)] shadow-xs">
-            {domain === "runs" ? (
-              <RunsSidebar
-                lang={lang}
-                runs={runs}
-                scopeRuns={scopeRuns}
-                threads={threads}
-                selectedRunId={selectedRunId}
-                runScope={runScope}
-                runCommandFilter={runCommandFilter}
-                runQuery={runQuery}
-                syncError={syncError}
-                onRunQueryChange={setRunQuery}
-                onChangeFilter={(sc, cmd) => void handleChangeRunFilter(sc, cmd)}
-                onSelectRun={(id, review) => void handleSelectRun(id, review)}
-                onReviewThread={(tid) => void handleShowThread(tid, true)}
-                tr={tr}
-              />
-            ) : (
-              <CodexSidebar
-                threads={threads}
-                selectedThreadId={selectedThreadId}
-                lang={lang}
-                onSelectThread={(tid) => void handleShowThread(tid, false)}
-                onOpenNewThread={handleOpenNewThread}
-                tr={tr}
-              />
-            )}
-          </aside>
-        )}
-
-        {/* Primary Stage */}
-        <main
-          className={`flex min-h-0 min-w-0 flex-col overflow-hidden ${
-            isWide
-              ? "rounded-2xl border border-[var(--border)] bg-[var(--surface-translucent)] shadow-xs"
-              : "bg-[var(--background)]/92"
-          }`}
+      {/* Horizontal Sliding Dual-Domain Workspace: Tasks (0%) ↔ Chat (-50%) */}
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div
+          ref={slideTrackRef}
+          data-domain={domain}
+          className="flex h-full w-[200%] transition-transform duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform motion-reduce:transition-none"
+          style={{
+            transform: domain === "codex" ? "translate3d(-50%, 0, 0)" : "translate3d(0%, 0, 0)",
+          }}
         >
-          {domain === "settings" ? (
-            <SettingsPane
-              lang={lang}
-              settingsTab={settingsTab}
-              capabilities={capabilities}
-              updateStatus={updateStatus}
-              checkingUpdate={checkingUpdate}
-              hotUpdating={hotUpdating}
-              hotUpdateMsg={hotUpdateMsg}
-              onSettingsTabChange={(tab) => {
-                setSettingsTab(tab);
-                if (tab === "system" && !updateStatus) void loadUpdateStatus({ fetchRemote: false });
-              }}
-              onCheckUpdate={() => void loadUpdateStatus({ fetchRemote: true })}
-              onHotUpdate={handleHotUpdate}
-              onHotReload={handleHotReload}
-              onRetryCodex={() => void handleRetryCodex()}
-              tr={tr}
-            />
-          ) : domain === "codex" ? (
-            <CodexPane
-              capabilities={capabilities}
-              threads={threads}
-              selectedThreadId={selectedThreadId}
-              selectedThreadDetail={selectedThreadDetail}
-              threadOverride={selectedThreadId ? threadOverrides.get(selectedThreadId) : undefined}
-              draftConfig={draftConfig}
-              composerText={composerText}
-              submittingTurn={submittingTurn}
-              syncError={syncError}
-              isNarrow={!isWide}
-              onSelectThread={(tid) => void handleShowThread(tid, false)}
-              onOpenNewThread={handleOpenNewThread}
-              onOpenModelPicker={() => setChatModelPickerOpen(true)}
-              onComposerChange={setComposerText}
-              onSendOrSteer={() => void handleSendOrSteer()}
-              onInterrupt={() => void handleInterrupt()}
-              onApprovalDecision={handleApprovalDecision}
-              onViewOriginRun={(rid) => void handleSelectRun(rid)}
-              onShareThread={(tid, turnId) => void openShareModalForThread(tid, turnId)}
-              onRetryCodex={() => void handleRetryCodex()}
-              tr={tr}
-            />
-          ) : !isWide && !selectedRunId ? (
-            <RunsSidebar
-              lang={lang}
-              runs={runs}
-              scopeRuns={scopeRuns}
-              threads={threads}
-              selectedRunId={selectedRunId}
-              runScope={runScope}
-              runCommandFilter={runCommandFilter}
-              runQuery={runQuery}
-              syncError={syncError}
-              onRunQueryChange={setRunQuery}
-              onChangeFilter={(sc, cmd) => void handleChangeRunFilter(sc, cmd)}
-              onSelectRun={(id, review) => void handleSelectRun(id, review)}
-              onReviewThread={(tid) => void handleShowThread(tid, true)}
-              tr={tr}
-            />
-          ) : (
-            <RunDetailPane
-              run={selectedRunDetail}
-              selectedRunId={selectedRunId}
-              scopeRuns={scopeRuns}
-              lang={lang}
-              isNarrow={!isWide}
-              showInspector={showInspector && isWide}
-              subtab={runSubtab}
-              findingFilter={findingFilter}
-              eventFilter={eventFilter}
-              expandedDiffFile={expandedDiffFile}
-              diffCache={diffCache}
-              disposeDrafts={disposeDrafts}
-              syncError={syncError}
-              onBackToList={() => {
-                setSelectedRunId(null);
-                setSelectedRunDetail(null);
-              }}
-              onSubtabChange={setRunSubtab}
-              onFindingFilterChange={setFindingFilter}
-              onEventFilterChange={setEventFilter}
-              onSelectRound={(rid) => void handleSelectRun(rid, false, true)}
-              onCancelRun={(rid) => void handleCancelRun(rid)}
-              onCheckFreshness={(rid) => void handleCheckFreshness(rid)}
-              onTakeoverRun={(rid) => void handleTakeoverRun(rid)}
-              onOpenLinkedThread={(tid) => void handleShowThread(tid, false)}
-              onShareRun={(rid) => void openShareModalForRun(rid)}
-              onToggleDiff={(rid, file) => void handleToggleDiff(rid, file)}
-              onDraftChange={(rid, fid, draft) =>
-                setDisposeDrafts((prev) => new Map(prev).set(JSON.stringify([rid, fid]), draft))
-              }
-              onSaveDisposition={handleSaveDisposition}
-              onSwitchToCodex={() => {
-                setDomain("codex");
-                if (!capabilities?.modelsLoaded) void refreshCodexModels({ forceRefresh: false });
-                void refreshThreadsList({ syncServer: true });
-              }}
-              tr={tr}
-            />
-          )}
-        </main>
-
-        {/* Right Inspector (Wide >= 1240px) */}
-        {hasRightInspector && (
-          <div className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface-translucent)] shadow-xs">
-            {domain === "runs" && selectedRunDetail?.parsedOutput?.kind === "review" ? (
-              <aside className="inspector-pane flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3.5">
-                <h3 className="m-0 flex items-center gap-1.5 px-0.5 text-[12.5px] font-semibold text-[var(--foreground)]">
-                  <HugeiconsIcon icon={FileSearchIcon} className="size-4 text-[var(--primary)]" />
-                  <span>{tr("subtabFindings")}</span>
-                </h3>
-                <FindingsPanel
-                  run={selectedRunDetail}
+          {/* Slide 1: Tasks (Runs) */}
+          <section
+            aria-label={tr("tasksShort")}
+            aria-hidden={domain !== "runs"}
+            inert={domain !== "runs"}
+            className={`grid h-full w-1/2 shrink-0 min-h-0 overflow-hidden ${runsGridCols}`}
+          >
+            {isWide && (
+              <aside className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface-translucent)] shadow-xs">
+                <RunsSidebar
                   lang={lang}
-                  filter={findingFilter}
-                  onFilterChange={setFindingFilter}
-                  drafts={disposeDrafts}
+                  runs={runs}
+                  scopeRuns={scopeRuns}
+                  threads={threads}
+                  backends={discoveredBackends}
+                  selectedRunId={selectedRunId}
+                  runScope={runScope}
+                  runCommandFilter={runCommandFilter}
+                  runAgentFilter={runAgentFilter}
+                  archiveFilter={runArchiveFilter}
+                  archivedCount={archivedRunsCount}
+                  staleCount={staleRunsCount}
+                  runQuery={runQuery}
+                  syncError={syncError}
+                  onRunQueryChange={setRunQuery}
+                  onChangeFilter={(sc, cmd) => void handleChangeRunFilter(sc, cmd)}
+                  onAgentFilterChange={setRunAgentFilter}
+                  onArchiveFilterChange={(next) => void handleChangeRunArchiveFilter(next)}
+                  onRequestCleanStale={() =>
+                    setArchiveModal({ kind: "clean-stale", count: staleRunsCount })
+                  }
+                  onRequestArchiveRun={(r) => void handleArchiveRun(r.runId)}
+                  onRestoreRun={(id) => void handleRestoreRun(id)}
+                  onSelectRun={(id, review) => void handleSelectRun(id, review)}
+                  onReviewThread={(tid) => void handleShowThread(tid, true)}
+                  tr={tr}
+                />
+              </aside>
+            )}
+
+            <main
+              className={`flex min-h-0 min-w-0 flex-col overflow-hidden ${
+                isWide
+                  ? "rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface-translucent)] shadow-xs"
+                  : "bg-[var(--lg-bg)]/92"
+              }`}
+            >
+              {!isWide && !selectedRunId ? (
+                <RunsSidebar
+                  lang={lang}
+                  runs={runs}
+                  scopeRuns={scopeRuns}
+                  threads={threads}
+                  backends={discoveredBackends}
+                  selectedRunId={selectedRunId}
+                  runScope={runScope}
+                  runCommandFilter={runCommandFilter}
+                  runAgentFilter={runAgentFilter}
+                  archiveFilter={runArchiveFilter}
+                  archivedCount={archivedRunsCount}
+                  staleCount={staleRunsCount}
+                  runQuery={runQuery}
+                  syncError={syncError}
+                  onRunQueryChange={setRunQuery}
+                  onChangeFilter={(sc, cmd) => void handleChangeRunFilter(sc, cmd)}
+                  onAgentFilterChange={setRunAgentFilter}
+                  onArchiveFilterChange={(next) => void handleChangeRunArchiveFilter(next)}
+                  onRequestCleanStale={() =>
+                    setArchiveModal({ kind: "clean-stale", count: staleRunsCount })
+                  }
+                  onRequestArchiveRun={(r) => void handleArchiveRun(r.runId)}
+                  onRestoreRun={(id) => void handleRestoreRun(id)}
+                  onSelectRun={(id, review) => void handleSelectRun(id, review)}
+                  onReviewThread={(tid) => void handleShowThread(tid, true)}
+                  tr={tr}
+                />
+              ) : (
+                <RunDetailPane
+                  run={selectedRunDetail}
+                  selectedRunId={selectedRunId}
+                  scopeRuns={scopeRuns}
+                  lang={lang}
+                  isNarrow={!isWide}
+                  showInspector={showInspector && isWide}
+                  subtab={runSubtab}
+                  findingFilter={findingFilter}
+                  eventFilter={eventFilter}
+                  expandedDiffFile={expandedDiffFile}
+                  diffCache={diffCache}
+                  disposeDrafts={disposeDrafts}
+                  syncError={syncError}
+                  onBackToList={() => {
+                    setSelectedRunId(null);
+                    setSelectedRunDetail(null);
+                  }}
+                  onSubtabChange={setRunSubtab}
+                  onFindingFilterChange={setFindingFilter}
+                  onEventFilterChange={setEventFilter}
+                  onSelectRound={(rid) => void handleSelectRun(rid, false, true)}
+                  onCancelRun={(rid) => void handleCancelRun(rid)}
+                  onCheckFreshness={(rid) => void handleCheckFreshness(rid)}
+                  onTakeoverRun={(rid) => void handleTakeoverRun(rid)}
+                  onOpenLinkedThread={(tid) => void handleShowThread(tid, false)}
+                  onShareRun={(rid) => void openShareModalForRun(rid)}
+                  onToggleDiff={(rid, file) => void handleToggleDiff(rid, file)}
                   onDraftChange={(rid, fid, draft) =>
                     setDisposeDrafts((prev) => new Map(prev).set(JSON.stringify([rid, fid]), draft))
                   }
                   onSaveDisposition={handleSaveDisposition}
+                  onRequestArchiveRun={(r) => void handleArchiveRun(r.runId)}
+                  onRestoreRun={(id) => void handleRestoreRun(id)}
+                  onRequestCleanStale={() =>
+                    setArchiveModal({ kind: "clean-stale", count: staleRunsCount })
+                  }
+                  staleCount={staleRunsCount}
+                  onSwitchToCodex={() => {
+                    setDomain("codex");
+                    if (!capabilities?.modelsLoaded) void refreshCodexModels({ forceRefresh: false });
+                    void refreshThreadsList({ syncServer: true });
+                  }}
+                  tr={tr}
+                />
+              )}
+            </main>
+
+            {runsHasInspector && selectedRunDetail && (
+              <div className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface-translucent)] shadow-xs">
+                <aside className="inspector-pane flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3.5">
+                  <h3 className="m-0 flex items-center gap-1.5 px-0.5 text-[12.5px] font-semibold text-[var(--lg-fg)]">
+                    <HugeiconsIcon icon={FileSearchIcon} className="size-4 text-[var(--lg-primary)]" />
+                    <span>{tr("subtabFindings")}</span>
+                  </h3>
+                  <FindingsPanel
+                    run={selectedRunDetail}
+                    lang={lang}
+                    filter={findingFilter}
+                    onFilterChange={setFindingFilter}
+                    drafts={disposeDrafts}
+                    onDraftChange={(rid, fid, draft) =>
+                      setDisposeDrafts((prev) => new Map(prev).set(JSON.stringify([rid, fid]), draft))
+                    }
+                    onSaveDisposition={handleSaveDisposition}
+                    tr={tr}
+                  />
+                </aside>
+              </div>
+            )}
+          </section>
+
+          {/* Slide 2: Chat (Conversations) */}
+          <section
+            aria-label={tr("domainCodex")}
+            aria-hidden={domain !== "codex"}
+            inert={domain !== "codex"}
+            className={`grid h-full w-1/2 shrink-0 min-h-0 overflow-hidden ${chatGridCols}`}
+          >
+            {isWide && (
+              <aside className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface-translucent)] shadow-xs">
+                <CodexSidebar
+                  threads={threads}
+                  backends={discoveredBackends}
+                  agentFilter={chatAgentFilter}
+                  archiveFilter={chatArchiveFilter}
+                  archivedCount={archivedThreadsCount}
+                  selectedThreadId={selectedThreadId}
+                  lang={lang}
+                  onAgentFilterChange={setChatAgentFilter}
+                  onArchiveFilterChange={(next) => void handleChangeChatArchiveFilter(next)}
+                  onSelectThread={(tid) => void handleShowThread(tid, false)}
+                  onRequestArchiveThread={(t) => void handleArchiveThread(t.threadId)}
+                  onRestoreThread={(tid) => void handleRestoreThread(tid)}
+                  onOpenNewThread={handleOpenNewThread}
+                  onOpenAgentSettings={openAgentSettings}
                   tr={tr}
                 />
               </aside>
-            ) : domain === "codex" && selectedThreadDetail ? (
-              <CodexInspector thread={selectedThreadDetail} tr={tr} />
-            ) : null}
-          </div>
-        )}
+            )}
+
+            <main
+              className={`flex min-h-0 min-w-0 flex-col overflow-hidden ${
+                isWide
+                  ? "rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface-translucent)] shadow-xs"
+                  : "bg-[var(--lg-bg)]/92"
+              }`}
+            >
+              <CodexPane
+                capabilities={capabilities}
+                threads={threads}
+                backends={discoveredBackends}
+                agentFilter={chatAgentFilter}
+                archiveFilter={chatArchiveFilter}
+                archivedCount={archivedThreadsCount}
+                selectedThreadId={selectedThreadId}
+                selectedThreadDetail={selectedThreadDetail}
+                threadOverride={selectedThreadId ? threadOverrides.get(selectedThreadId) : undefined}
+                draftConfig={draftConfig}
+                composerText={composerText}
+                submittingTurn={submittingTurn}
+                syncError={syncError}
+                isNarrow={!isWide}
+                onAgentFilterChange={setChatAgentFilter}
+                onArchiveFilterChange={(next) => void handleChangeChatArchiveFilter(next)}
+                onSelectThread={(tid) => void handleShowThread(tid, false)}
+                onRequestArchiveThread={(t) => void handleArchiveThread(t.threadId)}
+                onRestoreThread={(tid) => void handleRestoreThread(tid)}
+                onOpenNewThread={handleOpenNewThread}
+                onOpenModelPicker={() => setChatModelPickerOpen(true)}
+                onOpenAgentSettings={openAgentSettings}
+                onComposerChange={setComposerText}
+                onSendOrSteer={() => void handleSendOrSteer()}
+                onInterrupt={() => void handleInterrupt()}
+                onApprovalDecision={handleApprovalDecision}
+                onViewOriginRun={(rid) => void handleSelectRun(rid)}
+                onShareThread={(tid, turnId) => void openShareModalForThread(tid, turnId)}
+                onRetryCodex={() => void handleRetryCodex()}
+                tr={tr}
+              />
+            </main>
+
+            {chatHasInspector && selectedThreadDetail && (
+              <div className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface-translucent)] shadow-xs">
+                <CodexInspector thread={selectedThreadDetail} tr={tr} />
+              </div>
+            )}
+          </section>
+        </div>
       </div>
+
+      {/* Settings Modal Dialog (Roles / Agents / Updates & Runtime) */}
+      <SettingsDialog
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        lang={lang}
+        settingsTab={settingsTab}
+        capabilities={capabilities}
+        updateStatus={updateStatus}
+        checkingUpdate={checkingUpdate}
+        hotUpdating={hotUpdating}
+        hotUpdateMsg={hotUpdateMsg}
+        onSettingsTabChange={(tab) => {
+          setSettingsTab(tab);
+          if (tab === "system" && !updateStatus) void loadUpdateStatus({ fetchRemote: false });
+        }}
+        onCheckUpdate={() => void loadUpdateStatus({ fetchRemote: true })}
+        onHotUpdate={handleHotUpdate}
+        onHotReload={handleHotReload}
+        onRetryCodex={() => void handleRetryCodex()}
+        onAgentsChanged={() => {
+          invalidateRolesCache();
+          void loadCapabilities();
+        }}
+        tr={tr}
+      />
 
       {/* Liquid Glass Dialogs */}
       <ModalsSection
@@ -1342,6 +1677,7 @@ export function App() {
         loadingModels={loadingModels}
         onUpdateDraft={(patch) => setDraftConfig((prev) => ({ ...prev, ...patch }))}
         onRefreshModels={() => refreshCodexModels({ forceRefresh: true })}
+        onOpenAgentSettings={openAgentSettings}
         onCreateThread={handleCreateThread}
         shareModal={shareModal}
         isStandalone={Boolean(sidecar.isStandalone)}
@@ -1381,6 +1717,7 @@ export function App() {
         sandboxes={sandboxes}
         policies={policies}
         onRefresh={() => refreshCodexModels({ forceRefresh: true })}
+        onOpenAgentSettings={openAgentSettings}
         onApply={({ backend: _b, ...config }) => {
           if (selectedThreadId) {
             setThreadOverrides((prev) => new Map(prev).set(selectedThreadId, config));
@@ -1388,6 +1725,14 @@ export function App() {
             setDraftConfig((prev) => ({ ...prev, ...config }));
           }
         }}
+        tr={tr}
+      />
+
+      {/* Slide-to-Confirm Archive & Clean Stale Reviews Dialog */}
+      <ArchiveSlideDialog
+        modal={archiveModal}
+        onClose={() => setArchiveModal(null)}
+        onConfirm={handleConfirmArchiveModal}
         tr={tr}
       />
 

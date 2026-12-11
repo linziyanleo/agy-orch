@@ -21,6 +21,7 @@ import {
 } from "@/components/liquid-glass/glass-dialog";
 import { GlassInput } from "@/components/liquid-glass/glass-input";
 import { BackendLogo } from "@/lib/brand-icons";
+import { formatEffortLabel, formatPolicyLabel, formatSandboxLabel, formatServiceTierLabel } from "@/lib/formatters";
 import type { BackendCatalog, ModelInfo, ModelPickerValue, OptionItem } from "@/types";
 
 const FAVORITES_STORAGE_KEY = "agy-orch.model-favorites.v1";
@@ -45,25 +46,6 @@ function saveFavorites(next: Set<string>): void {
 
 const starKey = (backend: string, model: string) => JSON.stringify([backend, model]);
 
-const EFFORT_LABELS: Record<string, string> = {
-  none: "None",
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "Extra high",
-  max: "Max",
-  ultra: "Ultra",
-};
-
-const ACCESS_KEYS: Record<string, string> = {
-  "read-only": "ctxReadonly",
-  "workspace-write": "ctxWrite",
-  "danger-full-access": "fullAccess",
-  "on-request": "modelAsk",
-  untrusted: "modelUntrusted",
-  never: "modelNever",
-};
-
 export interface ModelPickerDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -73,6 +55,7 @@ export interface ModelPickerDialogProps {
   sandboxes?: OptionItem[];
   policies?: OptionItem[];
   onRefresh?: () => Promise<void>;
+  onOpenAgentSettings?: () => void;
   onApply: (next: ModelPickerValue) => void;
   tr: (key: string, vars?: Record<string, unknown>) => string;
 }
@@ -86,6 +69,7 @@ export function ModelPickerDialog({
   sandboxes = [],
   policies = [],
   onRefresh,
+  onOpenAgentSettings,
   onApply,
   tr,
 }: ModelPickerDialogProps) {
@@ -127,20 +111,23 @@ export function ModelPickerDialog({
   }, [activeModelInfo, activeCatalog]);
 
   const effortOptions = useMemo(() => {
-    const base = supportedEfforts.map((id) => ({ value: id, label: EFFORT_LABELS[id] || id }));
+    const base = supportedEfforts.map((id) => ({ value: id, label: formatEffortLabel(id, tr) }));
     if (role) base.unshift({ value: "", label: tr("optionDefault") });
     if (draft.effort && !base.some((o) => o.value === draft.effort)) {
-      base.push({ value: draft.effort, label: EFFORT_LABELS[draft.effort] || draft.effort });
+      base.push({ value: draft.effort, label: formatEffortLabel(draft.effort, tr) });
     }
     return base;
   }, [supportedEfforts, role, draft.effort, tr]);
 
   const tiers = useMemo(() => {
     const list = activeModelInfo?.serviceTiers?.length
-      ? activeModelInfo.serviceTiers.map((t) => ({ id: t.id, label: t.label || t.name || t.id }))
+      ? activeModelInfo.serviceTiers.map((t) => ({
+          id: t.id,
+          label: formatServiceTierLabel(t.id, t.label || t.name, tr),
+        }))
       : [{ id: "default", label: tr("modelStandard") }];
     if (draft.serviceTier && !list.some((t) => t.id === draft.serviceTier)) {
-      list.push({ id: draft.serviceTier, label: draft.serviceTier });
+      list.push({ id: draft.serviceTier, label: formatServiceTierLabel(draft.serviceTier, draft.serviceTier, tr) });
     }
     return list;
   }, [activeModelInfo, draft.serviceTier, tr]);
@@ -218,36 +205,56 @@ export function ModelPickerDialog({
   const changed = (Object.keys(value) as Array<keyof ModelPickerValue>).some((k) => value[k] !== draft[k]);
   const canApply = !(manual && !draft.model.trim()) && changed;
 
-  const accessLabel = (item: OptionItem) =>
-    Object.prototype.hasOwnProperty.call(ACCESS_KEYS, item.id) ? tr(ACCESS_KEYS[item.id]) : item.label || item.id;
+  const accessLabel = (item: OptionItem) => {
+    const sb = formatSandboxLabel(item.id, tr);
+    if (sb !== item.id) return sb;
+    const pol = formatPolicyLabel(item.id, tr);
+    if (pol !== item.id) return pol;
+    return item.label || item.id;
+  };
 
   const activeTierLabel = tiers.find((t) => t.id === draft.serviceTier)?.label || tr("modelStandard");
   const activeSandboxObj = sandboxes.find((s) => s.id === draft.sandbox) || { id: draft.sandbox || "read-only" };
 
   return (
     <GlassDialog open={open} onOpenChange={(next) => onOpenChange(next)}>
-      <GlassDialogContent className="!w-[min(32rem,calc(100%-2rem))] !max-h-[86dvh] !gap-3">
+      <GlassDialogContent className="!w-[min(32rem,calc(100%-1.5rem))] !max-h-[86dvh] !gap-3 !px-4 !pt-5 overflow-x-hidden">
         <div className="flex items-center justify-between gap-2">
           <GlassDialogTitle>{tr("modelConfig")}</GlassDialogTitle>
-          {onRefresh && (
-            <GlassButton
-              size="sm"
-              aria-label={tr("refresh")}
-              title={tr("refresh")}
-              disabled={refreshing}
-              className="w-8 !px-0"
-              onClick={async () => {
-                setRefreshing(true);
-                try {
-                  await onRefresh();
-                } finally {
-                  setRefreshing(false);
-                }
-              }}
-            >
-              <HugeiconsIcon icon={Refresh01Icon} />
-            </GlassButton>
-          )}
+          <div className="flex items-center gap-1.5">
+            {onOpenAgentSettings && (
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenChange(false);
+                  onOpenAgentSettings();
+                }}
+                className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-dashed border-[var(--lg-border-strong)] bg-current/[0.03] px-2.5 text-[11.5px] font-medium text-[var(--lg-muted-fg)] transition-colors hover:border-[var(--lg-primary)]/50 hover:text-[var(--lg-primary)]"
+              >
+                <HugeiconsIcon icon={Add01Icon} className="size-3.5" />
+                <span>{tr("manageAgents")}</span>
+              </button>
+            )}
+            {onRefresh && (
+              <GlassButton
+                size="sm"
+                aria-label={tr("refresh")}
+                title={tr("refresh")}
+                disabled={refreshing}
+                className="w-8 !px-0"
+                onClick={async () => {
+                  setRefreshing(true);
+                  try {
+                    await onRefresh();
+                  } finally {
+                    setRefreshing(false);
+                  }
+                }}
+              >
+                <HugeiconsIcon icon={Refresh01Icon} />
+              </GlassButton>
+            )}
+          </div>
         </div>
 
         {/* Search Input */}
@@ -264,7 +271,7 @@ export function ModelPickerDialog({
         />
 
         {/* Backend Filter Tabs */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5" role="group" aria-label={tr("fieldBackend")}>
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={tr("fieldBackend")}>
           <button
             type="button"
             aria-pressed={filter === null}
@@ -272,10 +279,10 @@ export function ModelPickerDialog({
               setFilter(null);
               setQuery("");
             }}
-            className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium transition-colors ${
+            className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors ${
               filter === null
-                ? "border-[var(--primary)]/50 bg-[var(--primary)]/14 text-[var(--primary)]"
-                : "border-[var(--border)] bg-current/5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                ? "border-[var(--lg-primary)]/50 bg-[var(--lg-primary)]/14 text-[var(--lg-primary)]"
+                : "border-[var(--lg-border)] bg-current/5 text-[var(--lg-muted-fg)] hover:text-[var(--lg-fg)]"
             }`}
           >
             <HugeiconsIcon icon={StarIcon} className="size-3.5" />
@@ -296,31 +303,47 @@ export function ModelPickerDialog({
                   setFilter(b.name);
                   setQuery("");
                 }}
-                className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium transition-colors ${
+                className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors ${
                   active
-                    ? "border-[var(--primary)]/50 bg-[var(--primary)]/14 text-[var(--primary)]"
-                    : "border-[var(--border)] bg-current/5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                    ? "border-[var(--lg-primary)]/50 bg-[var(--lg-primary)]/14 text-[var(--lg-primary)]"
+                    : "border-[var(--lg-border)] bg-current/5 text-[var(--lg-muted-fg)] hover:text-[var(--lg-fg)]"
                 }`}
               >
-                <BackendLogo backend={b.name} className="size-4" />
-                {active && <span>{b.label}</span>}
+                <BackendLogo backend={b.name} className="size-3.5" />
+                <span>{b.label}</span>
               </button>
             );
           })}
         </div>
 
         {/* Scrollable Model List */}
-        <div className="modal-body flex min-h-0 max-h-[210px] flex-col gap-1 overflow-y-auto rounded-2xl border border-current/10 bg-current/[0.03] p-1.5">
+        <div className="modal-body flex min-h-0 max-h-[210px] min-w-0 flex-col gap-1 overflow-x-hidden overflow-y-auto rounded-2xl border border-current/10 bg-current/[0.03] p-1.5">
           {rows.length === 0 ? (
-            <p className="py-5 text-center text-[12.5px] opacity-65">
-              {tr(filter === null && !query ? "modelNoFavorites" : "modelNoResults")}
-            </p>
+            <div className="flex flex-col items-center gap-2 py-5 text-center">
+              <p className="m-0 text-[12.5px] opacity-65">
+                {filter !== null && filter !== "codex" && !role
+                  ? tr("agentChatUnsupportedHint")
+                  : tr(filter === null && !query ? "modelNoFavorites" : "modelNoResults")}
+              </p>
+              {filter !== null && filter !== "codex" && !role && onOpenAgentSettings && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenChange(false);
+                    onOpenAgentSettings();
+                  }}
+                  className="cursor-pointer rounded-full border border-[var(--lg-primary)]/40 bg-[var(--lg-primary)]/10 px-3 py-1 text-[12px] font-medium text-[var(--lg-primary)] hover:bg-[var(--lg-primary)]/18"
+                >
+                  {tr("manageAgents")}
+                </button>
+              )}
+            </div>
           ) : (
             rows.map((r) => (
               <div
                 key={`${r.backend}:${r.id}`}
                 className={`grid grid-cols-[minmax(0,1fr)_30px] items-center gap-1 rounded-xl px-1.5 py-0.5 transition-colors ${
-                  r.checked ? "bg-[var(--primary)]/14" : "hover:bg-current/6"
+                  r.checked ? "bg-[var(--lg-primary)]/14" : "hover:bg-current/6"
                 }`}
               >
                 <button
@@ -331,7 +354,7 @@ export function ModelPickerDialog({
                 >
                   <BackendLogo backend={r.id ? r.backend : "default"} className="size-4" />
                   <span className="truncate font-medium">{r.label}</span>
-                  {r.checked && <HugeiconsIcon icon={Tick02Icon} className="size-4 text-[var(--primary)]" />}
+                  {r.checked && <HugeiconsIcon icon={Tick02Icon} className="size-4 text-[var(--lg-primary)]" />}
                 </button>
                 {r.id ? (
                   <button
@@ -356,7 +379,7 @@ export function ModelPickerDialog({
             <button
               type="button"
               onClick={() => pickModel(filter, query.trim(), true)}
-              className="mt-1 inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[12px] font-medium text-[var(--primary)] hover:bg-current/6"
+              className="mt-1 inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[12px] font-medium text-[var(--lg-primary)] hover:bg-current/6"
             >
               <HugeiconsIcon icon={Add01Icon} className="size-3.5" />
               <span>{tr("optionCustomModel")}</span>
@@ -365,7 +388,7 @@ export function ModelPickerDialog({
         </div>
 
         {/* Active Route Caption + Manual Override + Effort */}
-        <div className="flex flex-col gap-2.5 border-t border-current/10 pt-2.5">
+        <div className="flex min-w-0 flex-col gap-2.5 border-t border-current/10 pt-2.5">
           <div className="flex items-center gap-2 text-[11.5px] opacity-75">
             <HugeiconsIcon icon={Route02Icon} className="size-3.5 shrink-0" />
             <code className="min-w-0 flex-1 truncate font-mono">
@@ -383,13 +406,13 @@ export function ModelPickerDialog({
                 value={draft.model}
                 onChange={(e) => setDraft((prev) => ({ ...prev, model: e.target.value.trim() }))}
                 placeholder={tr("customModelPlaceholder")}
-                className="h-8 rounded-xl border border-current/15 bg-current/6 px-3 font-mono text-[12px] outline-none focus:border-[var(--primary)]"
+                className="h-8 rounded-xl border border-current/15 bg-current/6 px-3 font-mono text-[12px] outline-none focus:border-[var(--lg-primary)]"
               />
             </label>
           )}
 
           {effortOptions.length > 0 ? (
-            <div className="flex flex-col gap-1.5">
+            <div className="flex min-w-0 flex-col gap-1.5">
               <span className="text-[11.5px] font-medium opacity-70">{tr("fieldEffort")}</span>
               <GlassTabs
                 aria-label={tr("fieldEffort")}
@@ -397,7 +420,7 @@ export function ModelPickerDialog({
                 value={draft.effort}
                 onValueChange={(v) => setDraft((prev) => ({ ...prev, effort: v }))}
                 options={effortOptions}
-                className="w-full flex-wrap"
+                className="w-full min-w-0 !gap-0.5 [&>[role=radio]]:min-w-0 [&>[role=radio]]:flex-1 [&>[role=radio]]:!px-1 [&>[role=radio]]:!text-[11px]"
               />
             </div>
           ) : role ? (
@@ -408,7 +431,7 @@ export function ModelPickerDialog({
                 value={draft.effort}
                 onChange={(e) => setDraft((prev) => ({ ...prev, effort: e.target.value.trim() }))}
                 placeholder={tr("optionDefault")}
-                className="h-8 rounded-xl border border-current/15 bg-current/6 px-3 font-mono text-[12px] outline-none focus:border-[var(--primary)]"
+                className="h-8 rounded-xl border border-current/15 bg-current/6 px-3 font-mono text-[12px] outline-none focus:border-[var(--lg-primary)]"
               />
             </label>
           ) : null}
@@ -422,7 +445,7 @@ export function ModelPickerDialog({
                   onClick={() => setExtraPane((p) => (p === "tier" ? "" : "tier"))}
                   className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors ${
                     extraPane === "tier"
-                      ? "border-[var(--primary)]/50 bg-[var(--primary)]/14 text-[var(--primary)]"
+                      ? "border-[var(--lg-primary)]/50 bg-[var(--lg-primary)]/14 text-[var(--lg-primary)]"
                       : "border-current/15 bg-current/5 hover:bg-current/10"
                   }`}
                 >
@@ -435,7 +458,7 @@ export function ModelPickerDialog({
                   onClick={() => setExtraPane((p) => (p === "access" ? "" : "access"))}
                   className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors ${
                     extraPane === "access"
-                      ? "border-[var(--primary)]/50 bg-[var(--primary)]/14 text-[var(--primary)]"
+                      ? "border-[var(--lg-primary)]/50 bg-[var(--lg-primary)]/14 text-[var(--lg-primary)]"
                       : "border-current/15 bg-current/5 hover:bg-current/10"
                   }`}
                 >
@@ -446,7 +469,7 @@ export function ModelPickerDialog({
               </div>
 
               {extraPane === "tier" && (
-                <div className="flex flex-col gap-1.5 pt-1">
+                <div className="flex min-w-0 flex-col gap-1.5 pt-1">
                   <span className="text-[11.5px] font-medium opacity-70">{tr("labelServiceTier")}</span>
                   <GlassTabs
                     aria-label={tr("labelServiceTier")}
@@ -454,14 +477,14 @@ export function ModelPickerDialog({
                     value={draft.serviceTier || "default"}
                     onValueChange={(v) => setDraft((prev) => ({ ...prev, serviceTier: v }))}
                     options={tiers.map((t) => ({ value: t.id, label: t.label }))}
-                    className="w-full flex-wrap"
+                    className="w-full min-w-0 !gap-0.5 [&>[role=radio]]:min-w-0 [&>[role=radio]]:flex-1 [&>[role=radio]]:!px-1.5 [&>[role=radio]]:!text-[11.5px]"
                   />
                 </div>
               )}
 
               {extraPane === "access" && (
-                <div className="flex flex-col gap-2.5 pt-1">
-                  <div className="flex flex-col gap-1">
+                <div className="flex min-w-0 flex-col gap-2.5 pt-1">
+                  <div className="flex min-w-0 flex-col gap-1">
                     <span className="text-[11.5px] font-medium opacity-70">{tr("labelSandbox")}</span>
                     <GlassTabs
                       aria-label={tr("labelSandbox")}
@@ -469,10 +492,10 @@ export function ModelPickerDialog({
                       value={draft.sandbox || "read-only"}
                       onValueChange={(v) => setDraft((prev) => ({ ...prev, sandbox: v }))}
                       options={sandboxes.map((s) => ({ value: s.id, label: accessLabel(s) }))}
-                      className="w-full flex-wrap"
+                      className="w-full min-w-0 !gap-0.5 [&>[role=radio]]:min-w-0 [&>[role=radio]]:flex-1 [&>[role=radio]]:!px-1.5 [&>[role=radio]]:!text-[11.5px]"
                     />
                   </div>
-                  <div className="flex flex-col gap-1">
+                  <div className="flex min-w-0 flex-col gap-1">
                     <span className="text-[11.5px] font-medium opacity-70">{tr("labelApprovalPolicy")}</span>
                     <GlassTabs
                       aria-label={tr("labelApprovalPolicy")}
@@ -480,7 +503,7 @@ export function ModelPickerDialog({
                       value={draft.approvalPolicy || "on-request"}
                       onValueChange={(v) => setDraft((prev) => ({ ...prev, approvalPolicy: v }))}
                       options={policies.map((p) => ({ value: p.id, label: accessLabel(p) }))}
-                      className="w-full flex-wrap"
+                      className="w-full min-w-0 !gap-0.5 [&>[role=radio]]:min-w-0 [&>[role=radio]]:flex-1 [&>[role=radio]]:!px-1.5 [&>[role=radio]]:!text-[11.5px]"
                     />
                   </div>
                 </div>

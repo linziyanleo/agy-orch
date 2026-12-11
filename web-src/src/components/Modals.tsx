@@ -18,16 +18,8 @@ import {
 } from "@/components/liquid-glass/glass-dialog";
 import { GlassInput } from "@/components/liquid-glass/glass-input";
 import { BackendLogo } from "@/lib/brand-icons";
+import { formatEffortLabel, formatPolicyLabel, formatSandboxLabel } from "@/lib/formatters";
 import type { CapabilitiesData, ChatDraftConfig, OptionItem, ShareModalState } from "@/types";
-
-const ACCESS_KEYS: Record<string, string> = {
-  "read-only": "ctxReadonly",
-  "workspace-write": "ctxWrite",
-  "danger-full-access": "fullAccess",
-  "on-request": "modelAsk",
-  untrusted: "modelUntrusted",
-  never: "modelNever",
-};
 
 export function NewThreadDialog({
   open,
@@ -40,6 +32,7 @@ export function NewThreadDialog({
   loadingModels,
   onUpdateDraft,
   onRefreshModels,
+  onOpenAgentSettings,
   onCreate,
   tr,
 }: {
@@ -53,6 +46,7 @@ export function NewThreadDialog({
   loadingModels: boolean;
   onUpdateDraft: (patch: Partial<ChatDraftConfig>) => void;
   onRefreshModels: () => Promise<void>;
+  onOpenAgentSettings?: () => void;
   onCreate: () => Promise<void>;
   tr: (key: string, vars?: Record<string, unknown>) => string;
 }) {
@@ -65,17 +59,23 @@ export function NewThreadDialog({
   );
   const efforts = activeModel?.efforts?.length ? activeModel.efforts : ["low", "medium", "high", "xhigh"];
 
-  const accessLabel = (item: OptionItem) =>
-    Object.prototype.hasOwnProperty.call(ACCESS_KEYS, item.id) ? tr(ACCESS_KEYS[item.id]) : item.label || item.id;
+  const accessLabel = (item: OptionItem) => {
+    const sb = formatSandboxLabel(item.id, tr);
+    if (sb !== item.id) return sb;
+    const pol = formatPolicyLabel(item.id, tr);
+    if (pol !== item.id) return pol;
+    return item.label || item.id;
+  };
 
   return (
     <GlassDialog open={open} onOpenChange={onOpenChange}>
-      <GlassDialogContent className="!w-[min(32rem,calc(100%-2rem))] !max-h-[86dvh]">
-        <GlassDialogTitle>{tr("newThreadModalTitle")}</GlassDialogTitle>
+      <GlassDialogContent className="!w-[min(32rem,calc(100%-1.5rem))] !max-h-[86dvh] !px-4 !pt-5 overflow-x-hidden">
+        <GlassDialogTitle className="px-0.5">{tr("newThreadModalTitle")}</GlassDialogTitle>
 
-        <div className="modal-body flex min-h-0 flex-col gap-3.5 overflow-y-auto pr-0.5">
+        <div className="modal-body -mx-2 flex min-h-0 min-w-0 flex-col overflow-x-hidden overflow-y-auto">
+          <div className="flex min-w-0 flex-col gap-3.5 overflow-x-clip px-2.5 py-1">
           {/* Working Directory */}
-          <label className="flex flex-col gap-1.5 text-[12px] font-medium opacity-80">
+          <label className="flex min-w-0 flex-col gap-1.5 text-[12px] font-medium opacity-80">
             <span>{tr("labelCwd")}</span>
             <GlassInput
               size="sm"
@@ -84,7 +84,7 @@ export function NewThreadDialog({
               value={draftConfig.cwd}
               onValueChange={(cwd) => onUpdateDraft({ cwd })}
               start={<HugeiconsIcon icon={Folder01Icon} />}
-              className="!w-full font-mono"
+              className="!w-full min-w-0 font-mono"
             />
             {workspacePaths.length > 0 && (
               <datalist id="orch-workspace-uri-list">
@@ -96,7 +96,7 @@ export function NewThreadDialog({
           </label>
 
           {/* Git Worktree Isolation (WebGL2 Liquid Glass Checkbox) */}
-          <div className="py-0.5">
+          <div className="min-w-0 py-0.5">
             <Checkbox
               size="sm"
               label={tr("useWorktreeLabel")}
@@ -106,26 +106,40 @@ export function NewThreadDialog({
           </div>
 
           {/* Inline Model Selector */}
-          <div className="flex flex-col gap-2 rounded-2xl border border-current/12 bg-current/[0.03] p-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold">
-                <BackendLogo backend="codex" className="size-4" />
-                {tr("labelModel")}
+          <div className="flex min-w-0 flex-col gap-2.5 overflow-hidden rounded-2xl border border-current/12 bg-current/[0.03] p-3">
+            <div className="flex min-w-0 items-center justify-between gap-2">
+              <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-semibold">
+                <BackendLogo backend="codex" className="size-4 shrink-0" />
+                <span className="truncate">{tr("labelModel")}</span>
               </span>
-              <button
-                type="button"
-                aria-label={tr("refresh")}
-                title={tr("refresh")}
-                disabled={loadingModels}
-                onClick={() => void onRefreshModels()}
-                className="grid size-7 cursor-pointer place-items-center rounded-full opacity-75 transition-colors hover:bg-current/8 hover:opacity-100 disabled:opacity-40"
-              >
-                <HugeiconsIcon icon={Refresh01Icon} className="size-3.5" />
-              </button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {onOpenAgentSettings && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenChange(false);
+                      onOpenAgentSettings();
+                    }}
+                    className="cursor-pointer rounded-full border border-dashed border-[var(--lg-border-strong)] px-2.5 py-0.5 text-[11px] font-medium whitespace-nowrap text-[var(--lg-muted-fg)] transition-colors hover:border-[var(--lg-primary)]/50 hover:text-[var(--lg-primary)]"
+                  >
+                    + {tr("manageAgents")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  aria-label={tr("refresh")}
+                  title={tr("refresh")}
+                  disabled={loadingModels}
+                  onClick={() => void onRefreshModels()}
+                  className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-full opacity-75 transition-colors hover:bg-current/8 hover:opacity-100 disabled:opacity-40"
+                >
+                  <HugeiconsIcon icon={Refresh01Icon} className="size-3.5" />
+                </button>
+              </div>
             </div>
 
             {models.length > 0 ? (
-              <div className="flex max-h-32 flex-col gap-1 overflow-y-auto">
+              <div className="flex max-h-32 min-w-0 flex-col gap-1 overflow-x-hidden overflow-y-auto">
                 {models.map((m) => {
                   const chosen = draftConfig.model === m.id;
                   return (
@@ -139,12 +153,12 @@ export function NewThreadDialog({
                           : m.defaultEffort || nextEfforts[0] || "";
                         onUpdateDraft({ model: m.id, effort: nextEffort });
                       }}
-                      className={`flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-[12px] transition-colors ${
-                        chosen ? "bg-[var(--primary)]/16 font-semibold text-[var(--primary)]" : "hover:bg-current/6"
+                      className={`flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] transition-colors ${
+                        chosen ? "bg-[var(--lg-primary)]/16 font-semibold text-[var(--lg-primary)]" : "hover:bg-current/6"
                       }`}
                     >
-                      <span className="truncate">{m.label || m.displayName || m.id}</span>
-                      <code className="ml-2 font-mono text-[10.5px] opacity-65">{m.id}</code>
+                      <span className="min-w-0 truncate">{m.label || m.displayName || m.id}</span>
+                      <code className="shrink-0 font-mono text-[10.5px] opacity-65">{m.id}</code>
                     </button>
                   );
                 })}
@@ -156,20 +170,20 @@ export function NewThreadDialog({
             )}
 
             {/* Effort */}
-            <div className="flex flex-col gap-1 pt-1">
+            <div className="flex min-w-0 flex-col gap-1 pt-0.5">
               <span className="text-[11.5px] font-medium opacity-70">{tr("labelEffort")}</span>
               <GlassTabs
                 aria-label={tr("labelEffort")}
                 size="sm"
                 value={draftConfig.effort || efforts[0]}
                 onValueChange={(effort) => onUpdateDraft({ effort })}
-                options={efforts.map((id) => ({ value: id, label: id }))}
-                className="w-full flex-wrap"
+                options={efforts.map((id) => ({ value: id, label: formatEffortLabel(id, tr) }))}
+                className="w-full min-w-0 !gap-0.5 [&>[role=radio]]:min-w-0 [&>[role=radio]]:flex-1 [&>[role=radio]]:!px-1 [&>[role=radio]]:!text-[11px]"
               />
             </div>
 
             {/* Sandbox */}
-            <div className="flex flex-col gap-1 pt-1">
+            <div className="flex min-w-0 flex-col gap-1 pt-0.5">
               <span className="text-[11.5px] font-medium opacity-70">{tr("labelSandbox")}</span>
               <GlassTabs
                 aria-label={tr("labelSandbox")}
@@ -177,12 +191,12 @@ export function NewThreadDialog({
                 value={draftConfig.sandbox || "read-only"}
                 onValueChange={(sandbox) => onUpdateDraft({ sandbox })}
                 options={sandboxes.map((s) => ({ value: s.id, label: accessLabel(s) }))}
-                className="w-full flex-wrap"
+                className="w-full min-w-0 !gap-0.5 [&>[role=radio]]:min-w-0 [&>[role=radio]]:flex-1 [&>[role=radio]]:!px-1.5 [&>[role=radio]]:!text-[11.5px]"
               />
             </div>
 
             {/* Approval Policy */}
-            <div className="flex flex-col gap-1 pt-1">
+            <div className="flex min-w-0 flex-col gap-1 pt-0.5">
               <span className="text-[11.5px] font-medium opacity-70">{tr("labelApprovalPolicy")}</span>
               <GlassTabs
                 aria-label={tr("labelApprovalPolicy")}
@@ -190,9 +204,10 @@ export function NewThreadDialog({
                 value={draftConfig.approvalPolicy || "on-request"}
                 onValueChange={(approvalPolicy) => onUpdateDraft({ approvalPolicy })}
                 options={policies.map((p) => ({ value: p.id, label: accessLabel(p) }))}
-                className="w-full flex-wrap"
+                className="w-full min-w-0 !gap-0.5 [&>[role=radio]]:min-w-0 [&>[role=radio]]:flex-1 [&>[role=radio]]:!px-1.5 [&>[role=radio]]:!text-[11.5px]"
               />
             </div>
+          </div>
           </div>
         </div>
 
@@ -247,11 +262,12 @@ export function ShareDialog({
 
   return (
     <GlassDialog open={Boolean(modal)} onOpenChange={(open) => !open && onClose()}>
-      <GlassDialogContent className="!w-[min(34rem,calc(100%-2rem))] !max-h-[86dvh]">
-        <GlassDialogTitle>{modal?.title || tr("shareRunTitle")}</GlassDialogTitle>
+      <GlassDialogContent className="!w-[min(34rem,calc(100%-1.5rem))] !max-h-[86dvh] !px-4 !pt-5 overflow-x-hidden">
+        <GlassDialogTitle className="px-0.5">{modal?.title || tr("shareRunTitle")}</GlassDialogTitle>
 
         {modal && (
-          <div className="modal-body flex min-h-0 flex-col gap-3 overflow-y-auto pr-0.5">
+          <div className="modal-body -mx-2 flex min-h-0 min-w-0 flex-col overflow-x-hidden overflow-y-auto">
+            <div className="flex min-w-0 flex-col gap-3 overflow-x-clip px-2.5 py-1">
             <div className="flex items-center gap-2 rounded-xl bg-current/6 px-3 py-2 text-[12px]">
               <HugeiconsIcon icon={isStandalone ? Copy01Icon : Message01Icon} className="size-4 shrink-0" />
               <span className="truncate">
@@ -273,7 +289,7 @@ export function ShareDialog({
                     aria-label={tr(sec.key)}
                     value={sec.markdown}
                     onChange={(e) => onEditSection(idx, e.target.value)}
-                    className="w-full resize-y rounded-xl border border-current/15 bg-current/[0.04] p-2.5 font-mono text-[11.5px] leading-relaxed outline-none focus:border-[var(--primary)]"
+                    className="w-full resize-y rounded-xl border border-current/15 bg-current/[0.04] p-2.5 font-mono text-[11.5px] leading-relaxed outline-none focus:border-[var(--lg-primary)]"
                   />
                 )}
               </div>
@@ -291,6 +307,7 @@ export function ShareDialog({
                 {combined}
               </pre>
             </details>
+            </div>
           </div>
         )}
 

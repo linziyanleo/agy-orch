@@ -12,6 +12,7 @@ export function ModalsSection({
   loadingModels,
   onUpdateDraft,
   onRefreshModels,
+  onOpenAgentSettings,
   onCreateThread,
   shareModal,
   isStandalone,
@@ -32,6 +33,7 @@ export function ModalsSection({
   loadingModels: boolean;
   onUpdateDraft: (patch: Partial<ChatDraftConfig>) => void;
   onRefreshModels: () => Promise<void>;
+  onOpenAgentSettings?: () => void;
   onCreateThread: () => Promise<void>;
   shareModal: ShareModalState | null;
   isStandalone: boolean;
@@ -55,6 +57,7 @@ export function ModalsSection({
         loadingModels={loadingModels}
         onUpdateDraft={onUpdateDraft}
         onRefreshModels={onRefreshModels}
+        onOpenAgentSettings={onOpenAgentSettings}
         onCreate={onCreateThread}
         tr={tr}
       />

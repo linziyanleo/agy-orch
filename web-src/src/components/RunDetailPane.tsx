@@ -1,8 +1,10 @@
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   Alert02Icon,
+  Archive02Icon,
   ArrowLeft02Icon,
   ChevronDownIcon,
+  CleanIcon,
   CommandLineIcon,
   File02Icon,
   Layers01Icon,
@@ -10,6 +12,7 @@ import {
   Message01Icon,
   Plug01Icon,
   Refresh01Icon,
+  RotateClockwiseIcon,
   Search01Icon,
   SentIcon,
   ServerStack01Icon,
@@ -18,20 +21,20 @@ import {
   StopIcon,
   Task01Icon,
 } from "@hugeicons/core-free-icons";
-import {
-  GlassButton,
-  GlassButtonGroup,
-  GlassButtonGroupItem,
-  GlassTabs,
-} from "@/components/liquid-glass";
-import {
-  GlassMenu,
-  GlassMenuContent,
-  GlassMenuRadioGroup,
-  GlassMenuRadioItem,
-  GlassMenuTrigger,
-} from "@/components/liquid-glass/glass-menu";
+import { GlassFilterDropdown } from "@/components/GlassFilterDropdown";
+import { GlassLoading } from "@/components/GlassLoading";
+import { GlassButton, GlassTabs } from "@/components/liquid-glass";
 import { openFileInHost } from "@/lib/api";
+import { BackendLogo } from "@/lib/brand-icons";
+import {
+  formatAcceptanceStatus,
+  formatEffortLabel,
+  formatEventTitle,
+  formatExecStatus,
+  formatFreshnessStatus,
+  formatRoundLabel,
+  formatSandboxLabel,
+} from "@/lib/formatters";
 import { DiffView, MarkdownView } from "@/lib/markdown";
 import { FindingsPanel, type DispositionDraft } from "@/components/FindingsPanel";
 import { getCommandLabel } from "@/components/RunsSidebar";
@@ -81,6 +84,10 @@ export interface RunDetailPaneProps {
   onToggleDiff: (runId: string, filePath: string) => void;
   onDraftChange: (runId: string, findingId: string, draft: DispositionDraft) => void;
   onSaveDisposition: (runId: string, findingId: string) => Promise<void>;
+  onRequestArchiveRun: (run: RunDetail) => void;
+  onRestoreRun: (runId: string) => void;
+  onRequestCleanStale: () => void;
+  staleCount: number;
   onSwitchToCodex: () => void;
   tr: (key: string, vars?: Record<string, unknown>) => string;
 }
@@ -112,6 +119,10 @@ export function RunDetailPane({
   onToggleDiff,
   onDraftChange,
   onSaveDisposition,
+  onRequestArchiveRun,
+  onRestoreRun,
+  onRequestCleanStale,
+  staleCount,
   onSwitchToCodex,
   tr,
 }: RunDetailPaneProps) {
@@ -129,7 +140,7 @@ export function RunDetailPane({
             <HugeiconsIcon icon={ArrowLeft02Icon} />
           </GlassButton>
         )}
-        <div className="shimmer-text text-[13px]">{syncError || tr("runLoading")}</div>
+        <GlassLoading variant="inline" label={syncError || tr("runLoading")} />
       </div>
     );
   }
@@ -137,14 +148,14 @@ export function RunDetailPane({
   if (!run) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3.5 p-8 text-center">
-        <span className="grid size-12 place-items-center rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--primary)] shadow-xs">
+        <span className="grid size-12 place-items-center rounded-2xl border border-[var(--lg-border-strong)] bg-[var(--lg-surface)] text-[var(--lg-primary)] shadow-xs">
           <HugeiconsIcon icon={Layers01Icon} className="size-6" />
         </span>
         <div className="space-y-1">
-          <h2 className="m-0 text-[15px] font-semibold tracking-[-0.015em] text-[var(--foreground)]">
+          <h2 className="m-0 text-[15px] font-semibold tracking-[-0.015em] text-[var(--lg-fg)]">
             {tr("noSelectedRunTitle")}
           </h2>
-          <p className="mx-auto max-w-sm text-[12.5px] leading-relaxed text-[var(--muted-foreground)]">
+          <p className="mx-auto max-w-sm text-[12.5px] leading-relaxed text-[var(--lg-muted-fg)]">
             {tr("noSelectedRunDesc")}
           </p>
         </div>
@@ -236,7 +247,7 @@ export function RunDetailPane({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* Detail Header */}
-      <div className="flex shrink-0 flex-col gap-2.5 border-b border-[var(--border)] px-4 py-3">
+      <div className="flex shrink-0 flex-col gap-2.5 border-b border-[var(--lg-border)] px-4 py-3">
         <div className="flex items-center gap-2">
           {isNarrow && (
             <GlassButton
@@ -249,9 +260,9 @@ export function RunDetailPane({
               <HugeiconsIcon icon={ArrowLeft02Icon} />
             </GlassButton>
           )}
-          <HugeiconsIcon icon={Task01Icon} className="size-4 shrink-0 text-[var(--primary)]" />
+          <HugeiconsIcon icon={Task01Icon} className="size-4 shrink-0 text-[var(--lg-primary)]" />
           <h1
-            className="m-0 min-w-0 flex-1 truncate text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--foreground)]"
+            className="m-0 min-w-0 flex-1 truncate text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--lg-fg)]"
             title={run.goalTitle || run.taskId}
           >
             {run.goalTitle || run.taskId}
@@ -261,45 +272,41 @@ export function RunDetailPane({
         <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
           <span
             title={run.command}
-            className="inline-flex items-center rounded-full border border-[var(--primary)]/30 bg-[var(--primary)]/10 px-2.5 py-0.5 font-medium text-[var(--primary)]"
+            className="inline-flex items-center rounded-full border border-[var(--lg-primary)]/30 bg-[var(--lg-primary)]/10 px-2.5 py-0.5 font-medium text-[var(--lg-primary)]"
           >
             {getCommandLabel(run.command, tr)}
           </span>
 
           {rounds.length > 1 ? (
-            <GlassMenu tempo="quick">
-              <GlassButtonGroup size="sm" material="clear" className="h-8 !p-px">
-                <GlassMenuTrigger asChild>
-                  <GlassButtonGroupItem className="!px-2.5 font-mono text-[11.5px]">
-                    R{run.round}/{run.maxRounds}
-                    <HugeiconsIcon icon={ChevronDownIcon} className="size-3.5 opacity-60" />
-                  </GlassButtonGroupItem>
-                </GlassMenuTrigger>
-              </GlassButtonGroup>
-              <GlassMenuContent align="start">
-                <GlassMenuRadioGroup value={run.runId} onValueChange={onSelectRound}>
-                  {rounds.map((r) => (
-                    <GlassMenuRadioItem key={r.runId} value={r.runId}>
-                      R{r.round}/{r.maxRounds}
-                    </GlassMenuRadioItem>
-                  ))}
-                </GlassMenuRadioGroup>
-              </GlassMenuContent>
-            </GlassMenu>
+            <GlassFilterDropdown
+              material="clear"
+              align="start"
+              value={run.runId}
+              onValueChange={onSelectRound}
+              triggerLabel={<span>{formatRoundLabel(run.round, run.maxRounds, tr)}</span>}
+              ariaLabel={formatRoundLabel(run.round, run.maxRounds, tr)}
+              options={rounds.map((r) => ({
+                value: r.runId,
+                label: <span>{formatRoundLabel(r.round, r.maxRounds, tr)}</span>,
+              }))}
+            />
           ) : run.round ? (
-            <span className="inline-flex items-center rounded-full border border-[var(--border)] bg-[var(--muted)] px-2 py-0.5 font-mono text-[11px] text-[var(--foreground)]">
-              R{run.round}/{run.maxRounds}
+            <span className="inline-flex items-center rounded-full border border-[var(--lg-border)] bg-[var(--lg-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--lg-fg)]">
+              {formatRoundLabel(run.round, run.maxRounds, tr)}
             </span>
           ) : null}
 
-          <span className="inline-flex items-center rounded-full border border-[var(--border)] bg-[var(--muted)] px-2 py-0.5 font-mono text-[11px] text-[var(--foreground)]">
-            {run.backend}
-            {run.model ? ` · ${run.model}` : ""}
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--lg-border)] bg-[var(--lg-muted)] px-2 py-0.5 font-mono text-[11px] text-[var(--lg-fg)]">
+            <BackendLogo backend={run.backend || "codex"} className="size-3.5" />
+            <span>
+              {run.backend}
+              {run.model ? ` · ${run.model}` : ""}
+            </span>
           </span>
 
-          <span className="inline-flex items-center gap-1.5 text-[var(--muted-foreground)]">
+          <span className="inline-flex items-center gap-1.5 text-[var(--lg-muted-fg)]">
             <HugeiconsIcon icon={Shield01Icon} className="size-3.5" />
-            <span>{run.sandbox}</span>
+            <span title={run.sandbox}>{formatSandboxLabel(run.sandbox, tr)}</span>
             <span>·</span>
             <span>{new Date(run.startedAt).toLocaleString(lang)}</span>
             <span>·</span>
@@ -308,7 +315,7 @@ export function RunDetailPane({
         </div>
 
         {/* Action Row: all `size="sm"` (32px), separated by `gap-2` (8px) */}
-        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+        <div className="flex flex-wrap items-center gap-2 py-0.5">
           {run.executionStatus === "running" ? (
             <GlassButton
               size="sm"
@@ -356,11 +363,35 @@ export function RunDetailPane({
           >
             {tr("shareToMain")}
           </GlassButton>
+
+          {run.archived ? (
+            <GlassButton
+              size="sm"
+              material="tinted"
+              className="bg-[#eceef2] text-neutral-900 dark:bg-[#23272e] dark:text-neutral-100"
+              icon={<HugeiconsIcon icon={RotateClockwiseIcon} />}
+              iconPosition="start"
+              onClick={() => onRestoreRun(run.runId)}
+            >
+              {tr("unarchiveBtn")}
+            </GlassButton>
+          ) : (
+            <GlassButton
+              size="sm"
+              material="tinted"
+              aria-label={tr("archiveBtn")}
+              title={tr("archiveBtn")}
+              className="w-8 bg-[#eceef2] !px-0 text-neutral-900 transition-colors hover:bg-amber-500 hover:text-white dark:bg-[#23272e] dark:text-neutral-100 dark:hover:bg-amber-400 dark:hover:text-neutral-950"
+              onClick={() => onRequestArchiveRun(run)}
+            >
+              <HugeiconsIcon icon={Archive02Icon} />
+            </GlassButton>
+          )}
         </div>
       </div>
 
-      {/* Subtabs Row */}
-      <div className="flex shrink-0 items-center overflow-x-auto border-b border-[var(--border)] px-4 py-2">
+      {/* Subtabs Row (extra vertical breathing room so GlassTabs hover swell never clips) */}
+      <div className="flex shrink-0 items-center overflow-x-auto border-b border-[var(--lg-border)] px-4 py-2.5">
         <GlassTabs
           aria-label={run.goalTitle || run.taskId}
           size="sm"
@@ -374,8 +405,8 @@ export function RunDetailPane({
       <div className="scroll-body flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3.5">
         {/* Status Banners */}
         {run.boundaryViolation && (
-          <div className="rounded-2xl border border-[var(--kind-removed)]/40 bg-[var(--kind-removed)]/10 px-3.5 py-2.5 text-[12px]">
-            <strong className="text-[var(--kind-removed)]">{tr("boundaryViolationTitle")}</strong>:{" "}
+          <div className="rounded-2xl border border-[var(--lg-kind-removed)]/40 bg-[var(--lg-kind-removed)]/10 px-3.5 py-2.5 text-[12px]">
+            <strong className="text-[var(--lg-kind-removed)]">{tr("boundaryViolationTitle")}</strong>:{" "}
             {tr("boundaryViolationDesc")}
             {(run.boundaryViolations || []).map((p, i) => (
               <span key={p}>
@@ -387,14 +418,14 @@ export function RunDetailPane({
         )}
 
         {(run.freshnessStatus === "stale_by_code_change" || run.freshnessStatus === "invalid_boundary") && (
-          <div className="flex flex-col gap-2 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-3 text-[12px]">
+          <div className="flex flex-col gap-2.5 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3.5 text-[12px]">
             <div>
               <strong className="text-amber-800 dark:text-amber-300">
-                {tr("staleReviewTitle", { status: run.freshnessStatus })}
+                {tr("staleReviewTitle", { status: formatFreshnessStatus(run.freshnessStatus, tr) })}
               </strong>
-              <p className="mt-0.5 mb-0 text-[var(--muted-foreground)]">{tr("staleReviewDesc")}</p>
+              <p className="mt-0.5 mb-0 text-[var(--lg-muted-fg)]">{tr("staleReviewDesc")}</p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 py-0.5">
               <GlassButton
                 size="sm"
                 icon={<HugeiconsIcon icon={Refresh01Icon} />}
@@ -411,13 +442,25 @@ export function RunDetailPane({
               >
                 {tr("shareForRereview")}
               </GlassButton>
+              {!run.archived && staleCount > 0 && (
+                <GlassButton
+                  size="sm"
+                  material="tinted"
+                  className="bg-amber-500 text-neutral-950 dark:bg-amber-400 dark:text-neutral-950"
+                  icon={<HugeiconsIcon icon={CleanIcon} />}
+                  iconPosition="start"
+                  onClick={onRequestCleanStale}
+                >
+                  {tr("cleanStaleCount", { n: staleCount })}
+                </GlassButton>
+              )}
             </div>
           </div>
         )}
 
         {run.failureKind && (
-          <div className="rounded-2xl border border-[var(--kind-removed)]/40 bg-[var(--kind-removed)]/10 px-3.5 py-2.5 text-[12px]">
-            <strong className="text-[var(--kind-removed)]">
+          <div className="rounded-2xl border border-[var(--lg-kind-removed)]/40 bg-[var(--lg-kind-removed)]/10 px-3.5 py-2.5 text-[12px]">
+            <strong className="text-[var(--lg-kind-removed)]">
               {tr("execFailureTitle", { kind: run.failureKind })}
             </strong>
             : {run.failureMessage || tr("seeStderr")}
@@ -429,58 +472,43 @@ export function RunDetailPane({
           <div className="flex flex-col gap-2.5">
             {events.length > 0 && (
               <div>
-                <GlassMenu tempo="quick">
-                  <GlassButtonGroup
-                    size="sm"
-                    material="tinted"
-                    className="bg-[#eceef2] text-neutral-900 dark:bg-[#23272e] dark:text-neutral-100"
-                  >
-                    <GlassMenuTrigger asChild>
-                      <GlassButtonGroupItem>
-                        <HugeiconsIcon icon={CommandLineIcon} className="size-3.5 opacity-70" />
-                        <span>
-                          {eventFilter === "all"
-                            ? tr("allEvents")
-                            : tr(EVENT_TYPES[eventFilter]?.labelKey || "eventSystem")}
-                        </span>
-                        <HugeiconsIcon icon={ChevronDownIcon} className="size-3.5 opacity-60" />
-                      </GlassButtonGroupItem>
-                    </GlassMenuTrigger>
-                  </GlassButtonGroup>
-                  <GlassMenuContent align="start">
-                    <GlassMenuRadioGroup value={eventFilter} onValueChange={onEventFilterChange}>
-                      <GlassMenuRadioItem value="all">
-                        <span className="flex-1">{tr("allEvents")}</span>
-                        <span className="ml-3 font-mono text-[11px] opacity-60 tabular-nums">{events.length}</span>
-                      </GlassMenuRadioItem>
-                      {eventTypeSet.map((t) => (
-                        <GlassMenuRadioItem key={t} value={t}>
-                          <span className="flex-1">{tr(EVENT_TYPES[t]?.labelKey || "eventSystem")}</span>
-                          <span className="ml-3 font-mono text-[11px] opacity-60 tabular-nums">
-                            {events.filter((e) => e.itemType === t).length}
-                          </span>
-                        </GlassMenuRadioItem>
-                      ))}
-                    </GlassMenuRadioGroup>
-                  </GlassMenuContent>
-                </GlassMenu>
+                <GlassFilterDropdown
+                  align="start"
+                  value={eventFilter}
+                  onValueChange={onEventFilterChange}
+                  triggerIcon={<HugeiconsIcon icon={CommandLineIcon} className="size-3.5" />}
+                  triggerLabel={
+                    eventFilter === "all"
+                      ? tr("allEvents")
+                      : tr(EVENT_TYPES[eventFilter]?.labelKey || "eventSystem")
+                  }
+                  ariaLabel={tr("allEvents")}
+                  options={[
+                    { value: "all", label: tr("allEvents"), badge: events.length },
+                    ...eventTypeSet.map((t) => ({
+                      value: t,
+                      label: tr(EVENT_TYPES[t]?.labelKey || "eventSystem"),
+                      badge: events.filter((e) => e.itemType === t).length,
+                    })),
+                  ]}
+                />
               </div>
             )}
 
             {filteredEvents.length === 0 ? (
-              <div className="py-12 text-center text-[12.5px] text-[var(--muted-foreground)]">
+              <div className="py-12 text-center text-[12.5px] text-[var(--lg-muted-fg)]">
                 {run.executionStatus === "running" ? tr("waitingEvents") : tr("noEvents")}
               </div>
             ) : (
-              <div className="overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
+              <div className="overflow-hidden rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface)]">
                 {filteredEvents.map((ev, idx) => {
                   const meta = EVENT_TYPES[ev.itemType] || EVENT_TYPES.system;
                   const toneCls =
                     ev.status === "failed"
-                      ? "text-[var(--kind-removed)]"
+                      ? "text-[var(--lg-kind-removed)]"
                       : ev.status === "running"
                         ? "text-amber-600 dark:text-amber-400"
-                        : "text-[var(--muted-foreground)]";
+                        : "text-[var(--lg-muted-fg)]";
                   const hasBody = Boolean(
                     ev.command || ev.fileChanges?.length || ev.text || ev.mcpCall,
                   );
@@ -489,38 +517,38 @@ export function RunDetailPane({
                     <details
                       key={ev.seq ?? ev.id ?? idx}
                       open={ev.itemType === "error"}
-                      className="disclose exec-block group border-b border-[var(--border)] last:border-b-0"
+                      className="disclose exec-block group border-b border-[var(--lg-border)] last:border-b-0"
                     >
-                      <summary className="flex cursor-pointer items-center gap-2.5 px-3 py-2 text-[12px] transition-colors select-none hover:bg-[var(--hover)]">
-                        <time className="shrink-0 font-mono text-[11px] text-[var(--muted-foreground)] tabular-nums">
+                      <summary className="flex cursor-pointer items-center gap-2.5 px-3 py-2 text-[12px] transition-colors select-none hover:bg-[var(--lg-hover)]">
+                        <time className="shrink-0 font-mono text-[11px] text-[var(--lg-muted-fg)] tabular-nums">
                           {ev.timestamp ? new Date(ev.timestamp).toLocaleTimeString(lang) : `#${ev.seq}`}
                         </time>
                         <span className={`shrink-0 ${toneCls}`} title={tr(meta.labelKey)}>
                           <HugeiconsIcon icon={meta.icon} className="size-3.5" />
                         </span>
-                        <span className="min-w-0 flex-1 truncate text-[var(--foreground)]">
-                          {ev.title || tr(meta.labelKey)}
+                        <span className="min-w-0 flex-1 truncate text-[var(--lg-fg)]">
+                          {formatEventTitle(ev.title, meta.labelKey, tr)}
                         </span>
                         {ev.command?.exitCode !== null && ev.command?.exitCode !== undefined && (
                           <span
                             className={`rounded-full px-2 py-0.5 font-mono text-[10.5px] font-medium ${
                               ev.command.exitCode === 0
-                                ? "bg-emerald-500/15 text-[var(--kind-new)]"
-                                : "bg-rose-500/15 text-[var(--kind-removed)]"
+                                ? "bg-emerald-500/15 text-[var(--lg-kind-new)]"
+                                : "bg-rose-500/15 text-[var(--lg-kind-removed)]"
                             }`}
                           >
-                            exit {ev.command.exitCode}
+                            {tr("exitCodeBadge", { code: ev.command.exitCode })}
                           </span>
                         )}
                         {hasBody && (
                           <HugeiconsIcon
                             icon={ChevronDownIcon}
-                            className="size-3.5 shrink-0 text-[var(--muted-foreground)] transition-transform duration-200 group-open:rotate-180"
+                            className="size-3.5 shrink-0 text-[var(--lg-muted-fg)] transition-transform duration-200 group-open:rotate-180"
                           />
                         )}
                       </summary>
                       {hasBody && (
-                        <div className="border-t border-[var(--border)] bg-[var(--code)]/70 px-3 py-2.5">
+                        <div className="border-t border-[var(--lg-border)] bg-[var(--lg-code)]/70 px-3 py-2.5">
                           {ev.command ? (
                             <pre className="m-0 max-h-72 overflow-auto font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words">
                               {ev.command.cmd}
@@ -530,7 +558,7 @@ export function RunDetailPane({
                             <div className="flex flex-col gap-1 font-mono text-[11.5px]">
                               {ev.fileChanges.map((c, ci) => (
                                 <div key={ci} className="flex items-center gap-2">
-                                  <span className="rounded bg-[var(--muted)] px-1.5 py-0.5 text-[10.5px]">
+                                  <span className="rounded bg-[var(--lg-muted)] px-1.5 py-0.5 text-[10.5px]">
                                     {c.kind}
                                   </span>
                                   <code className="break-all">{c.path}</code>
@@ -557,20 +585,20 @@ export function RunDetailPane({
             )}
 
             {run.stderrTail?.lines && run.stderrTail.lines.length > 0 && (
-              <details className="disclose exec-block group overflow-hidden rounded-2xl border border-amber-500/35 bg-[var(--surface)]">
-                <summary className="flex cursor-pointer items-center gap-2 px-3 py-2 text-[12px] select-none hover:bg-[var(--hover)]">
+              <details className="disclose exec-block group overflow-hidden rounded-2xl border border-amber-500/35 bg-[var(--lg-surface)]">
+                <summary className="flex cursor-pointer items-center gap-2 px-3 py-2 text-[12px] select-none hover:bg-[var(--lg-hover)]">
                   <span className="rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-amber-700 dark:text-amber-300">
                     stderr
                   </span>
-                  <span className="flex-1 text-[var(--muted-foreground)]">
+                  <span className="flex-1 text-[var(--lg-muted-fg)]">
                     {tr("stderrLines", { n: run.stderrTail.lineCount })}
                   </span>
                   <HugeiconsIcon
                     icon={ChevronDownIcon}
-                    className="size-3.5 text-[var(--muted-foreground)] transition-transform duration-200 group-open:rotate-180"
+                    className="size-3.5 text-[var(--lg-muted-fg)] transition-transform duration-200 group-open:rotate-180"
                   />
                 </summary>
-                <div className="border-t border-[var(--border)] bg-[var(--code)] p-3">
+                <div className="border-t border-[var(--lg-border)] bg-[var(--lg-code)] p-3">
                   <pre className="m-0 max-h-72 overflow-auto font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words">
                     {run.stderrTail.lines.join("\n")}
                   </pre>
@@ -598,7 +626,7 @@ export function RunDetailPane({
         {activeTab === "diff" && (
           <div className="flex flex-col gap-2">
             {(run.changedFiles || []).length === 0 ? (
-              <div className="py-12 text-center text-[12.5px] text-[var(--muted-foreground)]">
+              <div className="py-12 text-center text-[12.5px] text-[var(--lg-muted-fg)]">
                 {tr("noDiffChanges")}
               </div>
             ) : (
@@ -608,7 +636,7 @@ export function RunDetailPane({
                 return (
                   <div
                     key={f.path}
-                    className="exec-block overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]"
+                    className="exec-block overflow-hidden rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface)]"
                   >
                     <div className="flex items-center gap-2 px-3 py-2">
                       <button
@@ -616,24 +644,24 @@ export function RunDetailPane({
                         onClick={() => onToggleDiff(run.runId, f.path)}
                         className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-[12px]"
                       >
-                        <span className="rounded-md bg-[var(--muted)] px-1.5 py-0.5 font-mono text-[10.5px] font-semibold">
+                        <span className="rounded-md bg-[var(--lg-muted)] px-1.5 py-0.5 font-mono text-[10.5px] font-semibold">
                           {f.status}
                         </span>
-                        <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-[var(--foreground)]">
+                        <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-[var(--lg-fg)]">
                           {f.path}
                         </span>
                         {f.additions !== null && (
-                          <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[10.5px] text-[var(--kind-new)]">
+                          <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[10.5px] text-[var(--lg-kind-new)]">
                             +{f.additions}
                           </span>
                         )}
                         {f.deletions !== null && (
-                          <span className="rounded-full bg-rose-500/15 px-2 py-0.5 font-mono text-[10.5px] text-[var(--kind-removed)]">
+                          <span className="rounded-full bg-rose-500/15 px-2 py-0.5 font-mono text-[10.5px] text-[var(--lg-kind-removed)]">
                             -{f.deletions}
                           </span>
                         )}
                         {!f.inScope && (
-                          <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[10.5px] font-medium text-[var(--kind-removed)]">
+                          <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[10.5px] font-medium text-[var(--lg-kind-removed)]">
                             {tr("badgeOutOfScope")}
                           </span>
                         )}
@@ -643,18 +671,18 @@ export function RunDetailPane({
                         onClick={() => openFileInHost(run.effectiveCwd, f.path)}
                         title={tr("openFile")}
                         aria-label={tr("openFile")}
-                        className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-lg text-[var(--muted-foreground)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+                        className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-lg text-[var(--lg-muted-fg)] transition-colors hover:bg-[var(--lg-hover)] hover:text-[var(--lg-fg)]"
                       >
                         <HugeiconsIcon icon={LinkSquare02Icon} className="size-3.5" />
                       </button>
                     </div>
 
                     {isOpen && (
-                      <div className="border-t border-[var(--border)] p-2.5">
+                      <div className="border-t border-[var(--lg-border)] p-2.5">
                         {diffObj?.loading ? (
                           <div className="shimmer-text px-2 py-3 text-[12px]">{tr("loadingDiff")}</div>
                         ) : diffObj?.error ? (
-                          <div className="rounded-xl border border-[var(--kind-removed)]/40 bg-[var(--kind-removed)]/10 p-2.5 text-[12px] text-[var(--kind-removed)]">
+                          <div className="rounded-xl border border-[var(--lg-kind-removed)]/40 bg-[var(--lg-kind-removed)]/10 p-2.5 text-[12px] text-[var(--lg-kind-removed)]">
                             {diffObj.error}
                           </div>
                         ) : (
@@ -675,41 +703,46 @@ export function RunDetailPane({
         {/* OVERVIEW TAB */}
         {activeTab === "overview" && (
           <div className="flex flex-col gap-3">
-            <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+            <div className="rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface)] p-4">
               <dl className="m-0 grid grid-cols-[92px_minmax(0,1fr)] gap-x-3 gap-y-2 text-[12px]">
-                <dt className="font-medium text-[var(--muted-foreground)]">{tr("kvRunId")}</dt>
-                <dd className="m-0 font-mono break-all text-[var(--foreground)]">{run.runId}</dd>
-                <dt className="font-medium text-[var(--muted-foreground)]">{tr("kvTaskId")}</dt>
-                <dd className="m-0 font-mono break-all text-[var(--foreground)]">{run.taskId}</dd>
-                <dt className="font-medium text-[var(--muted-foreground)]">{tr("kvAttribution")}</dt>
-                <dd className="m-0 font-mono break-all text-[var(--foreground)]">
+                <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvRunId")}</dt>
+                <dd className="m-0 font-mono break-all text-[var(--lg-fg)]">{run.runId}</dd>
+                <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvTaskId")}</dt>
+                <dd className="m-0 font-mono break-all text-[var(--lg-fg)]">{run.taskId}</dd>
+                <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvAttribution")}</dt>
+                <dd className="m-0 font-mono break-all text-[var(--lg-fg)]">
                   {run.conversationId || tr("matchedByWorkspace")} · {run.matchSource}
                 </dd>
-                <dt className="font-medium text-[var(--muted-foreground)]">{tr("kvBackend")}</dt>
-                <dd className="m-0 font-mono break-all text-[var(--foreground)]">
-                  {run.backend} / {run.model || "default"} / {run.effort || "default"} / {run.sandbox}
+                <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvBackend")}</dt>
+                <dd className="m-0 break-all text-[var(--lg-fg)]">
+                  <span className="font-mono">{run.backend}</span> /{" "}
+                  <span className="font-mono">{run.model || tr("optionDefault")}</span> /{" "}
+                  {run.effort ? formatEffortLabel(run.effort, tr) : tr("optionDefault")} /{" "}
+                  {formatSandboxLabel(run.sandbox, tr)}
                 </dd>
-                <dt className="font-medium text-[var(--muted-foreground)]">{tr("kvCwd")}</dt>
-                <dd className="m-0 font-mono break-all text-[var(--foreground)]">{run.effectiveCwd}</dd>
+                <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvCwd")}</dt>
+                <dd className="m-0 font-mono break-all text-[var(--lg-fg)]">{run.effectiveCwd}</dd>
                 {run.worktreePath && (
                   <>
-                    <dt className="font-medium text-[var(--muted-foreground)]">{tr("kvWorktree")}</dt>
-                    <dd className="m-0 font-mono break-all text-[var(--foreground)]">{run.worktreePath}</dd>
+                    <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvWorktree")}</dt>
+                    <dd className="m-0 font-mono break-all text-[var(--lg-fg)]">{run.worktreePath}</dd>
                   </>
                 )}
-                <dt className="font-medium text-[var(--muted-foreground)]">{tr("kvSession")}</dt>
-                <dd className="m-0 font-mono break-all text-[var(--foreground)]">
+                <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvSession")}</dt>
+                <dd className="m-0 font-mono break-all text-[var(--lg-fg)]">
                   {run.backendSessionId || tr("none")}
                 </dd>
-                <dt className="font-medium text-[var(--muted-foreground)]">{tr("kvStatus")}</dt>
-                <dd className="m-0 font-mono break-all text-[var(--foreground)]">
-                  {run.executionStatus} / {run.acceptanceStatus} / {run.freshnessStatus}
+                <dt className="font-medium text-[var(--lg-muted-fg)]">{tr("kvStatus")}</dt>
+                <dd className="m-0 break-all text-[var(--lg-fg)]">
+                  {formatExecStatus(run.executionStatus, tr)} /{" "}
+                  {formatAcceptanceStatus(run.acceptanceStatus, tr)} /{" "}
+                  {formatFreshnessStatus(run.freshnessStatus, tr)}
                 </dd>
               </dl>
             </div>
 
             {outSummary && (
-              <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+              <div className="rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface)] p-4">
                 <MarkdownView
                   source={outSummary}
                   copyLabel={tr("copyCode")}
@@ -719,8 +752,8 @@ export function RunDetailPane({
             )}
 
             {customJson && (
-              <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-                <pre className="m-0 max-h-96 overflow-auto rounded-xl bg-[var(--code)] p-3 font-mono text-[11.5px] leading-relaxed">
+              <div className="rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface)] p-4">
+                <pre className="m-0 max-h-96 overflow-auto rounded-xl bg-[var(--lg-code)] p-3 font-mono text-[11.5px] leading-relaxed">
                   {customJson}
                 </pre>
               </div>
