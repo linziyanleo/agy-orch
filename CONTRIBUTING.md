@@ -4,7 +4,11 @@ Thank you for contributing to `agy-orch`. This guide covers local development, t
 
 ## Development Setup
 
-- Node.js `>= 24.0.0` (native TypeScript execution with zero third-party runtime dependencies).
+- Node.js `>= 22.18.0` (`Node 24 LTS` recommended; native TypeScript execution with zero third-party runtime dependencies).
+- Antigravity host compatibility:
+  - Full plugin + Sidecar UI (`plugin.json` + `sidecars/agy_orch_panel/`): Antigravity Stable `>= 2.34.0` (`>= 2.37.0` recommended) or Antigravity Insiders build `>= 20261101000000` (`1.0.20261101+`).
+  - Skill + CLI only (`skills/agy-orch/`): any Antigravity App or CLI version supporting native Skills discovery (`~/.gemini/config/skills/` or `~/.agents/skills/`).
+  - See [docs/research/compatibility-and-node-threshold.md](docs/research/compatibility-and-node-threshold.md) for the full compatibility matrix and Node.js API audit.
 - Python 3 with `pyyaml` if you run `skill-creator` validation (`quick_validate.py`) against `skills/agy-orch/SKILL.md`.
 - Git for worktree and workspace fingerprint tests.
 
