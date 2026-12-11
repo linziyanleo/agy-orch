@@ -71,6 +71,16 @@ node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs upgrade
 - The lead agent triages every review finding through `dispose` to accept minimal fixes and reject out-of-scope abstractions. Unresolved real defects are never auto-approved after 2 rounds.
 - Zero third-party npm runtime dependencies. It runs directly on Node 24, leaves existing CLI configs such as `~/.codex/config.toml` untouched, and supports zero-restart hot updates from the settings panel.
 
+## Architecture & CDP boundary
+
+`agy-orch` keeps its host-integration surface minimal and transparent:
+
+- **Native Sidecar UI**: `Orch Console` runs via Antigravity's official native Sidecar mechanism over loopback HTTP (`127.0.0.1`) and the `window.sidecar` bridge. For conversation and workspace scope matching, it opens `$ANTIGRAVITY_APP_DATA_DIR/conversation_summaries.db` strictly in read-only mode (`{ readOnly: true }` via `node:sqlite`).
+- **Lightweight read-only CDP diagnostics**: `scripts/install.mjs` (`install`, `doctor`, and `status`) checks for a local Antigravity `DevToolsActivePort` file and, if present, performs a single read-only loopback probe (`GET http://127.0.0.1:<port>/json/list`, 1s timeout, `redirect: "error"`) solely to report local debug-port availability (`cdp.available`).
+- **What `agy-orch` never does**: It does not unpack or modify `app.asar` or client binary signatures, does not inject cards into the host's System Settings → Models page, does not use CDP to automate chat flows, auto-send messages, or intercept/tamper with network requests, and does not read system Keychain / OAuth credentials or modify `~/.codex/config.toml`.
+
+See [SECURITY.md](SECURITY.md) for the complete trust and host-integration boundary.
+
 ---
 
 References: [Handoff and schemas](skills/agy-orch/references/handoff-and-schemas.md) · [Triage and disposition](skills/agy-orch/references/triage-and-disposition.md) · [Backends and config](skills/agy-orch/references/backends-and-config.md) · [Chinese walkthrough](docs/2026-11-25-14-37%20agy-orch接入配置与使用说明.md) · [MIT License](LICENSE)

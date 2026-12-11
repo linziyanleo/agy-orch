@@ -71,6 +71,16 @@ node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs upgrade
 - 审阅意见由主 Agent 走 `dispose` 逐条采纳或驳回，真实缺陷在 2 轮内没解决不会自动放行。
 - 无第三方 npm 运行依赖，直接跑在 Node 24 上，不改动 `~/.codex/config.toml` 等原有配置；后续在设置面板里一键热更新，无需重启客户端。
 
+## 架构边界与 CDP 说明
+
+`agy-orch` 尽量保持极小的宿主接触面，并如实披露全部本机交互边界：
+
+- **原生 Sidecar 面板**：Orch 控制台通过 Antigravity 官方原生 Sidecar 机制（本机 `127.0.0.1` 回环 HTTP + `window.sidecar` 桥接）运行；仅按只读模式（`node:sqlite` `{ readOnly: true }`）读取本机 `$ANTIGRAVITY_APP_DATA_DIR/conversation_summaries.db`，用于会话与工作区归属匹配。
+- **轻量只读 CDP 诊断探测**：`scripts/install.mjs`（在 `install` / `doctor` / `status` 中调用）会检查本机 Antigravity 数据目录下是否存在 `DevToolsActivePort`；若存在，仅向本机回环发起一次只读 HTTP 探测（`GET http://127.0.0.1:<port>/json/list`，1 秒超时，`redirect: "error"`），仅用于诊断本机调试端口可用性（输出 `cdp.available` 与端口列表）。
+- **明确不做的行为**：不解包或修改 `app.asar` 及客户端二进制签名；不向宿主「系统设置 → Models」页注入卡片；不通过 CDP 自动化操控对话流、自动发消息或拦截/篡改网络请求；不读取系统钥匙串或 OAuth 凭据，也不改动 `~/.codex/config.toml` 等外部 CLI 全局配置。
+
+完整的信任与安全边界说明见 [SECURITY.md](SECURITY.md)。
+
 ---
 
 详细参考：[交接包与 Schema](skills/agy-orch/references/handoff-and-schemas.md) · [分流与裁决规则](skills/agy-orch/references/triage-and-disposition.md) · [自定义后端与配置](skills/agy-orch/references/backends-and-config.md) · [完整使用示例](docs/2026-11-25-14-37%20agy-orch接入配置与使用说明.md) · [MIT License](LICENSE)
