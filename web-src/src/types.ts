@@ -228,6 +228,8 @@ export interface RunSummary {
   runId: string;
   taskId: string;
   goalTitle?: string;
+  taskScope?: string;
+  groupProgress?: { completed: number; total: number };
   command: string;
   backend: string;
   model?: string;
@@ -264,6 +266,12 @@ export interface RunSummary {
   liveActivity?: {
     summary?: string;
   };
+}
+
+export interface ParentActivity {
+  title?: string;
+  reports: Array<{ name: string; summary: string }>;
+  timeline: Array<{ kind: "watcherWaiting" | "watcherReported"; timestamp: string | null }>;
 }
 
 export interface RunDetail extends RunSummary {

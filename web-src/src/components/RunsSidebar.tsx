@@ -20,8 +20,9 @@ import {
   Shield02Icon,
   StopIcon,
 } from "@hugeicons/core-free-icons";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { GlassFilterDropdown } from "@/components/GlassFilterDropdown";
+import { ParentActivityPanel } from "@/components/ParentActivityPanel";
 import { GlassButton, GlassTabs } from "@/components/liquid-glass";
 import { GlassInput } from "@/components/liquid-glass/glass-input";
 import { SwipeArchiveCard } from "@/components/SwipeArchiveCard";
@@ -171,7 +172,7 @@ export function RunsSidebar({
         : runs.filter((r) => (r.backend || "codex") === runAgentFilter);
     if (!query) return byAgent;
     return byAgent.filter((r) =>
-      [r.goalTitle, r.taskId, r.runId, r.backend, r.command, getCommandLabel(r.command, tr)].some((v) =>
+      [r.goalTitle, r.taskScope, r.taskId, r.runId, r.backend, r.command, getCommandLabel(r.command, tr)].some((v) =>
         String(v || "")
           .toLocaleLowerCase()
           .includes(query),
@@ -244,12 +245,19 @@ export function RunsSidebar({
     [threads, archiveFilter],
   );
 
-  const { groups, duplicates } = useMemo(() => {
+  const { groups, parents, duplicates } = useMemo(() => {
     const g = new Map<string, RunSummary[]>();
+    const parents = new Map<string, RunSummary[]>();
     const dups = new Map<string, number>();
     for (const run of hits) {
       const title = run.goalTitle || run.taskId;
       dups.set(title, (dups.get(title) || 0) + 1);
+      if (run.conversationId && run.groupProgress) {
+        const siblings = parents.get(run.conversationId) || [];
+        siblings.push(run);
+        parents.set(run.conversationId, siblings);
+        continue;
+      }
       if ((run.findingCounts?.unresolvedBlocking || 0) > 0) continue;
       const date = new Date(run.startedAt);
       const key =
@@ -262,7 +270,7 @@ export function RunsSidebar({
       list.push(run);
       g.set(key, list);
     }
-    return { groups: g, duplicates: dups };
+    return { groups: g, parents, duplicates: dups };
   }, [hits, lang]);
 
   const runningRows = groups.get("running") || [];
@@ -491,6 +499,23 @@ export function RunsSidebar({
           </section>
         )}
 
+        {Array.from(parents, ([parent, rows]) => (
+          <RunGroup
+            key={parent}
+            title={tr("parentTaskGroup", { id: parent.slice(0, 8) })}
+            parent={parent}
+            rows={rows}
+            duplicates={duplicates}
+            selectedRunId={selectedRunId}
+            lang={lang}
+            archiveFilter={archiveFilter}
+            onSelectRun={onSelectRun}
+            onRequestArchiveRun={onRequestArchiveRun}
+            onRestoreRun={onRestoreRun}
+            tr={tr}
+          />
+        ))}
+
         {/* Running Now */}
         {runningRows.length > 0 && (
           <RunGroup
@@ -576,6 +601,7 @@ export function RunsSidebar({
 
 function RunGroup({
   title,
+  parent,
   rows,
   duplicates,
   selectedRunId,
@@ -587,6 +613,7 @@ function RunGroup({
   tr,
 }: {
   title: string;
+  parent?: string;
   rows: RunSummary[];
   duplicates: Map<string, number>;
   selectedRunId: string | null;
@@ -597,12 +624,15 @@ function RunGroup({
   onRestoreRun: (runId: string) => void;
   tr: (key: string, vars?: Record<string, unknown>) => string;
 }) {
+  const progress = parent && rows[0].groupProgress;
+  const [parentTitle, setParentTitle] = useState("");
   return (
     <section className="flex flex-col gap-1">
       <div className="flex items-center justify-between px-1 pt-1.5 text-[11.5px] font-semibold text-[var(--lg-muted-fg)]">
-        <span>{title}</span>
-        <span className="font-mono text-[11px] font-medium tabular-nums">{rows.length}</span>
+        <span title={parent}>{parentTitle || title}</span>
+        <span className="text-[11px] font-medium tabular-nums">{progress ? tr("taskGroupProgress", progress) : rows.length}</span>
       </div>
+      {parent && <ParentActivityPanel rows={rows} lang={lang} tr={tr} onTitle={setParentTitle} />}
       <div className="flex flex-col gap-2">
         {rows.map((run) => {
           const titleText = run.goalTitle || run.taskId;
@@ -640,6 +670,7 @@ function RunGroup({
                   <strong className="block truncate text-[12.5px] font-semibold text-[var(--lg-fg)]">
                     {titleText}
                   </strong>
+                  {run.taskScope && <small className="mt-0.5 block break-words text-[11.5px] text-[var(--lg-muted-fg)]">{run.taskScope}</small>}
                   <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-[var(--lg-muted-fg)]">
                     <span className="inline-flex items-center gap-1">
                       <HugeiconsIcon icon={CmdIcon} className="size-3.5" />

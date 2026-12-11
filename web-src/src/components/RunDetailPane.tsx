@@ -271,6 +271,7 @@ export function RunDetailPane({
             {run.goalTitle || run.taskId}
           </h1>
         </div>
+        {run.taskScope && <p className="break-words text-[12px] text-[var(--lg-muted-fg)]">{run.taskScope}</p>}
 
         <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
           <span

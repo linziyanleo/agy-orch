@@ -307,7 +307,8 @@ export function createApiHandler({
     }
     // Match official SidecarApp (sidecar_sdk/index.mjs): non-GET strictly requires token;
     // loopback GET requests from plugin:// / SafeContentFrame may omit custom headers.
-    if (req.method === "GET" && !url.pathname.startsWith("/_sidecar/")) {
+    const privateRunData = /^\/api\/runs\/[^/]+\/(history|source)$/.test(url.pathname);
+    if (req.method === "GET" && !url.pathname.startsWith("/_sidecar/") && !privateRunData) {
       return true;
     }
     return false;
@@ -906,7 +907,7 @@ export function createApiHandler({
         return true;
       }
 
-      const runMatch = /^\/api\/runs\/([^/]+)(?:\/(diff|dispose|check-freshness|cancel|share-preview|archive|history|source))?$/.exec(pathname);
+      const runMatch = /^\/api\/runs\/([^/]+)(?:\/(diff|dispose|check-freshness|cancel|share-preview|archive|history|source|parent-activity))?$/.exec(pathname);
       if (runMatch) {
         const runId = decodeURIComponent(runMatch[1]);
         const sub = runMatch[2] || "";
@@ -918,6 +919,15 @@ export function createApiHandler({
           workspaceUris,
           linkedThreadsByRunId: codexSupervisor.linkedThreadsByRunId,
         };
+
+        // The host's authenticated POST transport is also used for private
+        // read-only metadata. The parent is derived from the stored run.
+        if (sub === "parent-activity" && method === "POST") {
+          const body = await readJsonBody(req);
+          const activity = runStore.getParentActivity(runId, body?.reportName ?? null);
+          sendJson(res, activity ? 200 : 404, activity || { error: "Parent activity not found" });
+          return true;
+        }
 
         if (!sub && method === "GET") {
           const afterEventSeq = Number(url.searchParams.get("afterEventSeq")) || 0;

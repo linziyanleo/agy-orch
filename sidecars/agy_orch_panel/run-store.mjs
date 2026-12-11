@@ -13,6 +13,7 @@ import { discoverBackends } from "../../skills/agy-orch/scripts/runtime/config.t
 import { reportSources } from "../../skills/agy-orch/scripts/runtime/report-sources.ts";
 import { resolveAcpLaunch } from "./acp-client.mjs";
 import { ArchiveStore } from "./archive-store.mjs";
+import { readLocalText, readParentActivity } from "./parent-activity.mjs";
 import {
   computeFindingCounts,
   readStderrTail,
@@ -170,8 +171,8 @@ function normalizeJsonlEvent(event, seq) {
     };
   } else if (itemType === "agent_message" && item) {
     normalized.text = typeof item.text === "string" ? item.text.slice(0, 24_000) : "";
-  } else if (itemType === "reasoning" && item) {
-    normalized.text = typeof item.text === "string" ? item.text.slice(0, 12_000) : "";
+  } else if (itemType === "reasoning") {
+    return normalized;
   } else if (itemType === "error") {
     normalized.text =
       asText(item?.message) ??
@@ -186,34 +187,25 @@ function normalizeJsonlEvent(event, seq) {
   return normalized;
 }
 
-function deriveGoalTitle(run, packetCache) {
-  let packet = packetCache.get(run.run_id);
-  if (packet === undefined) {
-    packet = loadRunPacket(run.run_id);
-    if (!packet) {
-      const task = loadTask(run.task_id);
-      packet = task?.latest_packet ?? null;
-    }
-    packetCache.set(run.run_id, packet);
-    if (packetCache.size > 300) {
-      packetCache.delete(packetCache.keys().next().value);
-    }
+function taskDescription(run) {
+  if (run.command !== "dispatch") {
+    const packet = loadRunPacket(run.run_id) || loadTask(run.task_id)?.latest_packet;
+    return {
+      goalTitle: compactText(packet?.goal || packet?.original_request || run.task_id, 120),
+      taskScope: compactText(packet?.scope?.allowed_paths?.join(", ") || "", 160),
+    };
   }
-  if (packet?.goal) return compactText(packet.goal, 120);
-  if (packet?.original_request) return compactText(packet.original_request, 120);
-  if (run.command === "dispatch" && run.prompt_path && fs.existsSync(run.prompt_path)) {
-    try {
-      const raw = fs.readFileSync(run.prompt_path, "utf8");
-      const firstLine = raw
-        .split("\n")
-        .map((l) => l.trim())
-        .find((l) => l.length > 0);
-      if (firstLine) return compactText(firstLine, 120);
-    } catch {
-      // ignore
-    }
-  }
-  return run.task_id;
+  const file = path.join(canonicalizeCwd(getRunsDir()), run.run_id + ".prompt.txt");
+  const prompt = readLocalText(file, 16 * 1024, true)?.trim() || "";
+  const firstLine = prompt.split("\n", 1)[0].trim();
+  // Explicit task IDs remain stable when workers share the same preamble.
+  const named = run.conversation_id && !/^task-\d{4}-\d\d-\d\dT/.test(run.task_id);
+  const explicitTitle = prompt.match(/^\s*(?:title|task name|任务名(?:称)?|标题)\s*[:：]\s*(.+)$/im)?.[1];
+  const goalTitle = compactText(explicitTitle || (named && run.task_id) || firstLine || run.task_id, 120);
+  const scope = prompt.match(/^\s*(?:scope|coverage|范围|任务范围)\s*[:：]\s*(.+)$/im)?.[1]
+    || prompt.match(/[（(]((?:覆盖|涵盖|covers?\b)[^，,；;）)\n]{2,140})/i)?.[1]
+    || (named && firstLine.split(/[。，；]/u).map(part => part.trim()).filter(Boolean).at(-1));
+  return { goalTitle, taskScope: scope && scope !== goalTitle ? compactText(scope, 160) : "" };
 }
 
 function buildReviewFindingsVM(run) {
@@ -311,7 +303,7 @@ async function getGitDiffStats(cwd) {
 
 export class RunStore {
   #runFileCache = new Map(); // filename -> { dev, ino, mtimeMs, size, record }
-  #packetCache = new Map(); // runId -> packet | null
+  #descriptionCache = new WeakMap(); // keyed by the cached run record
   #eventLogCache = new Map(); // runId -> { path, dev, ino, offset, remainder: Buffer, seq, items: [], truncated }
   #lastScanAt = 0;
   #cachedRuns = [];
@@ -331,8 +323,9 @@ export class RunStore {
     try {
       db = new DatabaseSync(path.join(dataDir, "conversation_summaries.db"), { readOnly: true });
       if (conversationId) {
-        const row = db.prepare("SELECT project_id, workspace_uris FROM conversation_summaries WHERE conversation_id = ?").get(conversationId);
+        const row = db.prepare("SELECT project_id, workspace_uris, title FROM conversation_summaries WHERE conversation_id = ?").get(conversationId);
         context.projectId = row?.project_id || "";
+        context.title = row?.title || "";
         if (row?.workspace_uris) context.workspaceRoots = normalizeWorkspaceUris(JSON.parse(row.workspace_uris));
       } else {
         const rows = db.prepare(`
@@ -424,7 +417,7 @@ export class RunStore {
       }
       try {
         const parsed = JSON.parse(fs.readFileSync(fullPath, "utf8"));
-        if (!parsed || typeof parsed.run_id !== "string" || typeof parsed.started_at !== "string") {
+        if (!parsed || typeof parsed.run_id !== "string" || parsed.run_id + ".json" !== entry.name || typeof parsed.started_at !== "string") {
           continue;
         }
         this.#runFileCache.set(entry.name, {
@@ -628,6 +621,11 @@ export class RunStore {
     const missingDirectory = resumableSession && !fs.statSync(run.effective_cwd, { throwIfNoEntry: false })?.isDirectory();
     const linkedThreadId = linkedThreadsByRunId?.get(run.run_id) ?? null;
     const archivedAt = this.#archiveStore.getRunArchivedAt(run.run_id);
+    let description = this.#descriptionCache.get(run);
+    if (!description) {
+      description = taskDescription(run);
+      this.#descriptionCache.set(run, description);
+    }
 
     return {
       runId: run.run_id,
@@ -645,7 +643,7 @@ export class RunStore {
       sandbox: run.sandbox,
       round: run.round,
       maxRounds: run.max_rounds,
-      goalTitle: deriveGoalTitle(run, this.#packetCache),
+      ...description,
       cwd: run.cwd,
       effectiveCwd: run.effective_cwd,
       worktreePath: run.worktree_path,
@@ -734,16 +732,47 @@ export class RunStore {
       }
     }
 
+    // Counts are per logical task, independent of the list limit, filters and
+    // archive view. A newer attempt supersedes the previous attempt's status.
+    const parentIds = new Set(matched.map(run => run.conversationId).filter(Boolean));
+    const progress = new Map();
+    for (const run of all) {
+      if (!parentIds.has(run.conversation_id)) continue;
+      let group = progress.get(run.conversation_id);
+      if (!group) {
+        group = { tasks: new Set(), completed: 0 };
+        progress.set(run.conversation_id, group);
+      }
+      if (group.tasks.has(run.task_id)) continue;
+      group.tasks.add(run.task_id);
+      if (run.execution_status === "completed") group.completed++;
+    }
+    for (const item of matched) {
+      const group = progress.get(item.conversationId);
+      if (group) item.groupProgress = { completed: group.completed, total: group.tasks.size };
+    }
+
     const digestInput = [
       this.#archiveStore.getVersion(),
       ...matched.map(
         (r) =>
-          `${r.runId}:${r.archived ? 1 : 0}:${r.executionStatus}:${r.acceptanceStatus}:${r.freshnessStatus}:${r.findingCounts?.unresolvedBlocking ?? 0}:${r.liveActivity?.eventCount ?? 0}:${r.linkedThreadId ?? ""}`
+          `${r.runId}:${r.archived ? 1 : 0}:${r.executionStatus}:${r.acceptanceStatus}:${r.freshnessStatus}:${r.findingCounts?.unresolvedBlocking ?? 0}:${r.liveActivity?.eventCount ?? 0}:${r.linkedThreadId ?? ""}:${r.groupProgress?.completed}/${r.groupProgress?.total}`
       ),
     ].join("|");
     const cursor = crypto.createHash("sha256").update(digestInput).digest("hex").slice(0, 16);
 
     return { runs: matched, archivedCount, staleCount, cursor };
+  }
+
+  getParentActivity(runId, reportName = null) {
+    const run = this.#scanAllRuns().find(record => record.run_id === runId);
+    if (!run?.conversation_id) return null;
+    const activity = readParentActivity(run.conversation_id, reportName);
+    if (activity && !reportName) {
+      const title = this.#lookupHostContext(run.conversation_id, [])?.title;
+      if (title) activity.title = title;
+    }
+    return activity;
   }
 
   setRunArchived(runId, archived) {
