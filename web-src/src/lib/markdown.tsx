@@ -22,8 +22,8 @@ function CopyCodeButton({ code, copyLabel, copiedLabel }: { code: string; copyLa
             .catch(() => {});
         }
       }}
-      className={`grid size-6 cursor-pointer place-items-center rounded-md transition-colors hover:bg-[var(--hover)] ${
-        copied ? "text-[var(--kind-new)]" : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+      className={`grid size-6 cursor-pointer place-items-center rounded-md transition-colors hover:bg-[var(--lg-hover)] ${
+        copied ? "text-[var(--lg-kind-new)]" : "text-[var(--lg-muted-fg)] hover:text-[var(--lg-fg)]"
       }`}
     >
       <HugeiconsIcon icon={copied ? Tick02Icon : Copy01Icon} className="size-3.5" />
@@ -104,9 +104,9 @@ export function MarkdownView({
       blocks.push(
         <div
           key={`cb-${keySeq++}`}
-          className="my-2 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--code)]"
+          className="my-2 overflow-hidden rounded-xl border border-[var(--lg-border)] bg-[var(--lg-code)]"
         >
-          <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-1 font-mono text-[11px] text-[var(--muted-foreground)]">
+          <div className="flex items-center justify-between border-b border-[var(--lg-border)] px-3 py-1 font-mono text-[11px] text-[var(--lg-muted-fg)]">
             <span>{lang || "code"}</span>
             <CopyCodeButton code={code} copyLabel={copyLabel} copiedLabel={copiedLabel} />
           </div>

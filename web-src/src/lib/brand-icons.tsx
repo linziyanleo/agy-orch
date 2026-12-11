@@ -7,7 +7,9 @@ import { useId } from "react";
 export function BackendLogo({ backend, className = "size-4 shrink-0" }: { backend: string; className?: string }) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
 
-  if (backend === "codex") {
+  const norm = String(backend || "").toLowerCase();
+
+  if (norm === "codex" || norm.startsWith("codex-") || norm.startsWith("codex_")) {
     return (
       <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
         <path
@@ -29,7 +31,7 @@ export function BackendLogo({ backend, className = "size-4 shrink-0" }: { backen
     );
   }
 
-  if (backend === "agy") {
+  if (norm === "agy" || norm.startsWith("agy-") || norm.startsWith("agy_")) {
     return (
       <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
         <defs>
@@ -48,7 +50,7 @@ export function BackendLogo({ backend, className = "size-4 shrink-0" }: { backen
     );
   }
 
-  if (backend === "claude-code") {
+  if (norm === "claude-code" || norm === "claude" || norm.startsWith("claude-") || norm.startsWith("claude_")) {
     return (
       <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
         <path
@@ -61,7 +63,7 @@ export function BackendLogo({ backend, className = "size-4 shrink-0" }: { backen
     );
   }
 
-  if (backend === "qodercli") {
+  if (norm === "qodercli" || norm === "qoder") {
     return (
       <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
         <rect x="2" y="2" width="20" height="20" rx="6" fill="#2ADB5C" fillOpacity="0.16" />
@@ -73,7 +75,7 @@ export function BackendLogo({ backend, className = "size-4 shrink-0" }: { backen
     );
   }
 
-  if (backend === "pi") {
+  if (norm === "pi" || norm.startsWith("pi-")) {
     return (
       <svg className={className} fill="currentColor" fillRule="evenodd" viewBox="0 0 24 24" aria-hidden="true">
         <path clipRule="evenodd" d="M1 1h16.5v11H12v5.5H6.5V23H1V1zm5.5 5.5V12H12V6.5H6.5z" />

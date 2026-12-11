@@ -11,40 +11,42 @@
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
-/* Liquid Glass UI palette & architectural surface tokens */
+/* Liquid Glass UI palette & architectural surface tokens.
+ * Uses private `--lg-*` namespace so Antigravity preload inline `--background` / `--foreground`
+ * styles on `<html>` can never override dark/light theme switching. */
 :root {
   color-scheme: light;
-  --background: #fbfbfc;
-  --foreground: #0b0b0c;
-  --muted: #f3f3f5;
-  --muted-foreground: #66666e;
-  --faint: #787882;
-  --border: rgba(0, 0, 0, 0.08);
-  --border-strong: rgba(0, 0, 0, 0.14);
-  --stage: #ececee;
-  --code: #f5f5f7;
-  --surface: #ffffff;
-  --surface-translucent: rgba(255, 255, 255, 0.86);
-  --hover: rgba(10, 20, 40, 0.045);
-  --selection: rgba(0, 122, 255, 0.09);
+  --lg-bg: #fbfbfc;
+  --lg-fg: #0b0b0c;
+  --lg-muted: #f3f3f5;
+  --lg-muted-fg: #66666e;
+  --lg-faint: #787882;
+  --lg-border: rgba(0, 0, 0, 0.08);
+  --lg-border-strong: rgba(0, 0, 0, 0.14);
+  --lg-stage: #ececee;
+  --lg-code: #f5f5f7;
+  --lg-surface: #ffffff;
+  --lg-surface-translucent: rgba(255, 255, 255, 0.86);
+  --lg-hover: rgba(10, 20, 40, 0.045);
+  --lg-selection: rgba(0, 122, 255, 0.09);
 
-  --brand: #3291ff;
-  --primary: #007aff;
-  --primary-foreground: #ffffff;
-  --ring: #2788f5;
+  --lg-brand: #3291ff;
+  --lg-primary: #007aff;
+  --lg-primary-fg: #ffffff;
+  --lg-ring: #2788f5;
 
-  --rail: rgba(10, 20, 40, 0.07);
-  --node: rgba(10, 20, 40, 0.2);
+  --lg-rail: rgba(10, 20, 40, 0.07);
+  --lg-node: rgba(10, 20, 40, 0.2);
 
-  --kind-new: #007044;
-  --kind-improved: #1b5bcc;
-  --kind-fixed: #954f00;
-  --kind-removed: #b4234a;
+  --lg-kind-new: #007044;
+  --lg-kind-improved: #1b5bcc;
+  --lg-kind-fixed: #954f00;
+  --lg-kind-removed: #b4234a;
 
-  --diff-add-bg: rgba(0, 112, 68, 0.09);
-  --diff-add-fg: #00613b;
-  --diff-del-bg: rgba(180, 35, 74, 0.09);
-  --diff-del-fg: #9f1c3f;
+  --lg-diff-add-bg: rgba(0, 112, 68, 0.09);
+  --lg-diff-add-fg: #00613b;
+  --lg-diff-del-bg: rgba(180, 35, 74, 0.09);
+  --lg-diff-del-fg: #9f1c3f;
 
   --ao-font: var(--font-sans);
   --ao-mono: var(--font-mono);
@@ -53,37 +55,37 @@
 
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --background: #08090a;
-  --foreground: #f4f4f5;
-  --muted: #131416;
-  --muted-foreground: #8e8f98;
-  --faint: #7c7d85;
-  --border: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.15);
-  --stage: #121315;
-  --code: #0d0e10;
-  --surface: #0e1013;
-  --surface-translucent: rgba(14, 16, 19, 0.84);
-  --hover: rgba(255, 255, 255, 0.055);
-  --selection: rgba(50, 145, 255, 0.15);
+  --lg-bg: #08090a;
+  --lg-fg: #f4f4f5;
+  --lg-muted: #131416;
+  --lg-muted-fg: #8e8f98;
+  --lg-faint: #7c7d85;
+  --lg-border: rgba(255, 255, 255, 0.08);
+  --lg-border-strong: rgba(255, 255, 255, 0.15);
+  --lg-stage: #121315;
+  --lg-code: #0d0e10;
+  --lg-surface: #0e1013;
+  --lg-surface-translucent: rgba(14, 16, 19, 0.84);
+  --lg-hover: rgba(255, 255, 255, 0.055);
+  --lg-selection: rgba(50, 145, 255, 0.15);
 
-  --brand: #3291ff;
-  --primary: #0a84ff;
-  --primary-foreground: #ffffff;
-  --ring: #3291ff;
+  --lg-brand: #3291ff;
+  --lg-primary: #0a84ff;
+  --lg-primary-fg: #ffffff;
+  --lg-ring: #3291ff;
 
-  --rail: rgba(220, 230, 255, 0.075);
-  --node: rgba(220, 230, 255, 0.24);
+  --lg-rail: rgba(220, 230, 255, 0.075);
+  --lg-node: rgba(220, 230, 255, 0.24);
 
-  --kind-new: #4fd6a0;
-  --kind-improved: #7cb0ff;
-  --kind-fixed: #f2c27b;
-  --kind-removed: #f58aa6;
+  --lg-kind-new: #4fd6a0;
+  --lg-kind-improved: #7cb0ff;
+  --lg-kind-fixed: #f2c27b;
+  --lg-kind-removed: #f58aa6;
 
-  --diff-add-bg: rgba(79, 214, 160, 0.12);
-  --diff-add-fg: #7be3b8;
-  --diff-del-bg: rgba(245, 138, 166, 0.13);
-  --diff-del-fg: #f8a7bc;
+  --lg-diff-add-bg: rgba(79, 214, 160, 0.12);
+  --lg-diff-add-fg: #7be3b8;
+  --lg-diff-del-bg: rgba(245, 138, 166, 0.13);
+  --lg-diff-del-fg: #f8a7bc;
 }
 
 /* Base box-sizing is handled inside Tailwind v4 @layer base so utilities like .box-content work properly. */
@@ -95,8 +97,8 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: var(--background);
-  color: var(--foreground);
+  background: var(--lg-bg) !important;
+  color: var(--lg-fg) !important;
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
 }
@@ -116,11 +118,11 @@ body {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--foreground) 15%, transparent);
+  background: color-mix(in srgb, var(--lg-fg) 15%, transparent);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--foreground) 26%, transparent);
+  background: color-mix(in srgb, var(--lg-fg) 26%, transparent);
 }
 
 .app-shell {
@@ -128,8 +130,8 @@ body {
   width: 100%;
   height: 100dvh;
   overflow: hidden;
-  background: var(--background);
-  color: var(--foreground);
+  background: var(--lg-bg);
+  color: var(--lg-fg);
 }
 
 /* Boot shell shown before app.js mounts */
@@ -160,7 +162,7 @@ body {
 }
 .boot-subtitle {
   font-size: 12.5px;
-  color: var(--muted-foreground);
+  color: var(--lg-muted-fg);
 }
 
 /* Scroll containers & flex-shrink guards (required for safe flex-column scrolling) */
@@ -204,20 +206,20 @@ body {
     radial-gradient(620px 300px at 14% -6%, rgba(50, 145, 255, 0.14), transparent 68%),
     radial-gradient(520px 280px at 86% -4%, rgba(56, 189, 248, 0.11), transparent 68%),
     radial-gradient(480px 320px at 52% 108%, rgba(99, 102, 241, 0.08), transparent 72%),
-    var(--stage);
+    var(--lg-stage);
 }
 :root[data-theme='dark'] .lg-optical-canvas {
   background:
     radial-gradient(620px 320px at 14% -6%, rgba(50, 145, 255, 0.22), transparent 68%),
     radial-gradient(540px 280px at 86% -4%, rgba(34, 211, 238, 0.14), transparent 68%),
     radial-gradient(520px 340px at 52% 108%, rgba(99, 102, 241, 0.16), transparent 72%),
-    var(--background);
+    var(--lg-bg);
 }
 
 .lg-grid-overlay {
   background-image:
-    linear-gradient(to right, var(--rail) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--rail) 1px, transparent 1px);
+    linear-gradient(to right, var(--lg-rail) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--lg-rail) 1px, transparent 1px);
   background-size: 36px 36px;
 }
 
@@ -236,17 +238,34 @@ details.disclose > summary::-webkit-details-marker {
     transition:
       height 0.26s var(--ease-out),
       opacity 0.24s var(--ease-out),
+      overflow 0.26s allow-discrete,
       content-visibility 0.26s allow-discrete;
   }
   details.disclose[open]::details-content {
     height: auto;
+    overflow: visible;
     opacity: 1;
+  }
+}
+
+/* Minimalist Liquid Glass loading spinner */
+.lg-loader-arc {
+  animation: lg-spin 0.9s cubic-bezier(0.42, 0.08, 0.58, 0.92) infinite;
+}
+@keyframes lg-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lg-loader-arc {
+    animation: none;
   }
 }
 
 /* Shimmer indicator for active streaming work */
 .shimmer-text {
-  background: linear-gradient(90deg, var(--muted-foreground) 0%, var(--foreground) 50%, var(--muted-foreground) 100%);
+  background: linear-gradient(90deg, var(--lg-muted-fg) 0%, var(--lg-fg) 50%, var(--lg-muted-fg) 100%);
   background-size: 200% 100%;
   -webkit-background-clip: text;
   background-clip: text;
@@ -284,29 +303,29 @@ details.disclose > summary::-webkit-details-marker {
   font-size: 11.5px;
   line-height: 1.5;
   border-radius: 12px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--lg-border);
   overflow: auto;
   max-height: 360px;
-  background: var(--code);
+  background: var(--lg-code);
 }
 .diff-line {
   padding: 0 10px;
   white-space: pre;
 }
 .diff-line.add {
-  background: var(--diff-add-bg);
-  color: var(--diff-add-fg);
+  background: var(--lg-diff-add-bg);
+  color: var(--lg-diff-add-fg);
 }
 .diff-line.del {
-  background: var(--diff-del-bg);
-  color: var(--diff-del-fg);
+  background: var(--lg-diff-del-bg);
+  color: var(--lg-diff-del-fg);
 }
 .diff-line.hunk {
-  color: var(--primary);
-  background: color-mix(in srgb, var(--primary) 8%, transparent);
+  color: var(--lg-primary);
+  background: color-mix(in srgb, var(--lg-primary) 8%, transparent);
 }
 .diff-line.meta {
-  color: var(--muted-foreground);
+  color: var(--lg-muted-fg);
 }
 
 /* Markdown content inside chat & run overview */
@@ -342,8 +361,8 @@ details.disclose > summary::-webkit-details-marker {
   font-size: 11.5px;
   padding: 1px 5px;
   border-radius: 5px;
-  background: var(--muted);
-  border: 1px solid var(--border);
+  background: var(--lg-muted);
+  border: 1px solid var(--lg-border);
 }
 .md-body pre code {
   padding: 0;
@@ -361,16 +380,55 @@ details.disclose > summary::-webkit-details-marker {
   overflow: visible;
 }
 .orch-logo-md {
+  width: 44px;
+  height: 44px;
+  --orch-r: 25px;
+  --orch-bead: 6px;
+}
+.orch-logo-sm {
   width: 36px;
   height: 36px;
   --orch-r: 20.5px;
-  --orch-bead: 5.5px;
+  --orch-bead: 5px;
 }
-.orch-logo-sm {
-  width: 28px;
-  height: 28px;
-  --orch-r: 16px;
-  --orch-bead: 4.5px;
+
+/* Liquid Glass display typography for Orch Console brand wordmark */
+.orch-brand-title {
+  display: inline-flex;
+  align-items: center;
+  font-family: "SF Pro Display", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.025em;
+  font-optical-sizing: auto;
+  background-image: linear-gradient(
+    180deg,
+    rgba(11, 18, 32, 0.96) 0%,
+    rgba(24, 42, 72, 0.86) 58%,
+    rgba(0, 114, 245, 0.82) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 1px 0 rgba(255, 255, 255, 0.88)) drop-shadow(0 2px 6px rgba(0, 122, 255, 0.14));
+  transition: filter 0.28s var(--ease-out), opacity 0.24s var(--ease-out);
+}
+:root[data-theme='dark'] .orch-brand-title {
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.98) 0%,
+    rgba(222, 237, 255, 0.90) 56%,
+    rgba(118, 198, 255, 0.86) 100%
+  );
+  filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.5)) drop-shadow(0 0 10px rgba(56, 189, 248, 0.24));
+}
+.orch-brand-trigger:hover .orch-brand-title,
+.orch-brand-trigger:focus-visible .orch-brand-title {
+  filter: drop-shadow(0 1px 0 rgba(255, 255, 255, 0.95)) drop-shadow(0 3px 10px rgba(0, 122, 255, 0.24));
+}
+:root[data-theme='dark'] .orch-brand-trigger:hover .orch-brand-title,
+:root[data-theme='dark'] .orch-brand-trigger:focus-visible .orch-brand-title {
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.55)) drop-shadow(0 0 14px rgba(56, 189, 248, 0.38));
 }
 
 .orch-orbit-aura {
@@ -425,13 +483,14 @@ details.disclose > summary::-webkit-details-marker {
   width: 100%;
   height: 100%;
   object-fit: contain;
+  transform: scale(1.24);
   user-select: none;
   pointer-events: none;
 }
 
 .orch-logo-glint {
   position: absolute;
-  inset: 14%;
+  inset: 10%;
   border-radius: 999px;
   pointer-events: none;
   overflow: hidden;

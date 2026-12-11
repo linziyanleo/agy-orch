@@ -21,6 +21,7 @@ export interface TopBarProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
   domain: DomainTab;
+  settingsOpen: boolean;
   onDomainChange: (next: DomainTab) => void;
   onToggleSettings: () => void;
   onRefresh: () => void;
@@ -38,6 +39,7 @@ export function TopBar({
   theme,
   onToggleTheme,
   domain,
+  settingsOpen,
   onDomainChange,
   onToggleSettings,
   onRefresh,
@@ -96,20 +98,43 @@ export function TopBar({
       ? tr("lastSync", { time: lastSync })
       : "";
 
-  const settingsActive = domain === "settings";
+  const settingsActive = settingsOpen;
   const themeLabel = theme === "dark" ? tr("themeLight") : tr("themeDark");
 
   if (isWideHeader) {
     return (
-      <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[var(--border)] px-3.5">
-        {/* Leading: Brand title + direct inline 中 / En glass switcher */}
-        <div className="flex min-w-0 items-center gap-2.5">
-          <div className="orch-brand-trigger flex cursor-pointer items-center gap-2.5 select-none">
+      <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[var(--lg-border)] px-4">
+        {/* Leading: Brand logo + Liquid Glass display title */}
+        <div className="flex min-w-0 items-center">
+          <div className="orch-brand-trigger inline-flex h-10 cursor-pointer items-center gap-2.5 select-none">
             <OrchLogo size="md" />
-            <span className="truncate text-[14px] font-semibold tracking-[-0.015em] text-[var(--foreground)] transition-colors duration-200">
+            <span className="orch-brand-title truncate py-0.5 text-[16px]">
               {tr("appTitle")}
             </span>
           </div>
+        </div>
+
+        {/* Center: Primary navigation tabs (40px row) */}
+        <GlassTabs
+          aria-label={tr("appTitle")}
+          size="md"
+          value={domain}
+          onValueChange={(val) => onDomainChange(val)}
+          options={domainOptions}
+          className="shrink-0"
+        />
+
+        {/* Trailing: Sync status + right-aligned 中 / En switcher + unified glass utility controls (40px row) */}
+        <div className="flex items-center gap-2">
+          {syncLabel && (
+            <span
+              className={`hidden text-[11.5px] tabular-nums whitespace-nowrap xl:inline ${
+                syncError ? "font-medium text-[var(--lg-kind-removed)]" : "text-[var(--lg-muted-fg)]"
+              }`}
+            >
+              {syncLabel}
+            </span>
+          )}
           <GlassTabs
             aria-label={tr("langSwitchAria")}
             size="md"
@@ -118,29 +143,6 @@ export function TopBar({
             options={langOptions}
             className="shrink-0"
           />
-        </div>
-
-        {/* Center: Primary navigation tabs (40px row) */}
-        <GlassTabs
-          aria-label={tr("appTitle")}
-          size="md"
-          value={domain === "settings" ? null : domain}
-          onValueChange={(val) => onDomainChange(val)}
-          options={domainOptions}
-          className="shrink-0"
-        />
-
-        {/* Trailing: Sync status + unified glass utility controls (40px row) */}
-        <div className="flex items-center gap-2.5">
-          {syncLabel && (
-            <span
-              className={`hidden text-[11.5px] tabular-nums whitespace-nowrap xl:inline ${
-                syncError ? "font-medium text-[var(--kind-removed)]" : "text-[var(--muted-foreground)]"
-              }`}
-            >
-              {syncLabel}
-            </span>
-          )}
           <GlassButtonGroup
             aria-label={tr("settingsTooltip")}
             size="md"
@@ -168,7 +170,7 @@ export function TopBar({
               title={tr("settingsTooltip")}
               aria-pressed={settingsActive}
               onClick={onToggleSettings}
-              className={`!px-0 ${settingsActive ? "text-[var(--primary)]" : ""}`}
+              className={`!px-0 ${settingsActive ? "text-[var(--lg-primary)]" : ""}`}
             >
               <HugeiconsIcon icon={SlidersHorizontalIcon} />
             </GlassButtonGroupItem>
@@ -178,17 +180,18 @@ export function TopBar({
     );
   }
 
-  /* Compact / AUX_PANE header: Row 1 (32px controls), Row 2 (36px domain GlassTabs alone) */
+  /* Compact / AUX_PANE header: Row 1 (Brand left, 中/En + utility icons right-aligned), Row 2 (domain GlassTabs) */
   return (
-    <header className="relative z-20 flex shrink-0 flex-col gap-2 border-b border-[var(--border)] px-2.5 py-2">
+    <header className="relative z-20 flex shrink-0 flex-col gap-2 border-b border-[var(--lg-border)] px-3 py-2.5">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <div className="orch-brand-trigger flex min-w-0 cursor-pointer items-center gap-2 select-none">
-            <OrchLogo size="sm" />
-            <span className="truncate text-[13px] font-semibold tracking-[-0.015em] text-[var(--foreground)] transition-colors duration-200">
-              {tr("appTitle")}
-            </span>
-          </div>
+        <div className="orch-brand-trigger inline-flex h-9 min-w-0 cursor-pointer items-center gap-2 select-none">
+          <OrchLogo size="sm" />
+          <span className="orch-brand-title truncate py-0.5 text-[14.5px]">
+            {tr("appTitle")}
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
           <GlassButtonGroup
             aria-label={tr("langSwitchAria")}
             size="sm"
@@ -199,7 +202,7 @@ export function TopBar({
               aria-pressed={lang === "zh-CN"}
               onClick={() => onLangChange("zh-CN")}
               className={`!px-2.5 text-[11.5px] ${
-                lang === "zh-CN" ? "font-bold text-[var(--primary)]" : "opacity-60"
+                lang === "zh-CN" ? "font-bold text-[var(--lg-primary)]" : "opacity-60"
               }`}
             >
               {tr("langZh")}
@@ -208,53 +211,53 @@ export function TopBar({
               aria-pressed={lang === "en"}
               onClick={() => onLangChange("en")}
               className={`!px-2.5 text-[11.5px] ${
-                lang === "en" ? "font-bold text-[var(--primary)]" : "opacity-60"
+                lang === "en" ? "font-bold text-[var(--lg-primary)]" : "opacity-60"
               }`}
             >
               {tr("langEn")}
             </GlassButtonGroupItem>
           </GlassButtonGroup>
-        </div>
 
-        <GlassButtonGroup
-          aria-label={tr("settingsTooltip")}
-          size="sm"
-          material="clear"
-          className="h-8 shrink-0 !p-px"
-        >
-          <GlassButtonGroupItem
-            aria-label={tr("refreshTooltip")}
-            title={tr("refreshTooltip")}
-            onClick={onRefresh}
-            className="!px-0"
-          >
-            <HugeiconsIcon icon={Refresh01Icon} />
-          </GlassButtonGroupItem>
-          <GlassButtonGroupItem
-            aria-label={themeLabel}
-            title={themeLabel}
-            onClick={onToggleTheme}
-            className="!px-0"
-          >
-            <HugeiconsIcon icon={theme === "dark" ? Sun01Icon : Moon02Icon} />
-          </GlassButtonGroupItem>
-          <GlassButtonGroupItem
+          <GlassButtonGroup
             aria-label={tr("settingsTooltip")}
-            title={tr("settingsTooltip")}
-            aria-pressed={settingsActive}
-            onClick={onToggleSettings}
-            className={`!px-0 ${settingsActive ? "text-[var(--primary)]" : ""}`}
+            size="sm"
+            material="clear"
+            className="h-8 shrink-0 !p-px"
           >
-            <HugeiconsIcon icon={SlidersHorizontalIcon} />
-          </GlassButtonGroupItem>
-        </GlassButtonGroup>
+            <GlassButtonGroupItem
+              aria-label={tr("refreshTooltip")}
+              title={tr("refreshTooltip")}
+              onClick={onRefresh}
+              className="!px-0"
+            >
+              <HugeiconsIcon icon={Refresh01Icon} />
+            </GlassButtonGroupItem>
+            <GlassButtonGroupItem
+              aria-label={themeLabel}
+              title={themeLabel}
+              onClick={onToggleTheme}
+              className="!px-0"
+            >
+              <HugeiconsIcon icon={theme === "dark" ? Sun01Icon : Moon02Icon} />
+            </GlassButtonGroupItem>
+            <GlassButtonGroupItem
+              aria-label={tr("settingsTooltip")}
+              title={tr("settingsTooltip")}
+              aria-pressed={settingsActive}
+              onClick={onToggleSettings}
+              className={`!px-0 ${settingsActive ? "text-[var(--lg-primary)]" : ""}`}
+            >
+              <HugeiconsIcon icon={SlidersHorizontalIcon} />
+            </GlassButtonGroupItem>
+          </GlassButtonGroup>
+        </div>
       </div>
 
       <div className="flex items-center justify-between gap-2">
         <GlassTabs
           aria-label={tr("appTitle")}
           size="sm"
-          value={domain === "settings" ? null : domain}
+          value={domain}
           onValueChange={(val) => onDomainChange(val)}
           options={domainOptions}
           className="w-full [&>[role=radio]]:flex-1"

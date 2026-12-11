@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ThemeMode } from "@/types";
 
 const THEME_STORAGE_KEY = "agy-orch.theme-mode.v1";
@@ -18,20 +18,34 @@ function parseColorRgb(str: string): [number, number, number] | null {
   return null;
 }
 
-function clearPreloadInlineBody() {
-  if (!document.body) return;
-  document.body.style.removeProperty("background");
-  document.body.style.removeProperty("color");
-  document.body.style.removeProperty("font-family");
+function clearHostInlinePaint() {
+  const root = document.documentElement;
+  if (root) {
+    root.style.removeProperty("background");
+    root.style.removeProperty("background-color");
+    root.style.removeProperty("color");
+  }
+  if (document.body) {
+    document.body.style.removeProperty("background");
+    document.body.style.removeProperty("background-color");
+    document.body.style.removeProperty("color");
+    document.body.style.removeProperty("font-family");
+  }
 }
 
-function detectInitialTheme(): ThemeMode {
+function readStoredTheme(): ThemeMode | null {
   try {
     const stored = localStorage.getItem(THEME_STORAGE_KEY);
     if (stored === "dark" || stored === "light") return stored;
   } catch {
     // ignore
   }
+  return null;
+}
+
+function detectInitialTheme(): ThemeMode {
+  const stored = readStoredTheme();
+  if (stored) return stored;
   const attr = document.documentElement.getAttribute("data-theme");
   if (attr === "dark" || attr === "light") return attr;
   try {
@@ -43,17 +57,22 @@ function detectInitialTheme(): ThemeMode {
 }
 
 function applyThemeAttr(mode: ThemeMode) {
-  clearPreloadInlineBody();
+  clearHostInlinePaint();
   document.documentElement.setAttribute("data-theme", mode);
+  document.documentElement.style.colorScheme = mode;
 }
 
 /**
  * Manages Liquid Glass light/dark theme polarity.
- * - Syncs dark/light polarity from Antigravity host theme messages (WITHOUT ever modifying UI language).
- * - Preserves authentic Liquid Glass UI CSS tokens rather than letting host theme patches overwrite palette variables.
- * - Also allows explicit user toggling between light and dark directly in the header.
+ * - Uses private `--lg-*` CSS variables so Antigravity preload inline `--background` / `--foreground`
+ *   styles on `<html>` can never override Dark Mode backgrounds or surfaces.
+ * - Allows explicit manual light/dark toggling in the header; when the user has not explicitly
+ *   pinned a theme in localStorage, follows host `theme-change` / `ag-sidecar-theme` polarity
+ *   (while ALWAYS ignoring `uiLang` / `lang` / `locale`).
  */
 export function useLiquidTheme() {
+  const userPinnedRef = useRef<boolean>(readStoredTheme() !== null);
+
   const [theme, setThemeState] = useState<ThemeMode>(() => {
     const initial = detectInitialTheme();
     applyThemeAttr(initial);
@@ -64,6 +83,7 @@ export function useLiquidTheme() {
     applyThemeAttr(next);
     setThemeState(next);
     if (persist) {
+      userPinnedRef.current = true;
       try {
         localStorage.setItem(THEME_STORAGE_KEY, next);
       } catch {
@@ -80,11 +100,38 @@ export function useLiquidTheme() {
     applyThemeAttr(theme);
   }, [theme]);
 
+  // Guard against host preload scripts re-applying inline html/body background/color asynchronously
+  useEffect(() => {
+    const mo = new MutationObserver(() => {
+      const root = document.documentElement;
+      const body = document.body;
+      const dirty =
+        Boolean(root?.style.background || root?.style.backgroundColor || root?.style.color) ||
+        Boolean(body?.style.background || body?.style.backgroundColor || body?.style.color);
+      if (dirty) {
+        clearHostInlinePaint();
+      }
+    });
+    if (document.documentElement) {
+      mo.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
+    }
+    if (document.body) {
+      mo.observe(document.body, { attributes: true, attributeFilter: ["style"] });
+    }
+    return () => mo.disconnect();
+  }, []);
+
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
       const msg = ev?.data;
       if (!msg || typeof msg !== "object") return;
       if (msg.type !== "theme-change" && msg.type !== "ag-sidecar-theme") return;
+
+      // Always strip host inline background/color regardless of whether polarity updates
+      queueMicrotask(clearHostInlinePaint);
+
+      // If user explicitly toggled theme in header, don't let stale host theme replies override it
+      if (userPinnedRef.current && msg.type === "ag-sidecar-theme") return;
 
       const body = msg.payload && typeof msg.payload === "object" ? msg.payload : msg;
       const rawPol = String(body.themeType || body.theme || msg.themeType || "").toLowerCase();
@@ -104,8 +151,7 @@ export function useLiquidTheme() {
           setTheme(lum < 0.5 ? "dark" : "light", false);
         }
       }
-      // Intentionally IGNORE body.uiLang / body.lang / body.locale:
-      // UI language is controlled directly by the header 中/En switch and never follows theme settings.
+      // Intentionally IGNORE body.uiLang / body.lang / body.locale.
     };
 
     window.addEventListener("message", onMessage);

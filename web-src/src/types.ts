@@ -1,10 +1,18 @@
 export type UiLang = "zh-CN" | "en";
 export type ThemeMode = "light" | "dark";
-export type DomainTab = "runs" | "codex" | "settings";
+export type DomainTab = "runs" | "codex";
 export type RunScope = "conversation" | "workspace" | "all";
 export type RunSubtab = "stream" | "findings" | "diff" | "overview";
 export type FindingFilter = "unresolved" | "blocking" | "all";
-export type SettingsTab = "roles" | "system";
+export type SettingsTab = "roles" | "agents" | "system";
+export type ArchiveFilter = "active" | "archived";
+
+export interface ArchiveDialogState {
+  kind: "archive-run" | "archive-thread" | "clean-stale";
+  targetId?: string;
+  targetTitle?: string;
+  count?: number;
+}
 
 export interface SidecarBridge {
   conversationId: string;
@@ -66,9 +74,52 @@ export interface CapabilitiesData {
     sandboxes?: OptionItem[];
     approvalPolicies?: OptionItem[];
   };
+  backends?: BackendProfileRecord[];
   computerUse?: {
     enabled?: boolean;
   };
+}
+
+export interface BackendProfileRecord {
+  name: string;
+  display_name?: string;
+  displayName?: string;
+  active?: boolean;
+  binary?: string;
+  resolved_binary?: string | null;
+  available?: boolean;
+  canResume?: boolean;
+  source?: "bundled" | "user";
+  profile_path?: string;
+  output_protocol?: string;
+  capabilities?: Record<string, boolean>;
+  defaults?: {
+    model?: string;
+    effort?: string;
+    timeout_sec?: number;
+  };
+  exec?: {
+    base_args?: string[];
+    model_flag?: string;
+    effort_mode?: string;
+    effort_flag?: string;
+    sandbox_flag?: string;
+    sandbox_map?: Record<string, string>;
+    output_schema_flag?: string;
+    image_flag?: string;
+    cwd_flag?: string;
+    prompt_mode?: string;
+  };
+  resume?: {
+    supported?: boolean;
+    session_mode?: string;
+    session_flag?: string;
+  };
+}
+
+export interface BackendsApiResponse {
+  backends: BackendProfileRecord[];
+  userBackendsDir: string;
 }
 
 export interface SummaryData {
@@ -152,6 +203,8 @@ export interface RunSummary {
   worktreePath?: string | null;
   conversationId?: string;
   matchSource?: string;
+  archived?: boolean;
+  archivedAt?: string | null;
   executionStatus: string;
   acceptanceStatus?: string;
   freshnessStatus?: string;
@@ -251,6 +304,9 @@ export interface CodexTurn {
 
 export interface CodexThreadSummary {
   threadId: string;
+  backend?: string;
+  archived?: boolean;
+  archivedAt?: string | null;
   title: string;
   status: string;
   cwd: string;
@@ -342,6 +398,7 @@ export interface BackendCatalog {
 
 export interface RoleServerRecord {
   builtin?: boolean;
+  icon?: string | null;
   backend?: string;
   model?: string | null;
   effort?: string | null;
