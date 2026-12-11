@@ -1382,24 +1382,36 @@ test("forced git hot-update with local edits rolls back broken upstream commit w
   const stateDir = path.join(home, ".local/state/agy-orch");
   const gitEnv = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" };
 
-  // Seed bare upstream with v0.2.0
+  // Seed bare upstream with v0.2.0 (including a sparse-excluded doc and on Linux a non-UTF-8 filename)
   copyPluginTree(workDir);
   setRepoVersion(workDir, "0.2.0");
+  writeFile(path.join(workDir, "docs/RELEASE-VERSIONING.md"), "# Versioning v0.2.0\n");
+  const isLinux = process.platform === "linux";
+  const workDirBuf = Buffer.from(workDir);
+  const checkoutDirBuf = Buffer.from(checkoutDir);
+  const nonUtfModRel = Buffer.from([0x62, 0x61, 0x64, 0xff, 0x2e, 0x74, 0x78, 0x74]); // bad\xff.txt
+  const nonUtfAddRel = Buffer.from([0x6e, 0x65, 0x77, 0xfe, 0x2e, 0x74, 0x78, 0x74]); // new\xfe.txt
+  const joinBufPath = (baseBuf: Buffer, relBuf: Buffer) => Buffer.concat([baseBuf, Buffer.from("/"), relBuf]);
+  if (isLinux) {
+    fs.writeFileSync(joinBufPath(workDirBuf, nonUtfModRel), "non-utf8 v0.2.0\n");
+  }
   execFileSync("git", ["init", "-q", "--bare", upstreamDir], { env: gitEnv });
   execFileSync("git", ["init", "-q", "--initial-branch=main"], { cwd: workDir, env: gitEnv });
   execFileSync("git", ["config", "user.email", "release-test@example.test"], { cwd: workDir, env: gitEnv });
   execFileSync("git", ["config", "user.name", "Release Test"], { cwd: workDir, env: gitEnv });
-  execFileSync("git", ["add", "."], { cwd: workDir, env: gitEnv });
+  execFileSync("git", ["add", "-A"], { cwd: workDir, env: gitEnv });
   execFileSync("git", ["commit", "-q", "-m", "v0.2.0"], { cwd: workDir, env: gitEnv });
   execFileSync("git", ["remote", "add", "origin", upstreamDir], { cwd: workDir, env: gitEnv });
   execFileSync("git", ["push", "-q", "-u", "origin", "main"], { cwd: workDir, env: gitEnv });
   const goodHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: workDir, env: gitEnv, encoding: "utf8" }).trim();
 
-  // Clone installed checkout at v0.2.0 and stage edits that MATCH the upcoming upstream bad commit:
+  // Clone installed checkout at v0.2.0, enable sparse-checkout excluding /docs/, and stage edits that MATCH the upcoming upstream bad commit:
   // - README.md: staged version matches upstream, PLUS an extra unstaged worktree edit on top (MM)
   // - LICENSE: staged version matches upstream exactly (M )
   fs.mkdirSync(path.dirname(checkoutDir), { recursive: true });
   execFileSync("git", ["clone", "-q", "--branch", "main", upstreamDir, checkoutDir], { env: gitEnv });
+  execFileSync("git", ["sparse-checkout", "set", "--no-cone", "/*", "!/docs/"], { cwd: checkoutDir, env: gitEnv });
+  assert.equal(fs.existsSync(path.join(checkoutDir, "docs/RELEASE-VERSIONING.md")), false);
   const origReadme = fs.readFileSync(path.join(checkoutDir, "README.md"), "utf8");
   const stagedReadme = `${origReadme}\n<!-- shared staged note -->\n`;
   const worktreeReadme = `${stagedReadme}<!-- extra unstaged note -->\n`;
@@ -1439,12 +1451,18 @@ test("forced git hot-update with local edits rolls back broken upstream commit w
   assert.match(statusBefore, /^D  README\.zh-CN\.md$/m);
   assert.match(statusBefore, /^ A intent-added\.txt$/m);
 
-  // Advance upstream to a broken v0.2.1 commit containing the SAME staged README.md and LICENSE content!
+  // Advance upstream to a broken v0.2.1 commit containing the SAME staged README.md/LICENSE,
+  // a change to sparse-excluded docs/RELEASE-VERSIONING.md, and (on Linux) modified & added non-UTF-8 files!
   setRepoVersion(workDir, "0.2.1");
   writeFile(path.join(workDir, "README.md"), stagedReadme);
   writeFile(path.join(workDir, "LICENSE"), stagedLicense);
+  writeFile(path.join(workDir, "docs/RELEASE-VERSIONING.md"), "# Versioning v0.2.1\n");
+  if (isLinux) {
+    fs.writeFileSync(joinBufPath(workDirBuf, nonUtfModRel), "non-utf8 v0.2.1\n");
+    fs.writeFileSync(joinBufPath(workDirBuf, nonUtfAddRel), "non-utf8 added in v0.2.1\n");
+  }
   writeFile(path.join(workDir, "sidecars/agy_orch_panel/worker.mjs"), 'throw new Error("broken git upstream worker");\n');
-  execFileSync("git", ["add", "."], { cwd: workDir, env: gitEnv });
+  execFileSync("git", ["add", "-A"], { cwd: workDir, env: gitEnv });
   execFileSync("git", ["commit", "-q", "-m", "broken v0.2.1"], { cwd: workDir, env: gitEnv });
   execFileSync("git", ["push", "-q", "origin", "main"], { cwd: workDir, env: gitEnv });
 
@@ -1524,6 +1542,23 @@ test("forced git hot-update with local edits rolls back broken upstream commit w
   assert.equal(statusAfter, statusBefore, "staged/unstaged/intent-to-add/untracked git status must be identical after rollback");
   assert.equal(cachedDiffAfter, cachedDiffBefore, "staged diff must survive rollback even when identical to upstream");
   assert.equal(wtDiffAfter, wtDiffBefore, "unstaged worktree diff must survive rollback");
+  assert.equal(
+    fs.existsSync(path.join(checkoutDir, "docs/RELEASE-VERSIONING.md")),
+    false,
+    "sparse-checkout excluded files must not be materialized on rollback",
+  );
+  if (isLinux) {
+    assert.equal(
+      fs.readFileSync(joinBufPath(checkoutDirBuf, nonUtfModRel), "utf8"),
+      "non-utf8 v0.2.0\n",
+      "modified non-UTF-8 filename must roll back to original content",
+    );
+    assert.equal(
+      fs.existsSync(joinBufPath(checkoutDirBuf, nonUtfAddRel)),
+      false,
+      "added non-UTF-8 filename must be removed on rollback",
+    );
+  }
   const health = await (await fetch(`http://127.0.0.1:${port}/api/health`)).json();
   assert.equal(health.bootId, first.bootId);
   assert.equal(health.sidecarVersion, "0.2.0");
