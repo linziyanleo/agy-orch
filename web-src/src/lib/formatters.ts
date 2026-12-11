@@ -63,7 +63,9 @@ const FRESHNESS_KEYS: Record<string, string> = {
 };
 
 const EFFORT_KEYS: Record<string, string> = {
+  off: "effortOff",
   none: "effortNone",
+  minimal: "effortMinimal",
   low: "effortLow",
   medium: "effortMedium",
   high: "effortHigh",

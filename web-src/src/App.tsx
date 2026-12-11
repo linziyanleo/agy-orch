@@ -1,5 +1,5 @@
 import { HugeiconsIcon } from "@hugeicons/react";
-import { FileSearchIcon, StopIcon } from "@hugeicons/core-free-icons";
+import { Add01Icon, FileSearchIcon, StopIcon } from "@hugeicons/core-free-icons";
 import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { GlassButton } from "@/components/liquid-glass";
 import { followGlass } from "@/components/liquid-glass/glass-layer";
@@ -19,6 +19,7 @@ import { CodexInspector, CodexPane, CodexSidebar } from "@/components/CodexPane"
 import { FindingsPanel, type DispositionDraft } from "@/components/FindingsPanel";
 import { ModalsSection } from "@/components/ModalsSection";
 import { ModelPickerDialog } from "@/components/ModelPickerDialog";
+import { NewTaskDialog } from "@/components/NewTaskDialog";
 import { RunDetailPane, type DiffCacheEntry } from "@/components/RunDetailPane";
 import { RunsSidebar } from "@/components/RunsSidebar";
 import { SettingsDialog } from "@/components/SettingsPane";
@@ -30,6 +31,7 @@ import { useLiquidTheme } from "@/lib/theme";
 import type {
   ArchiveDialogState,
   ArchiveFilter,
+  AttachmentItem,
   BackendCatalog,
   CapabilitiesData,
   ChatDraftConfig,
@@ -101,19 +103,22 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, { error
 function syncDraftFromCapabilities(prev: ChatDraftConfig, cap: CapabilitiesData | null): ChatDraftConfig {
   if (!cap) return prev;
   const next = { ...prev };
-  const models = cap.models || [];
-  const defs = cap.defaults || {};
+  const backend = next.backend || "codex";
+  const cat = cap.catalogs?.[backend];
+  const models = cat?.models?.length ? cat.models : backend === "codex" ? cap.models || [] : [];
+  const defs = backend === "codex" ? cap.defaults || {} : cat?.defaults || {};
   if (models.length > 0) {
     const validCurrent = models.find((m) => m.id === next.model);
     const defaultFromCfg = defs.model ? models.find((m) => m.id === defs.model) : null;
     const chosen = validCurrent || defaultFromCfg || models.find((m) => m.isDefault) || models[0];
     next.model = chosen.id;
 
-    const efforts =
-      Array.isArray(chosen.efforts) && chosen.efforts.length
-        ? chosen.efforts
-        : ["low", "medium", "high", "xhigh"];
-    if (!efforts.includes(next.effort)) {
+    const efforts = Array.isArray(chosen.efforts)
+      ? chosen.efforts
+      : cat?.efforts || (backend === "codex" ? ["low", "medium", "high", "xhigh"] : []);
+    if (efforts.length === 0) {
+      next.effort = "";
+    } else if (!efforts.includes(next.effort)) {
       if (defs.effort && efforts.includes(defs.effort)) next.effort = defs.effort;
       else if (chosen.defaultEffort && efforts.includes(chosen.defaultEffort)) next.effort = chosen.defaultEffort;
       else next.effort = efforts[0];
@@ -123,14 +128,17 @@ function syncDraftFromCapabilities(prev: ChatDraftConfig, cap: CapabilitiesData 
     if (tiers.length > 0) {
       const tierIds = tiers.map((t) => t.id);
       if (!tierIds.includes(next.serviceTier)) {
-        next.serviceTier = defs.serviceTier && tierIds.includes(defs.serviceTier) ? defs.serviceTier : tierIds[0];
+        next.serviceTier =
+          cap.defaults?.serviceTier && tierIds.includes(cap.defaults.serviceTier)
+            ? cap.defaults.serviceTier
+            : tierIds[0];
       }
     } else {
       next.serviceTier = "default";
     }
   }
-  if (!next.sandbox && defs.sandbox) next.sandbox = defs.sandbox;
-  if (!next.approvalPolicy && defs.approvalPolicy) next.approvalPolicy = defs.approvalPolicy;
+  if (!next.sandbox && cap.defaults?.sandbox) next.sandbox = cap.defaults.sandbox;
+  if (!next.approvalPolicy && cap.defaults?.approvalPolicy) next.approvalPolicy = cap.defaults.approvalPolicy;
   return next;
 }
 
@@ -225,8 +233,11 @@ export function App() {
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [selectedThreadDetail, setSelectedThreadDetail] = useState<CodexThreadDetail | null>(null);
   const [draftConfig, setDraftConfig] = useState<ChatDraftConfig>({
+    backend: "codex",
+    protocol: "auto",
     cwd: "",
     useWorktree: false,
+    computerUse: false,
     model: "",
     effort: "",
     sandbox: "",
@@ -235,12 +246,15 @@ export function App() {
   });
   const [loadingModels, setLoadingModels] = useState(false);
   const threadDraftsRef = useRef<Map<string, string>>(new Map());
+  const threadAttachmentsRef = useRef<Map<string, AttachmentItem[]>>(new Map());
   const [threadOverrides, setThreadOverrides] = useState<Map<string, Partial<ChatDraftConfig>>>(() => new Map());
   const [composerText, setComposerText] = useState("");
+  const [composerAttachments, setComposerAttachments] = useState<AttachmentItem[]>([]);
   const [submittingTurn, setSubmittingTurn] = useState(false);
 
   // Dialogs
   const [newThreadModalOpen, setNewThreadModalOpen] = useState(false);
+  const [newTaskModalOpen, setNewTaskModalOpen] = useState(false);
   const [chatModelPickerOpen, setChatModelPickerOpen] = useState(false);
   const [shareModal, setShareModal] = useState<ShareModalState | null>(null);
   const [archiveModal, setArchiveModal] = useState<ArchiveDialogState | null>(null);
@@ -364,15 +378,19 @@ export function App() {
   const activateThread = useCallback((id: string | null, detail: CodexThreadDetail | null = null) => {
     setSelectedThreadId((prevId) => {
       if (prevId !== id) {
-        if (prevId) threadDraftsRef.current.set(prevId, composerText);
+        if (prevId) {
+          threadDraftsRef.current.set(prevId, composerText);
+          threadAttachmentsRef.current.set(prevId, composerAttachments);
+        }
         setComposerText((id && threadDraftsRef.current.get(id)) || "");
+        setComposerAttachments((id && threadAttachmentsRef.current.get(id)) || []);
         setSelectedThreadDetail(detail);
       } else if (detail) {
         setSelectedThreadDetail(detail);
       }
       return id;
     });
-  }, [composerText]);
+  }, [composerText, composerAttachments]);
 
   const refreshThreadsList = useCallback(
     async ({
@@ -434,27 +452,33 @@ export function App() {
     async ({ forceRefresh = false } = {}) => {
       setLoadingModels(true);
       try {
+        const qs = forceRefresh ? "?backend=all&refresh=1" : "?backend=all";
         const out = await apiJson<{
           models?: CapabilitiesData["models"];
           modelsLoaded?: boolean;
           defaults?: CapabilitiesData["defaults"];
           options?: CapabilitiesData["options"];
           codexAppServer?: CapabilitiesData["codexAppServer"];
-        }>(`/api/codex/models${forceRefresh ? "?refresh=1" : ""}`);
+          catalogs?: CapabilitiesData["catalogs"];
+        }>(`/api/codex/models${qs}`);
         setCapabilities((prev) => {
           const next: CapabilitiesData = {
             ...(prev || {}),
-            models: out.models || [],
+            models: out.models || prev?.models || [],
             modelsLoaded: Boolean(out.modelsLoaded),
             ...(out.defaults ? { defaults: out.defaults } : {}),
             ...(out.options ? { options: out.options } : {}),
             ...(out.codexAppServer ? { codexAppServer: out.codexAppServer } : {}),
+            ...(out.catalogs ? { catalogs: { ...(prev?.catalogs || {}), ...out.catalogs } } : {}),
           };
           setDraftConfig((d) => syncDraftFromCapabilities(d, next));
           return next;
         });
         if (forceRefresh) {
-          toast.success(translate(latestRef.current.lang, "modelsRefreshed", { n: (out.models || []).length }));
+          const totalModels = out.catalogs
+            ? Object.values(out.catalogs).reduce((sum, c) => sum + (c.models?.length || 0), 0)
+            : (out.models || []).length;
+          toast.success(translate(latestRef.current.lang, "modelsRefreshed", { n: totalModels }));
         }
       } catch (err) {
         if (forceRefresh) {
@@ -991,10 +1015,13 @@ export function App() {
       prev.cwd || !workspaceUris[0] ? prev : { ...prev, cwd: uriToFsPath(workspaceUris[0]) },
     );
     setNewThreadModalOpen(true);
-    if (!capabilities?.modelsLoaded) {
-      void refreshCodexModels({ forceRefresh: false });
-    }
-  }, [workspaceUris, capabilities?.modelsLoaded, refreshCodexModels]);
+    void loadCapabilities();
+  }, [workspaceUris, loadCapabilities]);
+
+  const handleOpenNewTask = useCallback(() => {
+    setNewTaskModalOpen(true);
+    void loadCapabilities();
+  }, [loadCapabilities]);
 
   const handleCreateThread = useCallback(async () => {
     const cwd = draftConfig.cwd.trim() || uriToFsPath(workspaceUris[0]) || "";
@@ -1002,18 +1029,28 @@ export function App() {
       toast.error(tr("cwdRequired"));
       throw new Error(tr("cwdRequired"));
     }
+    const targetBackend = draftConfig.backend || "codex";
     try {
       const out = await apiJson<{ thread: CodexThreadDetail }>("/api/codex/threads", {
         method: "POST",
         body: JSON.stringify({
+          backend: targetBackend,
+          protocol: draftConfig.protocol === "acp" ? "acp" : undefined,
           cwd,
           useWorktree: Boolean(draftConfig.useWorktree),
+          computerUse: Boolean(targetBackend === "codex" && draftConfig.computerUse),
           model: draftConfig.model,
           effort: draftConfig.effort,
           sandbox: draftConfig.sandbox,
           approvalPolicy: draftConfig.approvalPolicy,
           serviceTier: draftConfig.serviceTier || "default",
         }),
+      });
+      setThreadOverrides((prev) => {
+        if (!prev.has(out.thread.threadId)) return prev;
+        const next = new Map(prev);
+        next.delete(out.thread.threadId);
+        return next;
       });
       setNewThreadModalOpen(false);
       activateThread(out.thread.threadId, out.thread);
@@ -1028,7 +1065,7 @@ export function App() {
 
   const handleSendOrSteer = useCallback(async () => {
     const text = composerText.trim();
-    if (!text || submittingTurn) return;
+    if ((!text && composerAttachments.length === 0) || submittingTurn) return;
     const th = selectedThreadDetail;
     if (!th) {
       toast.error(tr("selectThreadFirst"));
@@ -1040,7 +1077,7 @@ export function App() {
       if (th.status === "running" || th.status === "waiting_approval") {
         await apiJson(`/api/codex/threads/${encodeURIComponent(th.threadId)}/steer`, {
           method: "POST",
-          body: JSON.stringify({ text }),
+          body: JSON.stringify({ text, attachments: composerAttachments }),
         });
         toast.success(tr("steerSent"));
       } else {
@@ -1050,18 +1087,22 @@ export function App() {
             method: "POST",
             body: JSON.stringify({
               text,
+              attachments: composerAttachments,
               model: overrides.model || th.model,
-              effort: overrides.effort || th.effort,
+              effort: overrides.effort !== undefined ? overrides.effort : th.effort,
               sandbox: overrides.sandbox || th.sandbox,
               approvalPolicy: overrides.approvalPolicy || th.approvalPolicy,
               serviceTier: overrides.serviceTier || th.serviceTier || "default",
+              computerUse: overrides.computerUse !== undefined ? overrides.computerUse : th.computerUse,
             }),
           },
         );
         if (latestRef.current.selectedThreadId === th.threadId) setSelectedThreadDetail(out.thread);
       }
       setComposerText("");
+      setComposerAttachments([]);
       threadDraftsRef.current.delete(th.threadId);
+      threadAttachmentsRef.current.delete(th.threadId);
       await pollTick();
       requestAnimationFrame(() => {
         const sc = document.getElementById("chat-scroll");
@@ -1072,7 +1113,7 @@ export function App() {
     } finally {
       setSubmittingTurn(false);
     }
-  }, [composerText, submittingTurn, selectedThreadDetail, threadOverrides, tr, pollTick]);
+  }, [composerText, composerAttachments, submittingTurn, selectedThreadDetail, threadOverrides, tr, pollTick]);
 
   const handleInterrupt = useCallback(async () => {
     const th = selectedThreadDetail;
@@ -1294,36 +1335,77 @@ export function App() {
 
   const discoveredBackends = useMemo(() => capabilities?.backends || [], [capabilities?.backends]);
 
-  // Chat Model Picker value & multi-Agent catalog
+  // Chat & Task multi-Agent ACP catalogs
   const chatCatalogs: BackendCatalog[] = useMemo(() => {
+    const rawCats = capabilities?.catalogs || {};
+    const codexCat = rawCats.codex;
+    const codexBackend = discoveredBackends.find((b) => b.name === "codex");
     const list: BackendCatalog[] = [
-      { name: "codex", label: "Codex", models: capabilities?.models || [] },
+      {
+        name: "codex",
+        label: codexBackend?.display_name || codexBackend?.displayName || "Codex",
+        available: codexCat?.available ?? capabilities?.codexAppServer?.available ?? true,
+        protocol: codexCat?.protocol || "app-server",
+        acpAvailable: Boolean(codexCat?.acpAvailable || codexBackend?.acpAvailable || codexBackend?.acp_available),
+        models: codexCat?.models?.length ? codexCat.models : capabilities?.models || [],
+        efforts: codexCat?.efforts,
+        defaults: { ...capabilities?.defaults, ...codexCat?.defaults },
+      },
     ];
+    const seen = new Set<string>(["codex"]);
     for (const b of discoveredBackends) {
-      if (!b.name || b.name === "codex") continue;
+      if (!b.name || seen.has(b.name)) continue;
+      seen.add(b.name);
+      const cat = rawCats[b.name];
       list.push({
         name: b.name,
         label: b.display_name || b.displayName || b.name,
-        models: [],
+        available: cat?.available ?? b.available,
+        protocol: cat?.protocol || (b.acpAvailable || b.acp_available ? "acp" : "cli"),
+        acpAvailable: Boolean(cat?.acpAvailable || b.acpAvailable || b.acp_available),
+        models: cat?.models || [],
+        efforts: cat?.efforts || [],
+        defaults: { ...b.defaults, ...cat?.defaults },
+      });
+    }
+    for (const [name, cat] of Object.entries(rawCats)) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      list.push({
+        name,
+        label: name,
+        available: cat.available,
+        protocol: cat.protocol,
+        acpAvailable: cat.acpAvailable,
+        models: cat.models || [],
+        efforts: cat.efforts || [],
+        defaults: cat.defaults,
       });
     }
     return list;
-  }, [capabilities?.models, discoveredBackends]);
+  }, [capabilities?.models, capabilities?.catalogs, capabilities?.defaults, capabilities?.codexAppServer?.available, discoveredBackends]);
 
   const chatPickerValue: ModelPickerValue = useMemo(() => {
     const overrides = selectedThreadId ? threadOverrides.get(selectedThreadId) : undefined;
     const th = selectedThreadDetail;
+    const activeBackend = th?.backend || draftConfig.backend || "codex";
+    const activeCat = chatCatalogs.find((c) => c.name === activeBackend);
     const model = overrides?.model || th?.model || draftConfig.model || "";
-    const choice = capabilities?.models?.find((m) => m.id === model);
+    const choice = activeCat?.models?.find((m) => m.id === model);
     return {
-      backend: th?.backend || "codex",
+      backend: activeBackend,
       model,
-      effort: overrides?.effort || th?.effort || draftConfig.effort || choice?.defaultEffort || "",
+      effort:
+        overrides?.effort !== undefined
+          ? overrides.effort
+          : th?.effort !== undefined
+            ? th.effort
+            : draftConfig.effort || choice?.defaultEffort || "",
       serviceTier: overrides?.serviceTier || th?.serviceTier || draftConfig.serviceTier || "default",
       sandbox: overrides?.sandbox || th?.sandbox || draftConfig.sandbox || "read-only",
       approvalPolicy: overrides?.approvalPolicy || th?.approvalPolicy || draftConfig.approvalPolicy || "on-request",
     };
-  }, [selectedThreadId, threadOverrides, selectedThreadDetail, draftConfig, capabilities?.models]);
+  }, [selectedThreadId, threadOverrides, selectedThreadDetail, draftConfig, chatCatalogs]);
 
   const sandboxes = capabilities?.options?.sandboxes || DEFAULT_SANDBOXES;
   const policies = capabilities?.options?.approvalPolicies || DEFAULT_POLICIES;
@@ -1416,7 +1498,7 @@ export function App() {
             aria-label={tr("tasksShort")}
             aria-hidden={domain !== "runs"}
             inert={domain !== "runs"}
-            className={`grid h-full w-1/2 shrink-0 min-h-0 overflow-hidden ${runsGridCols}`}
+            className={`relative grid h-full w-1/2 shrink-0 min-h-0 overflow-hidden ${runsGridCols}`}
           >
             {isWide && (
               <aside className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface-translucent)] shadow-xs">
@@ -1558,6 +1640,23 @@ export function App() {
                 </aside>
               </div>
             )}
+
+            {/* Floating Bottom-Right Liquid Glass `+` Button to Create a Task with Attachments & Codex Computer Use */}
+            <div className="pointer-events-none absolute right-5 bottom-5 z-30">
+              <div className="pointer-events-auto">
+                <GlassButton
+                  size="md"
+                  material="tinted"
+                  data-testid="tasks-fab-plus"
+                  aria-label={tr("newTaskBtn")}
+                  title={tr("newTaskBtn")}
+                  className="size-10 !px-0 bg-[#007AFF] text-white shadow-lg dark:bg-[#0A84FF]"
+                  onClick={handleOpenNewTask}
+                >
+                  <HugeiconsIcon icon={Add01Icon} />
+                </GlassButton>
+              </div>
+            </div>
           </section>
 
           {/* Slide 2: Chat (Conversations) */}
@@ -1598,6 +1697,7 @@ export function App() {
             >
               <CodexPane
                 capabilities={capabilities}
+                catalogs={chatCatalogs}
                 threads={threads}
                 backends={discoveredBackends}
                 agentFilter={chatAgentFilter}
@@ -1608,6 +1708,7 @@ export function App() {
                 threadOverride={selectedThreadId ? threadOverrides.get(selectedThreadId) : undefined}
                 draftConfig={draftConfig}
                 composerText={composerText}
+                composerAttachments={composerAttachments}
                 submittingTurn={submittingTurn}
                 syncError={syncError}
                 isNarrow={!isWide}
@@ -1620,6 +1721,21 @@ export function App() {
                 onOpenModelPicker={() => setChatModelPickerOpen(true)}
                 onOpenAgentSettings={openAgentSettings}
                 onComposerChange={setComposerText}
+                onAddAttachments={(items) => setComposerAttachments((prev) => [...prev, ...items])}
+                onRemoveAttachment={(idx) =>
+                  setComposerAttachments((prev) => prev.filter((_, i) => i !== idx))
+                }
+                onToggleComputerUse={(enabled) => {
+                  if (selectedThreadId) {
+                    setThreadOverrides((prev) => {
+                      const next = new Map(prev);
+                      next.set(selectedThreadId, { ...(next.get(selectedThreadId) || {}), computerUse: enabled });
+                      return next;
+                    });
+                  } else {
+                    setDraftConfig((prev) => ({ ...prev, computerUse: enabled }));
+                  }
+                }}
                 onSendOrSteer={() => void handleSendOrSteer()}
                 onInterrupt={() => void handleInterrupt()}
                 onApprovalDecision={handleApprovalDecision}
@@ -1672,6 +1788,7 @@ export function App() {
         draftConfig={draftConfig}
         workspacePaths={workspaceUris.map(uriToFsPath).filter(Boolean)}
         capabilities={capabilities}
+        catalogs={chatCatalogs}
         sandboxes={sandboxes}
         policies={policies}
         loadingModels={loadingModels}
@@ -1707,22 +1824,49 @@ export function App() {
         tr={tr}
       />
 
+      {/* New Task Dialog (with Drag-and-Drop, Bottom-Right `+` Attachments & Codex Computer Use) */}
+      <NewTaskDialog
+        open={newTaskModalOpen}
+        onOpenChange={setNewTaskModalOpen}
+        defaultCwd={draftConfig.cwd || uriToFsPath(workspaceUris[0]) || ""}
+        workspacePaths={workspaceUris.map(uriToFsPath).filter(Boolean)}
+        catalogs={chatCatalogs}
+        conversationId={conversationId}
+        loadingModels={loadingModels}
+        onRefreshModels={() => refreshCodexModels({ forceRefresh: true })}
+        onTaskStarted={(runId, detail) => {
+          setSelectedRunId(runId);
+          if (detail) setSelectedRunDetail(detail);
+          setDomain("runs");
+          void pollTick();
+        }}
+        tr={tr}
+      />
+
       {/* Chat Model Config Dialog */}
       <ModelPickerDialog
         open={chatModelPickerOpen}
         onOpenChange={setChatModelPickerOpen}
         role={false}
         value={chatPickerValue}
-        catalogs={chatCatalogs}
+        catalogs={
+          selectedThreadDetail
+            ? chatCatalogs.filter((c) => c.name === (selectedThreadDetail.backend || "codex"))
+            : chatCatalogs
+        }
         sandboxes={sandboxes}
         policies={policies}
         onRefresh={() => refreshCodexModels({ forceRefresh: true })}
         onOpenAgentSettings={openAgentSettings}
-        onApply={({ backend: _b, ...config }) => {
+        onApply={({ backend, ...config }) => {
           if (selectedThreadId) {
-            setThreadOverrides((prev) => new Map(prev).set(selectedThreadId, config));
+            setThreadOverrides((prev) => {
+              const next = new Map(prev);
+              next.set(selectedThreadId, { ...(next.get(selectedThreadId) || {}), ...config });
+              return next;
+            });
           } else {
-            setDraftConfig((prev) => ({ ...prev, ...config }));
+            setDraftConfig((prev) => ({ ...prev, backend, ...config }));
           }
         }}
         tr={tr}

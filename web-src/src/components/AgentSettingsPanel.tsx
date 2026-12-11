@@ -41,6 +41,8 @@ interface AgentFormDraft {
   effort_flag: string;
   sandbox_flag: string;
   default_model: string;
+  acp_binary: string;
+  acp_args_text: string;
   editingExisting: boolean;
 }
 
@@ -55,6 +57,8 @@ const EMPTY_DRAFT: AgentFormDraft = {
   effort_flag: "",
   sandbox_flag: "",
   default_model: "",
+  acp_binary: "",
+  acp_args_text: "",
   editingExisting: false,
 };
 
@@ -70,6 +74,8 @@ function draftFromBackend(b: BackendProfileRecord): AgentFormDraft {
     effort_flag: b.exec?.effort_flag || "",
     sandbox_flag: b.exec?.sandbox_flag || "",
     default_model: b.defaults?.model || "",
+    acp_binary: b.acp?.binary || "",
+    acp_args_text: (b.acp?.args || []).join(" "),
     editingExisting: true,
   };
 }
@@ -120,8 +126,23 @@ export function AgentSettingsPanel({
     }
   }, [load]);
 
-  const applyTemplate = (kind: "claude" | "codex" | "plain") => {
-    if (kind === "claude") {
+  const applyTemplate = (kind: "acp" | "claude" | "codex" | "plain") => {
+    if (kind === "acp") {
+      setDraft((prev) => ({
+        ...prev,
+        name: prev.editingExisting ? prev.name : prev.name || "my-acp-agent",
+        display_name: prev.display_name || "Custom ACP Agent",
+        binary: prev.binary || "my-agent",
+        output_protocol: "jsonl-generic",
+        prompt_mode: "arg",
+        base_args_text: "",
+        model_flag: "--model",
+        effort_flag: "",
+        sandbox_flag: "",
+        acp_binary: "",
+        acp_args_text: "acp",
+      }));
+    } else if (kind === "claude") {
       setDraft((prev) => ({
         ...prev,
         name: prev.editingExisting ? prev.name : prev.name || "claude-custom",
@@ -133,6 +154,8 @@ export function AgentSettingsPanel({
         model_flag: "--model",
         effort_flag: "--effort",
         sandbox_flag: "--permission-mode",
+        acp_binary: "claude-agent-acp",
+        acp_args_text: "",
       }));
     } else if (kind === "codex") {
       setDraft((prev) => ({
@@ -146,6 +169,8 @@ export function AgentSettingsPanel({
         model_flag: "-m",
         effort_flag: "model_reasoning_effort",
         sandbox_flag: "-s",
+        acp_binary: "codex-acp",
+        acp_args_text: "",
       }));
     } else {
       setDraft((prev) => ({
@@ -159,6 +184,8 @@ export function AgentSettingsPanel({
         model_flag: "--model",
         effort_flag: "",
         sandbox_flag: "",
+        acp_binary: "",
+        acp_args_text: "",
       }));
     }
     setFormError("");
@@ -180,6 +207,11 @@ export function AgentSettingsPanel({
       .trim()
       .split(/\s+/)
       .filter(Boolean);
+    const acpArgs = draft.acp_args_text
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    const hasAcpConfig = Boolean(draft.acp_binary.trim() || acpArgs.length > 0);
 
     const payload = {
       saveBackend: {
@@ -194,6 +226,14 @@ export function AgentSettingsPanel({
           ...(draft.effort_flag.trim() ? { effort_flag: draft.effort_flag.trim() } : {}),
           ...(draft.sandbox_flag.trim() ? { sandbox_flag: draft.sandbox_flag.trim() } : {}),
         },
+        ...(hasAcpConfig
+          ? {
+              acp: {
+                ...(draft.acp_binary.trim() ? { binary: draft.acp_binary.trim() } : {}),
+                args: acpArgs,
+              },
+            }
+          : {}),
         defaults: {
           ...(draft.default_model.trim() ? { model: draft.default_model.trim() } : {}),
           timeout_sec: 1800,
@@ -261,7 +301,7 @@ export function AgentSettingsPanel({
   return (
     <div className="flex flex-col gap-3.5" title={data?.userBackendsDir || undefined}>
       {/* Section Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 py-0.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 py-0.5">
         <div className="min-w-0 flex-1">
           <div className="text-[13px] font-semibold text-[var(--lg-fg)]">{tr("agentsTitle")}</div>
           <p className="mt-0.5 mb-0 text-[12px] text-[var(--lg-muted-fg)]">{tr("agentsDesc")}</p>
@@ -300,18 +340,20 @@ export function AgentSettingsPanel({
               <span className="text-[11px] font-medium text-[var(--lg-muted-fg)]">
                 {tr("agentTemplateLabel")}:
               </span>
-              {(["claude", "codex", "plain"] as const).map((tpl) => (
+              {(["acp", "claude", "codex", "plain"] as const).map((tpl) => (
                 <button
                   key={tpl}
                   type="button"
                   onClick={() => applyTemplate(tpl)}
                   className="cursor-pointer rounded-full border border-[var(--lg-border-strong)] bg-[var(--lg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--lg-fg)] transition-colors hover:border-[var(--lg-primary)]/50 hover:text-[var(--lg-primary)]"
                 >
-                  {tpl === "claude"
-                    ? tr("agentTemplateClaude")
-                    : tpl === "codex"
-                      ? tr("agentTemplateCodex")
-                      : tr("agentTemplatePlain")}
+                  {tpl === "acp"
+                    ? tr("agentTemplateAcp")
+                    : tpl === "claude"
+                      ? tr("agentTemplateClaude")
+                      : tpl === "codex"
+                        ? tr("agentTemplateCodex")
+                        : tr("agentTemplatePlain")}
                 </button>
               ))}
               <button
@@ -465,6 +507,31 @@ export function AgentSettingsPanel({
             </label>
           </div>
 
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="flex flex-col gap-1 text-[11.5px] font-medium text-[var(--lg-muted-fg)]">
+              <span>{tr("agentAcpBinaryLabel")}</span>
+              <GlassInput
+                size="sm"
+                disabled={saving}
+                value={draft.acp_binary}
+                onValueChange={(acp_binary) => setDraft((p) => ({ ...p, acp_binary }))}
+                placeholder={tr("agentAcpBinaryPlaceholder")}
+                className="!w-full font-mono"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-[11.5px] font-medium text-[var(--lg-muted-fg)]">
+              <span>{tr("agentAcpArgsLabel")}</span>
+              <GlassInput
+                size="sm"
+                disabled={saving}
+                value={draft.acp_args_text}
+                onValueChange={(acp_args_text) => setDraft((p) => ({ ...p, acp_args_text }))}
+                placeholder={tr("agentAcpArgsPlaceholder")}
+                className="!w-full font-mono"
+              />
+            </label>
+          </div>
+
           <div className="flex items-center justify-between gap-2 pt-1">
             <span className="text-[12px] text-[var(--lg-kind-removed)]">{formError}</span>
             <GlassButton
@@ -522,16 +589,23 @@ export function AgentSettingsPanel({
                     </div>
                   </div>
 
-                  <span
-                    className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
-                      b.available
-                        ? "bg-emerald-500/15 text-[var(--lg-kind-new)]"
-                        : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                    }`}
-                  >
-                    {b.available && <HugeiconsIcon icon={CheckmarkCircle02Icon} className="size-3" />}
-                    {b.available ? tr("agentAvailable") : tr("agentUnavailable")}
-                  </span>
+                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                    {(b.acp_available || b.acpAvailable) && (
+                      <span className="inline-flex items-center rounded-full bg-[var(--lg-primary)]/14 px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--lg-primary)]">
+                        {tr("acpAvailable")}
+                      </span>
+                    )}
+                    <span
+                      className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                        b.available
+                          ? "bg-emerald-500/15 text-[var(--lg-kind-new)]"
+                          : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                      }`}
+                    >
+                      {b.available && <HugeiconsIcon icon={CheckmarkCircle02Icon} className="size-3" />}
+                      {b.available ? tr("agentAvailable") : tr("agentUnavailable")}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="truncate rounded-xl border border-[var(--lg-border)] bg-[var(--lg-code)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--lg-muted-fg)]" title={b.resolved_binary || b.binary}>

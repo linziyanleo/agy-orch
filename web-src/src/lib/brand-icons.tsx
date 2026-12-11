@@ -75,6 +75,20 @@ export function BackendLogo({ backend, className = "size-4 shrink-0" }: { backen
     );
   }
 
+  if (norm === "opencode" || norm.startsWith("opencode-") || norm.startsWith("opencode_")) {
+    return (
+      <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="2" y="2" width="20" height="20" rx="5.5" fill="currentColor" fillOpacity="0.12" />
+        <path
+          d="M7 7h10v10H7V7zm3 3v4h4v-4h-4z"
+          fill="currentColor"
+          fillRule="evenodd"
+          clipRule="evenodd"
+        />
+      </svg>
+    );
+  }
+
   if (norm === "pi" || norm.startsWith("pi-")) {
     return (
       <svg className={className} fill="currentColor" fillRule="evenodd" viewBox="0 0 24 24" aria-hidden="true">

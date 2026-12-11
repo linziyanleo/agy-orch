@@ -509,9 +509,49 @@ export function RunDetailPane({
                       : ev.status === "running"
                         ? "text-amber-600 dark:text-amber-400"
                         : "text-[var(--lg-muted-fg)]";
-                  const hasBody = Boolean(
-                    ev.command || ev.fileChanges?.length || ev.text || ev.mcpCall,
+                  const trimmedText = (ev.text || "").trim();
+                  const hasMeaningfulText = Boolean(
+                    trimmedText && trimmedText !== "思考中…" && trimmedText !== "Thinking…",
                   );
+                  const hasBody = Boolean(
+                    ev.command || ev.fileChanges?.length || hasMeaningfulText || ev.mcpCall,
+                  );
+
+                  const rowHeader = (
+                    <>
+                      <time className="shrink-0 font-mono text-[11px] text-[var(--lg-muted-fg)] tabular-nums">
+                        {ev.timestamp ? new Date(ev.timestamp).toLocaleTimeString(lang) : `#${ev.seq}`}
+                      </time>
+                      <span className={`shrink-0 ${toneCls}`} title={tr(meta.labelKey)}>
+                        <HugeiconsIcon icon={meta.icon} className="size-3.5" />
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-[var(--lg-fg)]">
+                        {formatEventTitle(ev.title, meta.labelKey, tr)}
+                      </span>
+                      {ev.command?.exitCode !== null && ev.command?.exitCode !== undefined && (
+                        <span
+                          className={`rounded-full px-2 py-0.5 font-mono text-[10.5px] font-medium ${
+                            ev.command.exitCode === 0
+                              ? "bg-emerald-500/15 text-[var(--lg-kind-new)]"
+                              : "bg-rose-500/15 text-[var(--lg-kind-removed)]"
+                          }`}
+                        >
+                          {tr("exitCodeBadge", { code: ev.command.exitCode })}
+                        </span>
+                      )}
+                    </>
+                  );
+
+                  if (!hasBody) {
+                    return (
+                      <div
+                        key={ev.seq ?? ev.id ?? idx}
+                        className="exec-block flex items-center gap-2.5 border-b border-[var(--lg-border)] px-3 py-2 text-[12px] last:border-b-0"
+                      >
+                        {rowHeader}
+                      </div>
+                    );
+                  }
 
                   return (
                     <details
@@ -520,64 +560,41 @@ export function RunDetailPane({
                       className="disclose exec-block group border-b border-[var(--lg-border)] last:border-b-0"
                     >
                       <summary className="flex cursor-pointer items-center gap-2.5 px-3 py-2 text-[12px] transition-colors select-none hover:bg-[var(--lg-hover)]">
-                        <time className="shrink-0 font-mono text-[11px] text-[var(--lg-muted-fg)] tabular-nums">
-                          {ev.timestamp ? new Date(ev.timestamp).toLocaleTimeString(lang) : `#${ev.seq}`}
-                        </time>
-                        <span className={`shrink-0 ${toneCls}`} title={tr(meta.labelKey)}>
-                          <HugeiconsIcon icon={meta.icon} className="size-3.5" />
-                        </span>
-                        <span className="min-w-0 flex-1 truncate text-[var(--lg-fg)]">
-                          {formatEventTitle(ev.title, meta.labelKey, tr)}
-                        </span>
-                        {ev.command?.exitCode !== null && ev.command?.exitCode !== undefined && (
-                          <span
-                            className={`rounded-full px-2 py-0.5 font-mono text-[10.5px] font-medium ${
-                              ev.command.exitCode === 0
-                                ? "bg-emerald-500/15 text-[var(--lg-kind-new)]"
-                                : "bg-rose-500/15 text-[var(--lg-kind-removed)]"
-                            }`}
-                          >
-                            {tr("exitCodeBadge", { code: ev.command.exitCode })}
-                          </span>
-                        )}
-                        {hasBody && (
-                          <HugeiconsIcon
-                            icon={ChevronDownIcon}
-                            className="size-3.5 shrink-0 text-[var(--lg-muted-fg)] transition-transform duration-200 group-open:rotate-180"
-                          />
-                        )}
+                        {rowHeader}
+                        <HugeiconsIcon
+                          icon={ChevronDownIcon}
+                          className="size-3.5 shrink-0 text-[var(--lg-muted-fg)] transition-transform duration-200 group-open:rotate-180"
+                        />
                       </summary>
-                      {hasBody && (
-                        <div className="border-t border-[var(--lg-border)] bg-[var(--lg-code)]/70 px-3 py-2.5">
-                          {ev.command ? (
-                            <pre className="m-0 max-h-72 overflow-auto font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words">
-                              {ev.command.cmd}
-                              {ev.command.outputTail ? `\n\n${ev.command.outputTail}` : ""}
-                            </pre>
-                          ) : ev.fileChanges?.length ? (
-                            <div className="flex flex-col gap-1 font-mono text-[11.5px]">
-                              {ev.fileChanges.map((c, ci) => (
-                                <div key={ci} className="flex items-center gap-2">
-                                  <span className="rounded bg-[var(--lg-muted)] px-1.5 py-0.5 text-[10.5px]">
-                                    {c.kind}
-                                  </span>
-                                  <code className="break-all">{c.path}</code>
-                                </div>
-                              ))}
-                            </div>
-                          ) : ev.text ? (
-                            <MarkdownView
-                              source={ev.text}
-                              copyLabel={tr("copyCode")}
-                              copiedLabel={tr("copied")}
-                            />
-                          ) : ev.mcpCall ? (
-                            <pre className="m-0 max-h-72 overflow-auto font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words">
-                              {`${ev.mcpCall.server}/${ev.mcpCall.tool}\n${ev.mcpCall.argsPreview || ""}\n${ev.mcpCall.resultPreview || ""}`}
-                            </pre>
-                          ) : null}
-                        </div>
-                      )}
+                      <div className="border-t border-[var(--lg-border)] bg-[var(--lg-code)]/70 px-3 py-2.5">
+                        {ev.command ? (
+                          <pre className="m-0 max-h-72 overflow-auto font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words">
+                            {ev.command.cmd}
+                            {ev.command.outputTail ? `\n\n${ev.command.outputTail}` : ""}
+                          </pre>
+                        ) : ev.fileChanges?.length ? (
+                          <div className="flex flex-col gap-1 font-mono text-[11.5px]">
+                            {ev.fileChanges.map((c, ci) => (
+                              <div key={ci} className="flex items-center gap-2">
+                                <span className="rounded bg-[var(--lg-muted)] px-1.5 py-0.5 text-[10.5px]">
+                                  {c.kind}
+                                </span>
+                                <code className="break-all">{c.path}</code>
+                              </div>
+                            ))}
+                          </div>
+                        ) : hasMeaningfulText ? (
+                          <MarkdownView
+                            source={ev.text}
+                            copyLabel={tr("copyCode")}
+                            copiedLabel={tr("copied")}
+                          />
+                        ) : ev.mcpCall ? (
+                          <pre className="m-0 max-h-72 overflow-auto font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words">
+                            {`${ev.mcpCall.server}/${ev.mcpCall.tool}\n${ev.mcpCall.argsPreview || ""}\n${ev.mcpCall.resultPreview || ""}`}
+                          </pre>
+                        ) : null}
+                      </div>
                     </details>
                   );
                 })}

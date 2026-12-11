@@ -349,11 +349,15 @@ export function RoleSettingsPanel({
     }
     return profiles.map((p) => {
       const cat = data.catalogs?.[p.name] || (p.name === "codex" ? data : {});
+      const catExt = cat as { efforts?: string[]; protocol?: string; acpAvailable?: boolean; available?: boolean };
       return {
         name: p.name,
         label: p.display_name || p.name,
+        available: catExt.available ?? p.available,
+        protocol: catExt.protocol,
+        acpAvailable: Boolean(catExt.acpAvailable || p.acp_available),
         models: cat.models || [],
-        efforts: (cat as { efforts?: string[] }).efforts || [],
+        efforts: catExt.efforts || [],
         defaults: { ...p.defaults, ...cat.defaults },
       };
     });

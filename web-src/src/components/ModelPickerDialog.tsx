@@ -106,7 +106,7 @@ export function ModelPickerDialog({
   }, [activeCatalog, draft.model, manual]);
 
   const supportedEfforts = useMemo(() => {
-    if (activeModelInfo?.efforts?.length) return activeModelInfo.efforts;
+    if (activeModelInfo && Array.isArray(activeModelInfo.efforts)) return activeModelInfo.efforts;
     return activeCatalog?.efforts || [];
   }, [activeModelInfo, activeCatalog]);
 
@@ -171,9 +171,11 @@ export function ModelPickerDialog({
   const pickModel = (backend: string, modelId: string, custom = false) => {
     const cat = catalogs.find((c) => c.name === backend);
     const mInfo = (cat?.models || []).find((m) => m.id === modelId);
-    const nextEfforts = mInfo?.efforts?.length ? mInfo.efforts : cat?.efforts || [];
+    const nextEfforts = mInfo && Array.isArray(mInfo.efforts) ? mInfo.efforts : cat?.efforts || [];
     let nextEffort = draft.effort;
-    if (draft.backend !== backend || (nextEfforts.length > 0 && !nextEfforts.includes(nextEffort))) {
+    if (nextEfforts.length === 0) {
+      nextEffort = "";
+    } else if (draft.backend !== backend || !nextEfforts.includes(nextEffort)) {
       nextEffort = role ? "" : mInfo?.defaultEffort || nextEfforts[0] || "";
     }
     let nextTier = draft.serviceTier || "default";
@@ -311,6 +313,11 @@ export function ModelPickerDialog({
               >
                 <BackendLogo backend={b.name} className="size-3.5" />
                 <span>{b.label}</span>
+                {b.acpAvailable && (
+                  <span className="rounded bg-current/10 px-1 py-0.2 font-mono text-[9.5px] opacity-80">
+                    {tr("acpBadge")}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -321,11 +328,9 @@ export function ModelPickerDialog({
           {rows.length === 0 ? (
             <div className="flex flex-col items-center gap-2 py-5 text-center">
               <p className="m-0 text-[12.5px] opacity-65">
-                {filter !== null && filter !== "codex" && !role
-                  ? tr("agentChatUnsupportedHint")
-                  : tr(filter === null && !query ? "modelNoFavorites" : "modelNoResults")}
+                {tr(filter === null && !query ? "modelNoFavorites" : "modelNoResults")}
               </p>
-              {filter !== null && filter !== "codex" && !role && onOpenAgentSettings && (
+              {filter !== null && onOpenAgentSettings && (
                 <button
                   type="button"
                   onClick={() => {
@@ -415,6 +420,7 @@ export function ModelPickerDialog({
             <div className="flex min-w-0 flex-col gap-1.5">
               <span className="text-[11.5px] font-medium opacity-70">{tr("fieldEffort")}</span>
               <GlassTabs
+                key={`picker-effort-${draft.backend}-${effortOptions.map((o) => o.value).join(",")}`}
                 aria-label={tr("fieldEffort")}
                 size="sm"
                 value={draft.effort}

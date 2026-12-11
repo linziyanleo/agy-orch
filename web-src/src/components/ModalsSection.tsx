@@ -1,5 +1,5 @@
 import { NewThreadDialog, ShareDialog } from "@/components/Modals";
-import type { CapabilitiesData, ChatDraftConfig, OptionItem, ShareModalState } from "@/types";
+import type { BackendCatalog, CapabilitiesData, ChatDraftConfig, OptionItem, ShareModalState } from "@/types";
 
 export function ModalsSection({
   newThreadModalOpen,
@@ -7,6 +7,7 @@ export function ModalsSection({
   draftConfig,
   workspacePaths,
   capabilities,
+  catalogs,
   sandboxes,
   policies,
   loadingModels,
@@ -28,6 +29,7 @@ export function ModalsSection({
   draftConfig: ChatDraftConfig;
   workspacePaths: string[];
   capabilities: CapabilitiesData | null;
+  catalogs: BackendCatalog[];
   sandboxes: OptionItem[];
   policies: OptionItem[];
   loadingModels: boolean;
@@ -52,6 +54,7 @@ export function ModalsSection({
         draftConfig={draftConfig}
         workspacePaths={workspacePaths}
         capabilities={capabilities}
+        catalogs={catalogs}
         sandboxes={sandboxes}
         policies={policies}
         loadingModels={loadingModels}

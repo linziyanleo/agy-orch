@@ -19,7 +19,7 @@ import {
 import { GlassInput } from "@/components/liquid-glass/glass-input";
 import { BackendLogo } from "@/lib/brand-icons";
 import { formatEffortLabel, formatPolicyLabel, formatSandboxLabel } from "@/lib/formatters";
-import type { CapabilitiesData, ChatDraftConfig, OptionItem, ShareModalState } from "@/types";
+import type { BackendCatalog, CapabilitiesData, ChatDraftConfig, OptionItem, ShareModalState } from "@/types";
 
 export function NewThreadDialog({
   open,
@@ -27,6 +27,7 @@ export function NewThreadDialog({
   draftConfig,
   workspacePaths,
   capabilities,
+  catalogs,
   sandboxes,
   policies,
   loadingModels,
@@ -41,6 +42,7 @@ export function NewThreadDialog({
   draftConfig: ChatDraftConfig;
   workspacePaths: string[];
   capabilities: CapabilitiesData | null;
+  catalogs: BackendCatalog[];
   sandboxes: OptionItem[];
   policies: OptionItem[];
   loadingModels: boolean;
@@ -52,12 +54,48 @@ export function NewThreadDialog({
 }) {
   const [creating, setCreating] = useState(false);
 
-  const models = capabilities?.models || [];
+  const selectedBackend = draftConfig.backend || "codex";
+  const activeCatalog = useMemo(
+    () => catalogs.find((c) => c.name === selectedBackend) || catalogs[0],
+    [catalogs, selectedBackend],
+  );
+  const models = activeCatalog?.models?.length
+    ? activeCatalog.models
+    : selectedBackend === "codex"
+      ? capabilities?.models || []
+      : [];
   const activeModel = useMemo(
-    () => models.find((m) => m.id === draftConfig.model) || models[0],
+    () => models.find((m) => m.id === draftConfig.model) || models.find((m) => m.isDefault) || models[0],
     [models, draftConfig.model],
   );
-  const efforts = activeModel?.efforts?.length ? activeModel.efforts : ["low", "medium", "high", "xhigh"];
+  const efforts = useMemo(() => {
+    if (activeModel && Array.isArray(activeModel.efforts)) return activeModel.efforts;
+    if (activeCatalog?.efforts?.length) return activeCatalog.efforts;
+    return selectedBackend === "codex" ? ["low", "medium", "high", "xhigh"] : [];
+  }, [activeModel, activeCatalog, selectedBackend]);
+
+  const handleSwitchAgent = (nextBackend: string) => {
+    const cat = catalogs.find((c) => c.name === nextBackend);
+    const nextModels = cat?.models || [];
+    const chosenModel =
+      (cat?.defaults?.model && nextModels.find((m) => m.id === cat.defaults?.model)) ||
+      nextModels.find((m) => m.isDefault) ||
+      nextModels[0];
+    const nextEfforts = chosenModel?.efforts || cat?.efforts || [];
+    const nextEffort =
+      nextEfforts.length > 0
+        ? (cat?.defaults?.effort && nextEfforts.includes(cat.defaults.effort) && cat.defaults.effort) ||
+          (chosenModel?.defaultEffort && nextEfforts.includes(chosenModel.defaultEffort) && chosenModel.defaultEffort) ||
+          nextEfforts[0]
+        : "";
+    onUpdateDraft({
+      backend: nextBackend,
+      protocol: nextBackend === "codex" ? "app-server" : "acp",
+      computerUse: nextBackend === "codex" ? draftConfig.computerUse : false,
+      model: chosenModel?.id || cat?.defaults?.model || "",
+      effort: nextEffort,
+    });
+  };
 
   const accessLabel = (item: OptionItem) => {
     const sb = formatSandboxLabel(item.id, tr);
@@ -95,22 +133,30 @@ export function NewThreadDialog({
             )}
           </label>
 
-          {/* Git Worktree Isolation (WebGL2 Liquid Glass Checkbox) */}
-          <div className="min-w-0 py-0.5">
+          {/* Git Worktree Isolation + Codex Computer Use */}
+          <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5 py-0.5">
             <Checkbox
               size="sm"
               label={tr("useWorktreeLabel")}
               checked={draftConfig.useWorktree}
               onChange={(useWorktree) => onUpdateDraft({ useWorktree })}
             />
+            {selectedBackend === "codex" && (
+              <Checkbox
+                size="sm"
+                label={tr("computerUseToggle")}
+                checked={Boolean(draftConfig.computerUse)}
+                onChange={(computerUse) => onUpdateDraft({ computerUse })}
+              />
+            )}
           </div>
 
-          {/* Inline Model Selector */}
+          {/* Inline Multi-Agent & Model Selector */}
           <div className="flex min-w-0 flex-col gap-2.5 overflow-hidden rounded-2xl border border-current/12 bg-current/[0.03] p-3">
             <div className="flex min-w-0 items-center justify-between gap-2">
               <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-semibold">
-                <BackendLogo backend="codex" className="size-4 shrink-0" />
-                <span className="truncate">{tr("labelModel")}</span>
+                <BackendLogo backend={selectedBackend} className="size-4 shrink-0" />
+                <span className="truncate">{tr("selectAgentLabel")} & {tr("labelModel")}</span>
               </span>
               <div className="flex shrink-0 items-center gap-1.5">
                 {onOpenAgentSettings && (
@@ -138,6 +184,56 @@ export function NewThreadDialog({
               </div>
             </div>
 
+            {/* Agent Selector Pills */}
+            {catalogs.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={tr("selectAgentLabel")}>
+                {catalogs.map((cat) => {
+                  const active = cat.name === selectedBackend;
+                  const canChat = cat.name === "codex" || Boolean(cat.acpAvailable);
+                  return (
+                    <button
+                      key={cat.name}
+                      type="button"
+                      data-agent-pill={cat.name}
+                      aria-pressed={active}
+                      onClick={() => handleSwitchAgent(cat.name)}
+                      className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors ${
+                        active
+                          ? "border-[var(--lg-primary)]/55 bg-[var(--lg-primary)]/16 text-[var(--lg-primary)]"
+                          : "border-current/12 bg-current/[0.04] text-[var(--lg-muted-fg)] hover:text-[var(--lg-fg)]"
+                      } ${!canChat ? "opacity-60" : ""}`}
+                    >
+                      <BackendLogo backend={cat.name} className="size-3.5 shrink-0" />
+                      <span>{cat.label}</span>
+                      {cat.acpAvailable && (
+                        <span className="rounded bg-current/10 px-1 py-0.2 font-mono text-[9.5px] opacity-80">
+                          {tr("acpBadge")}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Codex Protocol Switch (when codex-acp is also available) */}
+            {selectedBackend === "codex" && activeCatalog?.acpAvailable && (
+              <div className="flex min-w-0 items-center justify-between gap-2 pt-0.5">
+                <span className="shrink-0 text-[11.5px] font-medium opacity-70">{tr("protocolLabel")}</span>
+                <GlassTabs
+                  aria-label={tr("protocolLabel")}
+                  size="sm"
+                  value={draftConfig.protocol === "acp" ? "acp" : "app-server"}
+                  onValueChange={(v) => onUpdateDraft({ protocol: v as "acp" | "app-server" })}
+                  options={[
+                    { value: "app-server" as const, label: tr("protocolAppServer") },
+                    { value: "acp" as const, label: tr("protocolAcp") },
+                  ]}
+                  className="shrink-0 [&>[role=radio]]:!px-2.5 [&>[role=radio]]:!text-[11px]"
+                />
+              </div>
+            )}
+
             {models.length > 0 ? (
               <div className="flex max-h-32 min-w-0 flex-col gap-1 overflow-x-hidden overflow-y-auto">
                 {models.map((m) => {
@@ -147,10 +243,13 @@ export function NewThreadDialog({
                       key={m.id}
                       type="button"
                       onClick={() => {
-                        const nextEfforts = m.efforts?.length ? m.efforts : efforts;
-                        const nextEffort = nextEfforts.includes(draftConfig.effort)
-                          ? draftConfig.effort
-                          : m.defaultEffort || nextEfforts[0] || "";
+                        const nextEfforts = Array.isArray(m.efforts) ? m.efforts : efforts;
+                        const nextEffort =
+                          nextEfforts.length === 0
+                            ? ""
+                            : nextEfforts.includes(draftConfig.effort)
+                              ? draftConfig.effort
+                              : m.defaultEffort || nextEfforts[0] || "";
                         onUpdateDraft({ model: m.id, effort: nextEffort });
                       }}
                       className={`flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] transition-colors ${
@@ -170,17 +269,20 @@ export function NewThreadDialog({
             )}
 
             {/* Effort */}
-            <div className="flex min-w-0 flex-col gap-1 pt-0.5">
-              <span className="text-[11.5px] font-medium opacity-70">{tr("labelEffort")}</span>
-              <GlassTabs
-                aria-label={tr("labelEffort")}
-                size="sm"
-                value={draftConfig.effort || efforts[0]}
-                onValueChange={(effort) => onUpdateDraft({ effort })}
-                options={efforts.map((id) => ({ value: id, label: formatEffortLabel(id, tr) }))}
-                className="w-full min-w-0 !gap-0.5 [&>[role=radio]]:min-w-0 [&>[role=radio]]:flex-1 [&>[role=radio]]:!px-1 [&>[role=radio]]:!text-[11px]"
-              />
-            </div>
+            {efforts.length > 0 && (
+              <div className="flex min-w-0 flex-col gap-1 pt-0.5">
+                <span className="text-[11.5px] font-medium opacity-70">{tr("labelEffort")}</span>
+                <GlassTabs
+                  key={`effort-${selectedBackend}-${efforts.join(",")}`}
+                  aria-label={tr("labelEffort")}
+                  size="sm"
+                  value={draftConfig.effort || efforts[0]}
+                  onValueChange={(effort) => onUpdateDraft({ effort })}
+                  options={efforts.map((id) => ({ value: id, label: formatEffortLabel(id, tr) }))}
+                  className="w-full min-w-0 !gap-0.5 [&>[role=radio]]:min-w-0 [&>[role=radio]]:flex-1 [&>[role=radio]]:!px-1 [&>[role=radio]]:!text-[11px]"
+                />
+              </div>
+            )}
 
             {/* Sandbox */}
             <div className="flex min-w-0 flex-col gap-1 pt-0.5">

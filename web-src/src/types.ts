@@ -50,6 +50,16 @@ export interface OptionItem {
   label?: string;
 }
 
+export interface AttachmentItem {
+  id: string;
+  name: string;
+  path: string;
+  kind: "image" | "file";
+  mimeType?: string;
+  size?: number;
+  url?: string;
+}
+
 export interface CapabilitiesData {
   uiLang?: string;
   sidecarVersion?: string;
@@ -69,14 +79,31 @@ export interface CapabilitiesData {
     sandbox?: string;
     approvalPolicy?: string;
     serviceTier?: string;
+    computerUseConfigured?: boolean;
   };
   options?: {
     sandboxes?: OptionItem[];
     approvalPolicies?: OptionItem[];
   };
   backends?: BackendProfileRecord[];
+  catalogs?: Record<
+    string,
+    {
+      available?: boolean;
+      protocol?: string;
+      acpAvailable?: boolean;
+      acpBinaryPath?: string | null;
+      models?: ModelInfo[];
+      efforts?: string[];
+      defaults?: { model?: string; effort?: string; mode?: string; serviceTier?: string };
+      modes?: Array<{ id: string; name?: string; description?: string }>;
+      error?: string | null;
+    }
+  >;
   computerUse?: {
     enabled?: boolean;
+    supported?: boolean;
+    configuredInCodex?: boolean;
   };
 }
 
@@ -89,6 +116,16 @@ export interface BackendProfileRecord {
   resolved_binary?: string | null;
   available?: boolean;
   canResume?: boolean;
+  acp?: {
+    binary?: string;
+    args?: string[];
+    fallback_binaries?: string[];
+  } | null;
+  acp_available?: boolean;
+  acpAvailable?: boolean;
+  acp_binary?: string | null;
+  supportsComputerUse?: boolean;
+  supportsImage?: boolean;
   source?: "bundled" | "user";
   profile_path?: string;
   output_protocol?: string;
@@ -298,6 +335,7 @@ export interface CodexTurn {
   status?: string;
   isSteer?: boolean;
   userText?: string;
+  attachments?: AttachmentItem[];
   durationMs?: number;
   blocks?: CodexTurnBlock[];
 }
@@ -305,6 +343,8 @@ export interface CodexTurn {
 export interface CodexThreadSummary {
   threadId: string;
   backend?: string;
+  protocol?: string;
+  computerUse?: boolean;
   archived?: boolean;
   archivedAt?: string | null;
   title: string;
@@ -366,8 +406,11 @@ export interface ShareModalState {
 }
 
 export interface ChatDraftConfig {
+  backend: string;
+  protocol?: "auto" | "acp" | "app-server";
   cwd: string;
   useWorktree: boolean;
+  computerUse: boolean;
   model: string;
   effort: string;
   sandbox: string;
@@ -382,11 +425,15 @@ export interface ModelPickerValue {
   serviceTier?: string;
   sandbox?: string;
   approvalPolicy?: string;
+  computerUse?: boolean;
 }
 
 export interface BackendCatalog {
   name: string;
   label: string;
+  available?: boolean;
+  protocol?: string;
+  acpAvailable?: boolean;
   models: ModelInfo[];
   efforts?: string[];
   defaults?: {
@@ -423,6 +470,8 @@ export interface RolesApiResponse {
   backends?: Array<{
     name: string;
     display_name?: string;
+    available?: boolean;
+    acp_available?: boolean;
     defaults?: { model?: string; effort?: string };
   }>;
   models?: ModelInfo[];
@@ -431,6 +480,8 @@ export interface RolesApiResponse {
     string,
     {
       available?: boolean;
+      protocol?: string;
+      acpAvailable?: boolean;
       models?: ModelInfo[];
       efforts?: string[];
       defaults?: { model?: string; effort?: string };

@@ -6,6 +6,7 @@ import {
   ArrowRight02Icon,
   ArrowUp02Icon,
   ChevronDownIcon,
+  ComputerIcon,
   CpuIcon,
   Folder01Icon,
   RotateClockwiseIcon,
@@ -15,10 +16,16 @@ import {
   StopIcon,
 } from "@hugeicons/core-free-icons";
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  AttachmentStrip,
+  AttachPlusMenu,
+  uploadFilesToAttachments,
+} from "@/components/AttachPlusMenu";
 import { GlassFilterDropdown } from "@/components/GlassFilterDropdown";
 import { GlassLoading } from "@/components/GlassLoading";
 import { GlassButton, GlassTabs } from "@/components/liquid-glass";
 import { GlassInput } from "@/components/liquid-glass/glass-input";
+import { toast } from "@/components/liquid-glass/glass-toast";
 import { SwipeArchiveCard } from "@/components/SwipeArchiveCard";
 import { openFileInHost, shortPath } from "@/lib/api";
 import { BackendLogo } from "@/lib/brand-icons";
@@ -32,6 +39,8 @@ import { formatRelativeTime } from "@/lib/i18n";
 import { DiffView, MarkdownView } from "@/lib/markdown";
 import type {
   ArchiveFilter,
+  AttachmentItem,
+  BackendCatalog,
   BackendProfileRecord,
   CapabilitiesData,
   ChatDraftConfig,
@@ -258,9 +267,16 @@ export function CodexSidebar({
                       <BackendLogo backend={threadBackend} className="size-3" />
                       {threadBackend}
                     </span>
-                    <span className="rounded-md bg-[var(--lg-muted)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--lg-muted-fg)]">
-                      {th.model}
-                    </span>
+                    {th.protocol === "acp" && (
+                      <span className="rounded-md bg-[var(--lg-primary)]/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--lg-primary)]">
+                        {tr("acpBadge")}
+                      </span>
+                    )}
+                    {th.model && (
+                      <span className="rounded-md bg-[var(--lg-muted)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--lg-muted-fg)]">
+                        {th.model}
+                      </span>
+                    )}
                     <span
                       title={th.sandbox}
                       className="rounded-md bg-[var(--lg-muted)] px-1.5 py-0.5 text-[10.5px] text-[var(--lg-muted-fg)]"
@@ -290,6 +306,7 @@ export function CodexSidebar({
 
 export interface CodexPaneProps {
   capabilities: CapabilitiesData | null;
+  catalogs: BackendCatalog[];
   threads: CodexThreadSummary[];
   backends: BackendProfileRecord[];
   agentFilter: string;
@@ -300,6 +317,7 @@ export interface CodexPaneProps {
   threadOverride: Partial<ChatDraftConfig> | undefined;
   draftConfig: ChatDraftConfig;
   composerText: string;
+  composerAttachments: AttachmentItem[];
   submittingTurn: boolean;
   syncError: string;
   isNarrow: boolean;
@@ -312,6 +330,9 @@ export interface CodexPaneProps {
   onOpenModelPicker: () => void;
   onOpenAgentSettings: () => void;
   onComposerChange: (text: string) => void;
+  onAddAttachments: (items: AttachmentItem[]) => void;
+  onRemoveAttachment: (index: number) => void;
+  onToggleComputerUse: (enabled: boolean) => void;
   onSendOrSteer: () => void;
   onInterrupt: () => void;
   onApprovalDecision: (threadId: string, approvalId: string, decision: string, extra?: Record<string, unknown>) => Promise<void>;
@@ -323,6 +344,7 @@ export interface CodexPaneProps {
 
 export function CodexPane({
   capabilities,
+  catalogs,
   threads,
   backends,
   agentFilter,
@@ -333,6 +355,7 @@ export function CodexPane({
   threadOverride,
   draftConfig,
   composerText,
+  composerAttachments,
   submittingTurn,
   syncError,
   isNarrow,
@@ -345,6 +368,9 @@ export function CodexPane({
   onOpenModelPicker,
   onOpenAgentSettings,
   onComposerChange,
+  onAddAttachments,
+  onRemoveAttachment,
+  onToggleComputerUse,
   onSendOrSteer,
   onInterrupt,
   onApprovalDecision,
@@ -357,6 +383,7 @@ export function CodexPane({
   const [denyDraftId, setDenyDraftId] = useState<string | null>(null);
   const [denyReasonText, setDenyReasonText] = useState("");
   const [userInputDrafts, setUserInputDrafts] = useState<Map<string, string>>(() => new Map());
+  const [dragActive, setDragActive] = useState(false);
 
   const filteredThreads = useMemo(
     () =>
@@ -373,13 +400,18 @@ export function CodexPane({
 
   const th = selectedThreadDetail ? { ...selectedThreadDetail, ...threadOverride } : null;
   const cap = capabilities?.codexAppServer;
+  const anyChatAgentAvailable = Boolean(
+    cap?.available ||
+      backends.some((b) => b.acp_available || b.acpAvailable) ||
+      catalogs.some((c) => c.acpAvailable),
+  );
 
   useEffect(() => {
     setDenyDraftId(null);
     setDenyReasonText("");
   }, [selectedThreadId]);
 
-  if (cap && !cap.available) {
+  if (cap && !anyChatAgentAvailable && threads.length === 0) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3.5 p-8 text-center">
         <span className="grid size-12 place-items-center rounded-2xl border border-[var(--lg-border-strong)] bg-[var(--lg-surface)] text-[var(--lg-muted-fg)]">
@@ -403,13 +435,21 @@ export function CodexPane({
     );
   }
 
+  const activeBackend = th?.backend || draftConfig.backend || "codex";
   const activeModel = th?.model || draftConfig.model || tr("optionDefault");
-  const activeEffort = th?.effort || draftConfig.effort || "";
+  const activeEffort = th?.effort !== undefined ? th.effort : draftConfig.effort || "";
   const activeSandbox = th?.sandbox || draftConfig.sandbox || "read-only";
   const activePolicy = th?.approvalPolicy || draftConfig.approvalPolicy || "on-request";
+  const activeComputerUse = Boolean(
+    activeBackend === "codex" && (th?.computerUse ?? draftConfig.computerUse ?? capabilities?.computerUse?.enabled),
+  );
   const isStreaming = th?.status === "running" || th?.status === "waiting_approval";
+  const canSend = Boolean(composerText.trim() || composerAttachments.length > 0) && !submittingTurn;
 
+  const activeCatalog = catalogs.find((c) => c.name === activeBackend);
   const modelDisplayName =
+    activeCatalog?.models?.find((m) => m.id === activeModel)?.label ||
+    activeCatalog?.models?.find((m) => m.id === activeModel)?.displayName ||
     capabilities?.models?.find((m) => m.id === activeModel)?.label ||
     capabilities?.models?.find((m) => m.id === activeModel)?.displayName ||
     activeModel;
@@ -554,9 +594,15 @@ export function CodexPane({
               {formatSandboxLabel(activeSandbox, tr)} · {formatPolicyLabel(activePolicy, tr)}
             </span>
           </span>
-          {capabilities?.computerUse?.enabled && (
-            <span className="rounded-full bg-[var(--lg-primary)]/12 px-2 py-0.5 text-[10.5px] font-medium text-[var(--lg-primary)]">
-              {tr("labelComputerUse")} · {tr("enabled")}
+          {th?.protocol === "acp" && (
+            <span className="rounded-full bg-[var(--lg-primary)]/12 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--lg-primary)]">
+              {tr("acpBadge")}
+            </span>
+          )}
+          {activeComputerUse && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-primary)]/12 px-2 py-0.5 text-[10.5px] font-medium text-[var(--lg-primary)]">
+              <HugeiconsIcon icon={ComputerIcon} className="size-3" />
+              {tr("labelComputerUse")}
             </span>
           )}
         </div>
@@ -564,16 +610,20 @@ export function CodexPane({
         <GlassButton
           size="sm"
           material="tinted"
+          data-testid="chat-model-picker-btn"
           onClick={onOpenModelPicker}
           disabled={Boolean(selectedThreadId && !selectedThreadDetail)}
           icon={<HugeiconsIcon icon={ChevronDownIcon} />}
           className="max-w-full bg-[#eceef2] text-neutral-900 dark:bg-[#23272e] dark:text-neutral-100"
         >
           <span className="inline-flex min-w-0 items-center gap-1.5">
-            <BackendLogo backend={th?.backend || "codex"} className="size-3.5 shrink-0" />
+            <BackendLogo backend={activeBackend} className="size-3.5 shrink-0" />
             <span className="truncate font-semibold">{modelDisplayName}</span>
             {activeEffort && (
-              <span className="border-l border-current/20 pl-1.5 text-[11px] font-normal opacity-75">
+              <span
+                data-testid="chat-active-effort"
+                className="border-l border-current/20 pl-1.5 text-[11px] font-normal opacity-75"
+              >
                 {formatEffortLabel(activeEffort, tr)}
               </span>
             )}
@@ -694,16 +744,19 @@ export function CodexPane({
               return (
                 <div
                   key={turn.turnId}
-                  className="max-w-[86%] self-end rounded-2xl rounded-br-md border border-[var(--lg-primary)]/28 bg-[var(--lg-primary)]/10 px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words text-[var(--lg-fg)]"
+                  className="flex max-w-[86%] flex-col gap-2 self-end rounded-2xl rounded-br-md border border-[var(--lg-primary)]/28 bg-[var(--lg-primary)]/10 px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words text-[var(--lg-fg)]"
                 >
                   {turn.isSteer && (
-                    <div className="mb-1">
+                    <div>
                       <span className="rounded-full bg-[var(--lg-primary)]/18 px-2 py-0.5 text-[10.5px] font-semibold text-[var(--lg-primary)]">
                         {tr("steerBadge")}
                       </span>
                     </div>
                   )}
-                  {turn.userText || ""}
+                  {turn.attachments && turn.attachments.length > 0 && (
+                    <AttachmentStrip attachments={turn.attachments} readonly />
+                  )}
+                  {turn.userText ? <div>{turn.userText}</div> : null}
                 </div>
               );
             }
@@ -712,28 +765,55 @@ export function CodexPane({
               <div key={turn.turnId} className="flex flex-col gap-2.5">
                 {(turn.blocks || []).map((b, bi) => {
                   if (b.kind === "reasoning") {
+                    const rawDetail = (b.fullText || "").trim();
+                    const summaryText = (b.summary || "").trim();
+                    const hasDetail = Boolean(
+                      rawDetail &&
+                        rawDetail !== "思考中…" &&
+                        rawDetail !== "Thinking…" &&
+                        rawDetail !== summaryText,
+                    );
+                    const reasoningHeader = (
+                      <>
+                        <span className="rounded-md bg-[var(--lg-muted)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--lg-muted-fg)]">
+                          {tr("reasoningLabel")}
+                        </span>
+                        <span
+                          className={`min-w-0 flex-1 truncate ${
+                            b.status === "streaming" ? "shimmer-text" : "text-[var(--lg-muted-fg)]"
+                          }`}
+                        >
+                          {summaryText || tr("thinking")}
+                        </span>
+                        {b.durationMs ? (
+                          <span className="font-mono text-[10.5px] text-[var(--lg-muted-fg)]">
+                            {(b.durationMs / 1000).toFixed(1)}s
+                          </span>
+                        ) : null}
+                      </>
+                    );
+
+                    if (!hasDetail) {
+                      return (
+                        <div
+                          key={bi}
+                          data-testid="reasoning-non-expandable"
+                          className="exec-block flex items-center gap-2 rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface)] px-3 py-2 text-[12px]"
+                        >
+                          {reasoningHeader}
+                        </div>
+                      );
+                    }
+
                     return (
                       <details
                         key={bi}
+                        data-testid="reasoning-expandable"
                         open={b.status === "streaming"}
                         className="disclose exec-block group overflow-hidden rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface)]"
                       >
                         <summary className="flex cursor-pointer items-center gap-2 px-3 py-2 text-[12px] select-none hover:bg-[var(--lg-hover)]">
-                          <span className="rounded-md bg-[var(--lg-muted)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--lg-muted-fg)]">
-                            {tr("reasoningLabel")}
-                          </span>
-                          <span
-                            className={`min-w-0 flex-1 truncate ${
-                              b.status === "streaming" ? "shimmer-text" : "text-[var(--lg-muted-fg)]"
-                            }`}
-                          >
-                            {b.summary || tr("thinking")}
-                          </span>
-                          {b.durationMs ? (
-                            <span className="font-mono text-[10.5px] text-[var(--lg-muted-fg)]">
-                              {(b.durationMs / 1000).toFixed(1)}s
-                            </span>
-                          ) : null}
+                          {reasoningHeader}
                           <HugeiconsIcon
                             icon={ChevronDownIcon}
                             className="size-3.5 text-[var(--lg-muted-fg)] transition-transform duration-200 group-open:rotate-180"
@@ -741,7 +821,7 @@ export function CodexPane({
                         </summary>
                         <div className="border-t border-[var(--lg-border)] bg-[var(--lg-code)] p-3">
                           <pre className="m-0 max-h-72 overflow-auto font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words">
-                            {b.fullText || ""}
+                            {rawDetail}
                           </pre>
                         </div>
                       </details>
@@ -811,6 +891,19 @@ export function CodexPane({
                     );
                   }
                   if (b.kind === "mcp_tool") {
+                    const toolDetail = (b.summary || "").trim();
+                    if (!toolDetail) {
+                      return (
+                        <div
+                          key={bi}
+                          className="exec-block flex items-center gap-2 rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface)] px-3 py-2 text-[12px]"
+                        >
+                          <span className="rounded bg-[var(--lg-muted)] px-1.5 py-0.5 font-mono text-[10.5px]">
+                            {b.server}/{b.tool}
+                          </span>
+                        </div>
+                      );
+                    }
                     return (
                       <details
                         key={bi}
@@ -821,12 +914,16 @@ export function CodexPane({
                             {b.server}/{b.tool}
                           </span>
                           <span className="min-w-0 flex-1 truncate text-[var(--lg-muted-fg)]">
-                            {b.summary || ""}
+                            {toolDetail}
                           </span>
+                          <HugeiconsIcon
+                            icon={ChevronDownIcon}
+                            className="size-3.5 text-[var(--lg-muted-fg)] transition-transform duration-200 group-open:rotate-180"
+                          />
                         </summary>
                         <div className="border-t border-[var(--lg-border)] bg-[var(--lg-code)] p-3">
                           <pre className="m-0 max-h-72 overflow-auto font-mono text-[11.5px] whitespace-pre-wrap break-words">
-                            {b.summary || ""}
+                            {toolDetail}
                           </pre>
                         </div>
                       </details>
@@ -897,20 +994,65 @@ export function CodexPane({
         </div>
       </div>
 
-      {/* Composer (generous padding so GlassButton hover never clips against main border) */}
+      {/* Composer with Drag-and-Drop, Paste & Bottom-Right `+` Attachment/Computer Use Menu */}
       <div className="shrink-0 border-t border-[var(--lg-border)] px-4 py-3">
         <div
-          className={`mx-auto flex max-w-[820px] flex-col gap-2 rounded-2xl border bg-[var(--lg-surface)] px-4 py-3 transition-colors ${
-            isStreaming
-              ? "border-[var(--lg-primary)]/55 ring-2 ring-[var(--lg-primary)]/12"
-              : "border-[var(--lg-border-strong)] focus-within:border-[var(--lg-primary)] focus-within:ring-2 focus-within:ring-[var(--lg-primary)]/15"
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragActive(true);
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragActive(false);
+          }}
+          onDrop={async (e) => {
+            e.preventDefault();
+            setDragActive(false);
+            if (e.dataTransfer?.files?.length) {
+              try {
+                const items = await uploadFilesToAttachments(e.dataTransfer.files);
+                if (items.length > 0) onAddAttachments(items);
+              } catch (err) {
+                toast.error((err as Error).message);
+              }
+            }
+          }}
+          className={`relative mx-auto flex max-w-[820px] flex-col gap-2 rounded-2xl border bg-[var(--lg-surface)] px-4 py-3 transition-colors ${
+            dragActive
+              ? "border-[var(--lg-primary)] ring-2 ring-[var(--lg-primary)]/20"
+              : isStreaming
+                ? "border-[var(--lg-primary)]/55 ring-2 ring-[var(--lg-primary)]/12"
+                : "border-[var(--lg-border-strong)] focus-within:border-[var(--lg-primary)] focus-within:ring-2 focus-within:ring-[var(--lg-primary)]/15"
           }`}
         >
+          {dragActive && (
+            <div className="pointer-events-none absolute inset-0 z-20 grid place-items-center rounded-2xl bg-[var(--lg-primary)]/12 text-[12.5px] font-semibold text-[var(--lg-primary)] backdrop-blur-xs">
+              {tr("attachDropOverlay")}
+            </div>
+          )}
+
+          <AttachmentStrip
+            attachments={composerAttachments}
+            removeLabel={tr("attachRemove")}
+            onRemove={onRemoveAttachment}
+          />
+
           <textarea
             id="composer-input"
             rows={2}
             value={composerText}
             onChange={(e) => onComposerChange(e.target.value)}
+            onPaste={async (e) => {
+              const files = e.clipboardData?.files;
+              if (files && files.length > 0) {
+                e.preventDefault();
+                try {
+                  const items = await uploadFilesToAttachments(files);
+                  if (items.length > 0) onAddAttachments(items);
+                } catch (err) {
+                  toast.error((err as Error).message);
+                }
+              }
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
@@ -921,10 +1063,32 @@ export function CodexPane({
             className="max-h-36 min-h-[38px] w-full resize-none border-0 bg-transparent text-[13px] leading-relaxed text-[var(--lg-fg)] outline-none placeholder:text-[var(--lg-muted-fg)]"
           />
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11.5px] text-[var(--lg-muted-fg)]">
-              {composerText ? tr("draftStored") : tr("draftHint")}
-            </span>
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              {activeComputerUse && (
+                <button
+                  type="button"
+                  onClick={() => onToggleComputerUse(false)}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--lg-primary)]/14 px-2 py-0.5 text-[11px] font-semibold text-[var(--lg-primary)] transition-colors hover:bg-[var(--lg-primary)]/22"
+                >
+                  <HugeiconsIcon icon={ComputerIcon} className="size-3.5" />
+                  <span>{tr("computerUseToggle")}</span>
+                </button>
+              )}
+              <span className="truncate text-[11.5px] text-[var(--lg-muted-fg)]">
+                {composerText ? tr("draftStored") : tr("draftHint")}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <AttachPlusMenu
+                cwd={th?.cwd || draftConfig.cwd}
+                disabled={submittingTurn}
+                showComputerUse={activeBackend === "codex"}
+                computerUse={activeComputerUse}
+                attachmentsCount={composerAttachments.length}
+                onAddAttachments={onAddAttachments}
+                onToggleComputerUse={onToggleComputerUse}
+                tr={tr}
+              />
               {isStreaming ? (
                 <>
                   <GlassButton
@@ -937,17 +1101,19 @@ export function CodexPane({
                   >
                     {tr("btnStop")}
                   </GlassButton>
-                  <GlassButton
-                    size="sm"
-                    material="tinted"
-                    className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
-                    disabled={!composerText.trim() || submittingTurn}
-                    icon={<HugeiconsIcon icon={ArrowRight02Icon} />}
-                    iconPosition="start"
-                    onClick={onSendOrSteer}
-                  >
-                    {tr("btnSteer")}
-                  </GlassButton>
+                  {th?.protocol !== "acp" && (
+                    <GlassButton
+                      size="sm"
+                      material="tinted"
+                      className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
+                      disabled={!canSend}
+                      icon={<HugeiconsIcon icon={ArrowRight02Icon} />}
+                      iconPosition="start"
+                      onClick={onSendOrSteer}
+                    >
+                      {tr("btnSteer")}
+                    </GlassButton>
+                  )}
                 </>
               ) : (
                 <GlassButton
@@ -956,7 +1122,7 @@ export function CodexPane({
                   aria-label={tr("btnSend")}
                   title={tr("btnSend")}
                   className="w-8 bg-[#007AFF] !px-0 text-white dark:bg-[#0A84FF]"
-                  disabled={!composerText.trim() || submittingTurn}
+                  disabled={!canSend}
                   onClick={onSendOrSteer}
                 >
                   <HugeiconsIcon icon={ArrowUp02Icon} />
