@@ -10,6 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 
 import { discoverBackends } from "../../skills/agy-orch/scripts/runtime/config.ts";
+import { reportSources } from "../../skills/agy-orch/scripts/runtime/report-sources.ts";
 import { resolveAcpLaunch } from "./acp-client.mjs";
 import { ArchiveStore } from "./archive-store.mjs";
 import {
@@ -325,12 +326,14 @@ export class RunStore {
     if (this.#lastProjectLookup?.key === key && this.#lastProjectLookup.expires > Date.now()) {
       return this.#lastProjectLookup.context;
     }
-    const context = { projectId: "", conversations: new Set() };
+    const context = { projectId: "", workspaceRoots: [], conversations: new Set() };
     let db;
     try {
       db = new DatabaseSync(path.join(dataDir, "conversation_summaries.db"), { readOnly: true });
       if (conversationId) {
-        context.projectId = db.prepare("SELECT project_id FROM conversation_summaries WHERE conversation_id = ?").get(conversationId)?.project_id || "";
+        const row = db.prepare("SELECT project_id, workspace_uris FROM conversation_summaries WHERE conversation_id = ?").get(conversationId);
+        context.projectId = row?.project_id || "";
+        if (row?.workspace_uris) context.workspaceRoots = normalizeWorkspaceUris(JSON.parse(row.workspace_uris));
       } else {
         const rows = db.prepare(`
           SELECT conversation_id FROM conversation_summaries
@@ -618,10 +621,11 @@ export class RunStore {
       run.execution_status === "running"
         ? inspectRunActivity(run.raw_events_path)
         : null;
-    const canTakeover =
+    const resumableSession =
       run.backend === "codex" &&
       Boolean(run.backend_session_id) &&
       run.execution_status !== "running";
+    const missingDirectory = resumableSession && !fs.statSync(run.effective_cwd, { throwIfNoEntry: false })?.isDirectory();
     const linkedThreadId = linkedThreadsByRunId?.get(run.run_id) ?? null;
     const archivedAt = this.#archiveStore.getRunArchivedAt(run.run_id);
 
@@ -651,7 +655,8 @@ export class RunStore {
       boundaryViolation: run.boundary_violation,
       verdictValid: run.verdict_valid,
       backendSessionId: run.backend_session_id,
-      canTakeover,
+      canTakeover: resumableSession && !missingDirectory,
+      takeoverBlockedReason: missingDirectory ? "missing_directory" : null,
       linkedThreadId,
       changedFilesCount: Array.isArray(run.changed_files) ? run.changed_files.length : 0,
       ...(findingCounts
@@ -868,9 +873,11 @@ export class RunStore {
           openIssues: run.parsed_output.open_issues || [],
         };
       } else if ("text" in run.parsed_output && typeof run.parsed_output.text === "string") {
+        const sources = reportSources(run);
         parsedOutput = {
           kind: "dispatch",
           text: run.parsed_output.text,
+          ...(sources && { sources: { commit: sources.commit, links: sources.links } }),
         };
       } else {
         parsedOutput = {
@@ -921,6 +928,33 @@ export class RunStore {
       },
       ...(stderrTail ? { stderrTail } : {}),
     };
+  }
+
+  async getCitedSource(runId, target) {
+    const run = loadRun(runId);
+    if (!run) return null;
+    const sources = reportSources(run);
+    const link = sources?.links.find((s) => s.target === target);
+    if (!link) return null;
+    const repos = [run.effective_cwd, run.cwd];
+    if (!sources.gitDir && run.conversation_id) {
+      repos.push(...(this.#lookupHostContext(run.conversation_id, [])?.workspaceRoots || []));
+    }
+    const locations = sources.gitDir ? [["--git-dir", sources.gitDir]] : [];
+    for (const repo of new Set(repos)) if (repo && fs.existsSync(repo)) locations.push(["-C", repo]);
+    for (const location of locations) {
+      try {
+        const { stdout } = await execFileAsync("git", [...location, "cat-file", "blob", sources.commit + ":" + link.path], {
+          maxBuffer: 8 * 1024 * 1024, timeout: 5000,
+        });
+        const firstLine = Math.max(1, link.line - 8);
+        const lines = stdout.split("\n").slice(firstLine - 1, link.line + 8);
+        return { commit: sources.commit, path: link.path, firstLine, lines };
+      } catch {
+        // Historical runs may point at a removed worktree. Try the host workspace.
+      }
+    }
+    return null;
   }
 
   async getRunFileDiff(runId, relFile) {

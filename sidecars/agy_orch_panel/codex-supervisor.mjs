@@ -1400,6 +1400,24 @@ export class CodexSupervisor {
     return this.#toThreadDetail(th);
   }
 
+  async readRunHistory(run) {
+    const rpc = await this.ensureStarted();
+    const { thread } = await rpc.request("thread/read", {
+      threadId: run.backend_session_id, includeTurns: true,
+    }, 20_000);
+    if (thread?.id !== run.backend_session_id || !Array.isArray(thread.turns)) {
+      throw new Error("Codex thread history is unavailable");
+    }
+    const entries = [];
+    for (const turn of thread.turns) {
+      for (const item of turn.items || []) {
+        if (item.type === "userMessage") entries.push({ role: "user", text: extractTextFromUserItem(item) });
+        if (item.type === "agentMessage") entries.push({ role: "assistant", text: item.text });
+      }
+    }
+    return { threadId: thread.id, entries };
+  }
+
   async resumeFromRun({ runId, sandbox, approvalPolicy } = {}) {
     if (!runId || typeof runId !== "string") {
       throw Object.assign(new Error("runId is required"), { statusCode: 400 });
@@ -1420,7 +1438,7 @@ export class CodexSupervisor {
       throw Object.assign(new Error("该任务未记录 backend_session_id，无法接管续聊"), { statusCode: 409 });
     }
     const effectiveCwd = canonicalizeCwd(run.effective_cwd);
-    if (!fs.existsSync(effectiveCwd)) {
+    if (!fs.statSync(effectiveCwd, { throwIfNoEntry: false })?.isDirectory()) {
       throw Object.assign(new Error(`原任务工作目录/Worktree 已不存在: ${effectiveCwd}`), { statusCode: 409 });
     }
 

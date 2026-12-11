@@ -175,6 +175,13 @@ rl.on("line", (line) => {
   }
   if (method === "thread/read") {
     const th = threads.get(params.threadId);
+    if (!th && params.threadId === "codex-sess-demo-1") {
+      send({ id, result: { thread: { id: params.threadId, turns: [{ items: [
+        { type: "userMessage", content: [{ type: "text", text: "Question" }] },
+        { type: "agentMessage", text: "Answer" },
+      ] }] } } });
+      return;
+    }
     send({ id, result: { thread: th || { id: params.threadId, turns: [] } } });
     return;
   }
@@ -440,6 +447,9 @@ test("sidecar panel: auth, Phase 1 runs/events/diff/dispose, and Phase 2 app-ser
   assert.equal(runsData.runs[0].runId, runId);
   assert.equal(runsData.runs[0].matchSource, "conversation");
   assert.equal(runsData.runs[0].canTakeover, true);
+  const history = await (await fetch(`${base}/api/runs/${runId}/history`, { headers: authHeaders })).json();
+  assert.deepEqual(history.entries, [{ role: "user", text: "Question" }, { role: "assistant", text: "Answer" }]);
+  assert.equal(panel.codexSupervisor.linkedThreadsByRunId.size, 0);
 
   const detailRes = await fetch(`${base}/api/runs/${runId}`, { headers: authHeaders });
   assert.equal(detailRes.status, 200);

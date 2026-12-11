@@ -255,7 +255,14 @@ export interface FindingDispositionRecord extends FindingDispositionInput {
   note: string;
 }
 
+export interface ReportSources {
+  commit: string;
+  gitDir?: string;
+  links: { target: string; path: string; line: number }[];
+}
+
 export interface RunRecord {
+  report_sources?: ReportSources;
   run_id: string;
   task_id: string;
   conversation_id?: string | null;

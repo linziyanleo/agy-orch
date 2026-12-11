@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { reportSources } from "./report-sources.ts";
 import { executeBackend, extractSessionIdFromRawEvents } from "./backend-runner.ts";
 import { getBackend, resolveRunSettings, type ResolvedRunSettings, type ResolveRunInput } from "./config.ts";
 import { ModelConfigError } from "./model-config.ts";
@@ -957,6 +958,8 @@ async function finishRunContext(ctx: PreparedRunContext): Promise<RunRecord> {
     latestRun.parsed_output = execRes.parsed_output;
 
     if (run.command === "dispatch") {
+      const sources = reportSources(latestRun, true);
+      if (sources) latestRun.report_sources = sources;
       latestRun.acceptance_status = "approved";
       latestRun.verdict_valid = true;
     } else if (customOutputSchema) {

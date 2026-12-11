@@ -2,7 +2,7 @@ export type UiLang = "zh-CN" | "en";
 export type ThemeMode = "light" | "dark";
 export type DomainTab = "runs" | "codex";
 export type RunScope = "conversation" | "workspace" | "unassigned" | "all";
-export type RunSubtab = "stream" | "findings" | "diff" | "overview";
+export type RunSubtab = "stream" | "findings" | "diff" | "overview" | "history";
 export type FindingFilter = "unresolved" | "blocking" | "all";
 export type SettingsTab = "roles" | "agents" | "system";
 export type ArchiveFilter = "active" | "archived";
@@ -254,6 +254,7 @@ export interface RunSummary {
   changedFilesCount?: number;
   linkedThreadId?: string | null;
   canTakeover?: boolean;
+  takeoverBlockedReason?: "missing_directory" | null;
   backendSessionId?: string | null;
   findingCounts?: {
     total?: number;
@@ -277,6 +278,7 @@ export interface RunDetail extends RunSummary {
   changedFiles?: RunChangedFile[];
   parsedOutput?: {
     kind: "review" | "delegate" | "dispatch" | "custom";
+    sources?: { commit: string; links: { target: string; path: string; line: number }[] };
     summary?: string;
     text?: string;
     data?: unknown;

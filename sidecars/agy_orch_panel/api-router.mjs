@@ -12,6 +12,7 @@ import { inspectGitUpdateStatus, pullUpdate } from "../../scripts/install.mjs";
 import { discoverBackends, getBackend } from "../../skills/agy-orch/scripts/runtime/config.ts";
 import { ensureDir, getStateDir, getUserConfigPath } from "../../skills/agy-orch/scripts/runtime/paths.ts";
 import { runExecutionCommand } from "../../skills/agy-orch/scripts/runtime/runner.ts";
+import { loadRun } from "../../skills/agy-orch/scripts/runtime/store.ts";
 import { clearAcpCatalogCache, getAllBackendCatalogs, getBackendCatalog, mergeCodexCatalog } from "./acp-catalog.mjs";
 import { resolveAcpLaunch } from "./acp-client.mjs";
 import { getAgyModelCatalog, getCachedAgyModelCatalog } from "./agy-models.mjs";
@@ -905,7 +906,7 @@ export function createApiHandler({
         return true;
       }
 
-      const runMatch = /^\/api\/runs\/([^/]+)(?:\/(diff|dispose|check-freshness|cancel|share-preview|archive))?$/.exec(pathname);
+      const runMatch = /^\/api\/runs\/([^/]+)(?:\/(diff|dispose|check-freshness|cancel|share-preview|archive|history|source))?$/.exec(pathname);
       if (runMatch) {
         const runId = decodeURIComponent(runMatch[1]);
         const sub = runMatch[2] || "";
@@ -933,6 +934,25 @@ export function createApiHandler({
             return true;
           }
           sendJson(res, 200, detail);
+          return true;
+        }
+
+        if ((sub === "history" || sub === "source") && method === "GET") {
+          if (!/^[A-Za-z0-9._-]{3,128}$/.test(runId)) {
+            sendJson(res, 400, { error: "Invalid run ID" });
+            return true;
+          }
+          if (sub === "source") {
+            const source = await runStore.getCitedSource(runId, url.searchParams.get("target"));
+            sendJson(res, source ? 200 : 404, source || { error: "Cited file unavailable at the recorded commit" });
+            return true;
+          }
+          const run = loadRun(runId);
+          if (run?.backend !== "codex" || !run.backend_session_id) {
+            sendJson(res, 404, { error: "Codex session unavailable" });
+            return true;
+          }
+          sendJson(res, 200, await codexSupervisor.readRunHistory(run));
           return true;
         }
 

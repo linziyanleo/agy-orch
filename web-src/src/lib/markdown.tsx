@@ -31,9 +31,11 @@ function CopyCodeButton({ code, copyLabel, copiedLabel }: { code: string; copyLa
   );
 }
 
-function renderInline(text: string): ReactNode[] {
+type LinkRenderer = (label: string, target: string) => ReactNode;
+
+function renderInline(text: string, renderLink?: LinkRenderer): ReactNode[] {
   const parts: ReactNode[] = [];
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
+  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[([^\]]+)\]\(([^)]+)\))/g;
   let last = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
@@ -43,7 +45,9 @@ function renderInline(text: string): ReactNode[] {
       parts.push(<Fragment key={`t-${idx++}`}>{text.slice(last, match.index)}</Fragment>);
     }
     const token = match[0];
-    if (token.startsWith("`") && token.endsWith("`")) {
+    if (match[2]) {
+      parts.push(<Fragment key={idx++}>{renderLink?.(match[2], match[3]) ?? token}</Fragment>);
+    } else if (token.startsWith("`") && token.endsWith("`")) {
       parts.push(<code key={`c-${idx++}`}>{token.slice(1, -1)}</code>);
     } else if (token.startsWith("**") && token.endsWith("**")) {
       parts.push(<strong key={`b-${idx++}`}>{token.slice(2, -2)}</strong>);
@@ -62,10 +66,12 @@ export function MarkdownView({
   source,
   copyLabel,
   copiedLabel,
+  renderLink,
 }: {
   source?: string | null;
   copyLabel: string;
   copiedLabel: string;
+  renderLink?: LinkRenderer;
 }) {
   const src = String(source || "");
   if (!src) return null;
@@ -89,7 +95,7 @@ export function MarkdownView({
     blocks.push(
       <ul key={`ul-${keySeq++}`}>
         {items.map((item, i) => (
-          <li key={i}>{renderInline(item)}</li>
+          <li key={i}>{renderInline(item, renderLink)}</li>
         ))}
       </ul>,
     );
@@ -127,7 +133,7 @@ export function MarkdownView({
     if (hMatch) {
       flushList();
       const lvl = hMatch[1].length;
-      const content = renderInline(hMatch[2]);
+      const content = renderInline(hMatch[2], renderLink);
       if (lvl === 1) blocks.push(<h1 key={`h-${keySeq++}`}>{content}</h1>);
       else if (lvl === 2) blocks.push(<h2 key={`h-${keySeq++}`}>{content}</h2>);
       else blocks.push(<h3 key={`h-${keySeq++}`}>{content}</h3>);
@@ -141,7 +147,7 @@ export function MarkdownView({
     }
 
     flushList();
-    blocks.push(<p key={`p-${keySeq++}`}>{renderInline(line)}</p>);
+    blocks.push(<p key={`p-${keySeq++}`}>{renderInline(line, renderLink)}</p>);
   }
 
   flushList();

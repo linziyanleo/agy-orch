@@ -67,6 +67,8 @@ node "$AGY_ORCH" dispatch --cwd "$REPO" --task-id diag-auth --resume \
 - Default sandbox is `read-only`; pass `--write` explicitly to allow workspace edits (`workspace-write` + `writer.lock`). Writable `dispatch` records exact `changed_files` without enforcing `scope.allowed_paths`.
 - Supports `start dispatch` / `--background`, `status`, `result` (`parsed_output.text`, capped at 8,000 chars in summary view; pass `--full` for complete text), `steer` (cancels and resumes the exact session with the verbatim steering message while preserving the target run's read-only/write sandbox), `cancel`, and `swarm-post`.
 
+When saving a dispatch report outside its worktree, cite the commit and repository-relative path. For local Markdown citations, `result --full` includes `report_sources` with these coordinates when available. Keep the original response in the run history.
+
 ## Role Split (Full Workflow)
 
 - Lead (`agy` / Gemini): owns requirement framing, literal specification authoring, scope control, UI/visual/layout/UX authoring, task splitting, skeptical local verification and adversarial triage (`dispose`) of reviewer findings, integration, visual acceptance, and all user communication.

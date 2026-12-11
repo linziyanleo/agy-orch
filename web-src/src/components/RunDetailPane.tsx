@@ -38,6 +38,7 @@ import {
 import { DiffView, MarkdownView } from "@/lib/markdown";
 import { FindingsPanel, type DispositionDraft } from "@/components/FindingsPanel";
 import { getCommandLabel } from "@/components/RunsSidebar";
+import { RunHistory, RunReport } from "@/components/RunHistory";
 import type { FindingFilter, RunDetail, RunSubtab, RunSummary, UiLang } from "@/types";
 
 const EVENT_TYPES: Record<string, { labelKey: string; icon: typeof ServerStack01Icon }> = {
@@ -230,6 +231,8 @@ export function RunDetailPane({
       ),
     },
     { value: "overview", label: tr("subtabOverview") },
+    ...(run.backend === "codex" && run.backendSessionId
+      ? [{ value: "history" as const, label: tr("runHistory") }] : []),
   ];
 
   const outSummary =
@@ -327,7 +330,7 @@ export function RunDetailPane({
             >
               {tr("cancelRun")}
             </GlassButton>
-          ) : run.linkedThreadId ? (
+          ) : run.linkedThreadId && !run.takeoverBlockedReason ? (
             <GlassButton
               size="sm"
               material="tinted"
@@ -344,13 +347,16 @@ export function RunDetailPane({
               material="tinted"
               className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
               disabled={!run.canTakeover}
-              title={run.canTakeover ? tr("takeoverHintReady") : tr("takeoverHintDisabled")}
+              title={tr(run.takeoverBlockedReason ? "runDirectoryGone" : run.canTakeover ? "takeoverHintReady" : "takeoverHintDisabled")}
               icon={<HugeiconsIcon icon={Message01Icon} />}
               iconPosition="start"
               onClick={() => onTakeoverRun(run.runId)}
             >
               {tr("takeoverRun")}
             </GlassButton>
+          )}
+          {run.takeoverBlockedReason === "missing_directory" && (
+            <small className="self-center text-[var(--lg-muted-fg)]">{tr("runDirectoryGone")}</small>
           )}
 
           <GlassButton
@@ -468,6 +474,7 @@ export function RunDetailPane({
         )}
 
         {/* STREAM TAB */}
+        {activeTab === "history" && <RunHistory key={run.runId} run={run} tr={tr} />}
         {activeTab === "stream" && (
           <div className="flex flex-col gap-2.5">
             {events.length > 0 && (
@@ -760,11 +767,7 @@ export function RunDetailPane({
 
             {outSummary && (
               <div className="rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface)] p-4">
-                <MarkdownView
-                  source={outSummary}
-                  copyLabel={tr("copyCode")}
-                  copiedLabel={tr("copied")}
-                />
+                <RunReport key={run.runId} run={run} tr={tr} text={outSummary} />
               </div>
             )}
 
