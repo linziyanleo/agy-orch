@@ -36,8 +36,8 @@ const STATIC_ASSETS = {
   "/app.js": { file: "app.js", type: "application/javascript; charset=utf-8" },
   "/model-picker.js": { file: "model-picker.js", type: "application/javascript; charset=utf-8" },
   "/role-form.js": { file: "role-form.js", type: "application/javascript; charset=utf-8" },
-  "/logo.png": { file: "logo.png", type: "image/png", binary: true },
-  "/logo-mono.svg": { file: "logo-mono.svg", type: "image/svg+xml; charset=utf-8" },
+  "/logo.png": { file: "logo.png", type: "image/png", binary: true, cors: true },
+  "/logo-mono.svg": { file: "logo-mono.svg", type: "image/svg+xml; charset=utf-8", cors: true },
 };
 
 const VERSIONED_HTML_ASSETS = [
@@ -229,6 +229,12 @@ export function createPanelServer({
         res.writeHead(200, {
           "Content-Type": meta.type,
           ...NO_CACHE_HEADERS,
+          ...(meta.cors
+            ? {
+                "Access-Control-Allow-Origin": "*",
+                "Cross-Origin-Resource-Policy": "cross-origin",
+              }
+            : {}),
         });
         res.end(readWebAsset(meta.file, Boolean(meta.binary)));
         return;

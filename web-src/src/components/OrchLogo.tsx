@@ -10,8 +10,9 @@ export interface OrchLogoProps {
 /**
  * Project logo:
  * - Liquid Glass ON: glass-orb logo (`/logo.png`) wrapped in a 3D-tilted Liquid Glass orbital hover stage.
- * - Liquid Glass OFF (flat monochrome): transparent monochrome line SVG (`/logo-mono.svg`) tinted via CSS
- *   `mask-image` / `-webkit-mask-image` + `background-color: currentColor`, adapting automatically to light/dark themes.
+ * - Liquid Glass OFF (flat monochrome): inline monochrome line-art SVG matching `assets/logo-mono.svg`
+ *   1:1 via `currentColor` (zero network/CORS dependency in sandboxed `plugin://` / `SafeContentFrame`
+ *   webviews) with a color-preserving orbital hover animation aligned with the Liquid Glass version.
  */
 export function OrchLogo({ size = "md", className = "" }: OrchLogoProps) {
   const liquidGlass = useLiquidGlass();
@@ -27,7 +28,36 @@ export function OrchLogo({ size = "md", className = "" }: OrchLogoProps) {
         className={`orch-logo-stage orch-logo-mono ${size === "sm" ? "orch-logo-sm" : "orch-logo-md"} ${className}`}
         aria-hidden="true"
       >
-        <span className="mono-mask-icon orch-logo-mono-mark" />
+        <svg
+          className="orch-logo-mono-svg"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.85"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          {/* Core sphere arcs + terminal prompt (buoyancy float on hover, matching glass mode) */}
+          <g className="orch-logo-mono-core">
+            <path d="M4.52 13.35A7.6 7.6 0 0 1 19.15 9.43" />
+            <path d="M17.16 17.58A7.6 7.6 0 0 1 9.3 19.11" />
+            <path d="m8.9 8.5 2.3 1.7-2.3 1.7" />
+            <path d="M12.8 11.9h2.3" />
+          </g>
+          {/* Tilted -16deg orbital ring */}
+          <path className="orch-logo-mono-ring" d="M18.23 7.12A10.5 4.15 -16 1 1 4.13 11.17" />
+          {/* Orbital satellite node: rests at (17.75, 14.16), orbits along the -16deg ring on hover */}
+          <g transform="translate(17.75 14.16)">
+            <circle
+              className="orch-logo-mono-dot"
+              cx="0"
+              cy="0"
+              r="1.75"
+              fill="currentColor"
+              stroke="none"
+            />
+          </g>
+        </svg>
       </span>
     );
   }

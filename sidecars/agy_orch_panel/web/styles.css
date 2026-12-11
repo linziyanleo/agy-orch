@@ -6460,7 +6460,7 @@ details.disclose > summary::-webkit-details-marker {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .shimmer-text, .status-pulse, .orch-orbit-aura, .orch-logo-core, .orch-logo-glint:before, .orch-orbit-sheen, .orch-orbit-bead {
+  .shimmer-text, .status-pulse, .orch-orbit-aura, .orch-logo-core, .orch-logo-glint:before, .orch-orbit-sheen, .orch-orbit-bead, .orch-logo-mono-core, .orch-logo-mono-dot {
     animation: none !important;
   }
 }
@@ -6479,7 +6479,6 @@ details.disclose > summary::-webkit-details-marker {
 
 .orch-logo-mono {
   color: var(--lg-fg);
-  transition: opacity .16s, color .16s;
 }
 
 .orch-logo-mono.orch-logo-md {
@@ -6492,15 +6491,106 @@ details.disclose > summary::-webkit-details-marker {
   height: 24px;
 }
 
-.orch-logo-mono-mark {
+.orch-logo-mono-svg {
+  pointer-events: none;
   width: 100%;
   height: 100%;
-  -webkit-mask-image: url("/logo-mono.svg");
-  mask-image: url("/logo-mono.svg");
+  display: block;
+  overflow: visible;
 }
 
-.orch-brand-trigger:hover .orch-logo-mono, .orch-brand-trigger:focus-visible .orch-logo-mono {
-  opacity: .72;
+.orch-logo-mono-core {
+  transform-origin: 12px 12px;
+  transition: transform .36s cubic-bezier(.22, 1, .36, 1);
+}
+
+.orch-logo-mono-dot {
+  transform-origin: 0 0;
+  transition: transform .32s cubic-bezier(.22, 1, .36, 1);
+}
+
+.orch-brand-trigger:hover .orch-logo-mono-core, .orch-brand-trigger:focus-visible .orch-logo-mono-core, .orch-brand-trigger[data-orch-orbit-active="true"] .orch-logo-mono-core {
+  animation: 2.6s ease-in-out infinite orch-mono-buoyancy;
+}
+
+.orch-brand-trigger:hover .orch-logo-mono-dot, .orch-brand-trigger:focus-visible .orch-logo-mono-dot, .orch-brand-trigger[data-orch-orbit-active="true"] .orch-logo-mono-dot {
+  animation: 2.4s linear infinite orch-mono-orbit;
+}
+
+@keyframes orch-mono-buoyancy {
+  0%, 100% {
+    transform: translateY(0) scale(1.02) rotate(-1.5deg);
+  }
+
+  50% {
+    transform: translateY(-.55px) scale(1.06) rotate(2deg);
+  }
+}
+
+@keyframes orch-mono-orbit {
+  0% {
+    transform: translate(0) scale(1);
+  }
+
+  6.25% {
+    transform: translate(-3.64px, 1.53px) scale(1.12);
+  }
+
+  12.5% {
+    transform: translate(-7.6px, 2.5px) scale(1.14);
+  }
+
+  18.75% {
+    transform: translate(-11.28px, 2.76px) scale(1.1);
+  }
+
+  25% {
+    transform: translate(-14.12px, 2.26px) scale(1.04);
+  }
+
+  31.25% {
+    transform: translate(-15.68px, 1.1px) scale(.96);
+  }
+
+  37.5% {
+    transform: translate(-15.73px, -.56px) scale(.88);
+  }
+
+  43% {
+    transform: translate(-14.51px, -2.24px) scale(.72);
+  }
+
+  45.5% {
+    transform: translate(-13.6px, -3.01px) scale(0);
+  }
+
+  70% {
+    transform: translate(.45px, -7.04px) scale(0);
+  }
+
+  72.5% {
+    transform: translate(1.63px, -6.87px) scale(.72);
+  }
+
+  78% {
+    transform: translate(3.56px, -6.11px) scale(.88);
+  }
+
+  84% {
+    transform: translate(4.41px, -4.74px) scale(.96);
+  }
+
+  90% {
+    transform: translate(3.83px, -3.01px) scale(1.02);
+  }
+
+  95% {
+    transform: translate(2.31px, -1.47px) scale(1.02);
+  }
+
+  100% {
+    transform: translate(0) scale(1);
+  }
 }
 
 :root[data-liquid-glass="off"] .boot-mark {
@@ -6518,8 +6608,8 @@ details.disclose > summary::-webkit-details-marker {
   width: 44px;
   height: 44px;
   display: block;
-  -webkit-mask-image: url("/logo-mono.svg");
-  mask-image: url("/logo-mono.svg");
+  -webkit-mask-image: url("data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.85%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M4.52%2013.35A7.6%207.6%200%200%201%2019.15%209.43%22%20%2F%3E%3Cpath%20d%3D%22M17.16%2017.58A7.6%207.6%200%200%201%209.3%2019.11%22%20%2F%3E%3Cpath%20d%3D%22M18.23%207.12A10.5%204.15%20-16%201%201%204.13%2011.17%22%20%2F%3E%3Ccircle%20cx%3D%2217.75%22%20cy%3D%2214.16%22%20r%3D%221.75%22%20fill%3D%22%23000%22%20stroke%3D%22none%22%20%2F%3E%3Cpath%20d%3D%22m8.9%208.5%202.3%201.7-2.3%201.7%22%20%2F%3E%3Cpath%20d%3D%22M12.8%2011.9h2.3%22%20%2F%3E%3C%2Fsvg%3E");
+  mask-image: url("data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.85%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M4.52%2013.35A7.6%207.6%200%200%201%2019.15%209.43%22%20%2F%3E%3Cpath%20d%3D%22M17.16%2017.58A7.6%207.6%200%200%201%209.3%2019.11%22%20%2F%3E%3Cpath%20d%3D%22M18.23%207.12A10.5%204.15%20-16%201%201%204.13%2011.17%22%20%2F%3E%3Ccircle%20cx%3D%2217.75%22%20cy%3D%2214.16%22%20r%3D%221.75%22%20fill%3D%22%23000%22%20stroke%3D%22none%22%20%2F%3E%3Cpath%20d%3D%22m8.9%208.5%202.3%201.7-2.3%201.7%22%20%2F%3E%3Cpath%20d%3D%22M12.8%2011.9h2.3%22%20%2F%3E%3C%2Fsvg%3E");
   -webkit-mask-position: center;
   mask-position: center;
   -webkit-mask-size: contain;

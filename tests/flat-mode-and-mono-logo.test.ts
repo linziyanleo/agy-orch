@@ -139,6 +139,8 @@ test("sidecar HTTP: serves /logo-mono.svg with 200 image/svg+xml and preserves i
   const svgRes = await fetch(`${baseUrl}/logo-mono.svg`);
   assert.equal(svgRes.status, 200);
   assert.match(svgRes.headers.get("content-type") || "", /^image\/svg\+xml/i);
+  assert.equal(svgRes.headers.get("access-control-allow-origin"), "*");
+  assert.equal(svgRes.headers.get("cross-origin-resource-policy"), "cross-origin");
   const svgBody = await svgRes.text();
   assert.equal(svgBody, fs.readFileSync(path.resolve("assets/logo-mono.svg"), "utf8"));
 
@@ -191,20 +193,48 @@ test("visual-mode store: defaults on, hot-toggles off/on, notifies subscribers, 
   assert.deepEqual(notifications, [false, true]);
 });
 
-test("styles.css and brand-icons: include flat mode data-liquid-glass=off rules and CSS mask-image alpha tinting", () => {
+test("styles.css, OrchLogo and brand-icons: inline monochrome logo with color-preserving hover animation and zero external mask URL", () => {
   const builtCss = fs.readFileSync(path.resolve("sidecars/agy_orch_panel/web/styles.css"), "utf8");
   const srcCss = fs.readFileSync(path.resolve("web-src/src/styles.css"), "utf8");
+  const orchLogoSrc = fs.readFileSync(path.resolve("web-src/src/components/OrchLogo.tsx"), "utf8");
+
+  assert.match(orchLogoSrc, /orch-logo-mono-svg/, "OrchLogo.tsx must render inline SVG in flat monochrome mode");
+  assert.match(orchLogoSrc, /orch-logo-mono-core/, "OrchLogo.tsx must group sphere + prompt for hover buoyancy");
+  assert.match(orchLogoSrc, /orch-logo-mono-dot/, "OrchLogo.tsx must animate orbital satellite node on hover");
+  assert.match(orchLogoSrc, /stroke="currentColor"/, "OrchLogo.tsx mono SVG must inherit currentColor");
 
   for (const [label, css] of [
     ["web-src/src/styles.css", srcCss],
     ["sidecars/agy_orch_panel/web/styles.css", builtCss],
   ] as const) {
     assert.match(css, /data-liquid-glass=['"]off['"]/, `${label} must contain data-liquid-glass="off" rules`);
-    assert.match(css, /mask-image:\s*url\(["']\/logo-mono\.svg["']\)/, `${label} must mask /logo-mono.svg`);
-    assert.match(css, /-webkit-mask-image:\s*url\(["']\/logo-mono\.svg["']\)/, `${label} must include -webkit-mask-image for /logo-mono.svg`);
+    assert.doesNotMatch(
+      css,
+      /mask-image:\s*url\(["']\/logo-mono\.svg["']\)/,
+      `${label} must not rely on external /logo-mono.svg in CSS mask-image (blocked by CORS in sandboxed webviews)`,
+    );
+    assert.match(
+      css,
+      /mask-image:\s*url\(["']data:image\/svg\+xml;utf8,[^"']+["']\)/,
+      `${label} must inline monochrome logo data URI for pre-mount .boot-mark`,
+    );
+    assert.match(
+      css,
+      /-webkit-mask-image:\s*url\(["']data:image\/svg\+xml;utf8,[^"']+["']\)/,
+      `${label} must include -webkit-mask-image data URI for pre-mount .boot-mark`,
+    );
     assert.match(css, /\.mono-mask-icon\b/, `${label} must define .mono-mask-icon utility`);
     assert.match(css, /background-color:\s*currentColor/i, `${label} must tint masked icons via currentColor`);
     assert.match(css, /backdrop-filter:\s*none\s*!important/, `${label} must strip backdrop-filter in flat mode`);
+    assert.match(css, /@keyframes\s+orch-mono-buoyancy\b/, `${label} must define mono logo buoyancy hover keyframes`);
+    assert.match(css, /@keyframes\s+orch-mono-orbit\b/, `${label} must define mono logo orbital hover keyframes`);
+    assert.match(css, /\.orch-brand-trigger:hover\s+\.orch-logo-mono-dot\b/, `${label} must trigger orbital dot hover animation`);
+    assert.match(css, /\.orch-brand-trigger:hover\s+\.orch-logo-mono-core\b/, `${label} must trigger core buoyancy hover animation`);
+    assert.doesNotMatch(
+      css,
+      /\.orch-brand-trigger:hover\s+\.orch-logo-mono\s*\{[^}]*opacity\s*:/,
+      `${label} must not dim or alter .orch-logo-mono color/opacity on hover`,
+    );
   }
 
   // Verify brand-icons covers all backends with alpha-masked monochrome line SVGs
