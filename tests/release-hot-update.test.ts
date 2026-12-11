@@ -1412,6 +1412,12 @@ test("forced git hot-update with local edits rolls back broken upstream commit w
   writeFile(path.join(checkoutDir, "LICENSE"), stagedLicense);
   execFileSync("git", ["add", "LICENSE"], { cwd: checkoutDir, env: gitEnv });
 
+  // Also test staged deletion replaced by a directory containing an untracked file, AND git add -N intent-to-add
+  execFileSync("git", ["rm", "-q", "README.zh-CN.md"], { cwd: checkoutDir, env: gitEnv });
+  writeFile(path.join(checkoutDir, "README.zh-CN.md", "keep.txt"), "precious untracked file\n");
+  writeFile(path.join(checkoutDir, "intent-added.txt"), "intent to add content\n");
+  execFileSync("git", ["add", "-N", "intent-added.txt"], { cwd: checkoutDir, env: gitEnv });
+
   writeFile(path.join(checkoutDir, "untracked-note.txt"), "keep untracked\n");
   const statusBefore = execFileSync("git", ["status", "--porcelain"], {
     cwd: checkoutDir,
@@ -1430,6 +1436,8 @@ test("forced git hot-update with local edits rolls back broken upstream commit w
   });
   assert.match(statusBefore, /^MM README\.md$/m);
   assert.match(statusBefore, /^M  LICENSE$/m);
+  assert.match(statusBefore, /^D  README\.zh-CN\.md$/m);
+  assert.match(statusBefore, /^ A intent-added\.txt$/m);
 
   // Advance upstream to a broken v0.2.1 commit containing the SAME staged README.md and LICENSE content!
   setRepoVersion(workDir, "0.2.1");
@@ -1503,7 +1511,17 @@ test("forced git hot-update with local edits rolls back broken upstream commit w
   assert.equal(readJson(path.join(checkoutDir, "plugin.json")).version, "0.2.0");
   assert.equal(fs.readFileSync(path.join(checkoutDir, "README.md"), "utf8"), worktreeReadme, "local README.md edits must be preserved");
   assert.equal(fs.readFileSync(path.join(checkoutDir, "LICENSE"), "utf8"), stagedLicense, "staged LICENSE must be preserved");
-  assert.equal(statusAfter, statusBefore, "staged/unstaged/untracked git status must be identical after rollback");
+  assert.equal(
+    fs.readFileSync(path.join(checkoutDir, "README.zh-CN.md", "keep.txt"), "utf8"),
+    "precious untracked file\n",
+    "untracked file inside directory replacing staged-deleted file must be preserved",
+  );
+  assert.equal(
+    fs.readFileSync(path.join(checkoutDir, "intent-added.txt"), "utf8"),
+    "intent to add content\n",
+    "git add -N file must be preserved",
+  );
+  assert.equal(statusAfter, statusBefore, "staged/unstaged/intent-to-add/untracked git status must be identical after rollback");
   assert.equal(cachedDiffAfter, cachedDiffBefore, "staged diff must survive rollback even when identical to upstream");
   assert.equal(wtDiffAfter, wtDiffBefore, "unstaged worktree diff must survive rollback");
   const health = await (await fetch(`http://127.0.0.1:${port}/api/health`)).json();

@@ -79,9 +79,11 @@ export function writeJsonAtomic(file, value) {
   }
 }
 
-async function git(cwd, args, timeout = 10_000) {
+async function git(cwd, args, timeout = 10_000, extraEnv = null) {
   const { stdout } = await exec("git", ["--no-optional-locks", ...args], {
-    cwd, timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    cwd,
+    timeout,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...(extraEnv || {}) },
   });
   return stdout.trimEnd();
 }
@@ -887,22 +889,25 @@ async function syncNonGitInstall(before, { canPull, onBeforeCommit = null }) {
 async function captureGitPrePullSnapshot(repoRoot) {
   const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orch-git-wt-"));
   try {
-    const preIndexTree = (await git(repoRoot, ["write-tree"], 10_000)).trim();
+    const rawIndexRel = (await git(repoRoot, ["rev-parse", "--git-path", "index"], 10_000)).trim();
+    const indexPath = path.resolve(repoRoot, rawIndexRel);
+    const hasIndex = Boolean(lstat(indexPath)?.isFile());
+    if (hasIndex) {
+      copyFileAtomic(indexPath, path.join(backupDir, "index"));
+    }
     const rawStatus = await git(repoRoot, ["status", "--porcelain=v1", "-z", "-uall"], 10_000);
     const entries = rawStatus.split("\0");
-    const seen = new Set();
-    const worktreeItems = [];
+    const worktreeMap = new Map();
     const recordPath = (rel) => {
-      if (!rel || seen.has(rel)) return;
-      seen.add(rel);
+      if (!rel || worktreeMap.has(rel)) return;
       const full = path.resolve(repoRoot, rel);
       if (!full.startsWith(`${repoRoot}${path.sep}`)) return;
       const st = lstat(full);
       if (st && (st.isFile() || st.isSymbolicLink())) {
-        copyFileAtomic(full, path.join(backupDir, rel));
-        worktreeItems.push({ rel, exists: true });
+        copyFileAtomic(full, path.join(backupDir, "wt", rel));
+        worktreeMap.set(rel, { exists: true });
       } else if (!st) {
-        worktreeItems.push({ rel, exists: false });
+        worktreeMap.set(rel, { exists: false });
       }
     };
     for (let i = 0; i < entries.length; i++) {
@@ -917,7 +922,7 @@ async function captureGitPrePullSnapshot(repoRoot) {
       if (xy === "??") continue;
       recordPath(rel);
     }
-    return { preIndexTree, worktreeItems, backupDir };
+    return { indexPath, hasIndex, worktreeMap, backupDir };
   } catch (err) {
     fs.rmSync(backupDir, { recursive: true, force: true });
     throw err;
@@ -925,17 +930,59 @@ async function captureGitPrePullSnapshot(repoRoot) {
 }
 
 async function rollbackGitFastForward(repoRoot, targetHead, { snapshot = null, allowHard = false } = {}) {
-  if (snapshot?.preIndexTree) {
+  if (snapshot?.hasIndex && snapshot.indexPath) {
     try {
-      await git(repoRoot, ["reset", "--hard", targetHead], 15_000);
-      await git(repoRoot, ["read-tree", snapshot.preIndexTree], 10_000);
+      const currentHead = (await git(repoRoot, ["rev-parse", "HEAD"], 10_000)).trim();
+      const diffRaw =
+        currentHead && currentHead !== targetHead
+          ? await git(repoRoot, ["diff", "--name-status", "--no-renames", "-z", targetHead, currentHead], 15_000)
+          : "";
+      const tokens = diffRaw ? diffRaw.split("\0") : [];
+      const toDelete = [];
+      const toRestoreFromTarget = [];
+      const toRestoreFromWorktree = [];
+      for (let i = 0; i + 1 < tokens.length; i += 2) {
+        const st = tokens[i];
+        const rel = tokens[i + 1];
+        if (!st || !rel) continue;
+        if (snapshot.worktreeMap.has(rel)) {
+          toRestoreFromWorktree.push(rel);
+        } else if (st === "A") {
+          toDelete.push(rel);
+        } else {
+          toRestoreFromTarget.push(rel);
+        }
+      }
+
       let restoredAll = true;
-      for (const item of snapshot.worktreeItems || []) {
-        const target = path.resolve(repoRoot, item.rel);
+      for (const rel of toDelete) {
+        const target = path.resolve(repoRoot, rel);
         if (!target.startsWith(`${repoRoot}${path.sep}`)) continue;
         try {
+          fs.rmSync(target, { force: true });
+          pruneEmptyParents(path.dirname(target), repoRoot);
+        } catch {
+          restoredAll = false;
+        }
+      }
+
+      if (toRestoreFromTarget.length > 0) {
+        const tmpIdx = path.join(snapshot.backupDir, "tmp-restore-index");
+        await git(repoRoot, ["read-tree", targetHead], 15_000, { GIT_INDEX_FILE: tmpIdx });
+        const chunkSize = 100;
+        for (let i = 0; i < toRestoreFromTarget.length; i += chunkSize) {
+          const chunk = toRestoreFromTarget.slice(i, i + chunkSize);
+          await git(repoRoot, ["checkout-index", "-f", "--", ...chunk], 15_000, { GIT_INDEX_FILE: tmpIdx });
+        }
+      }
+
+      for (const rel of toRestoreFromWorktree) {
+        const item = snapshot.worktreeMap.get(rel);
+        const target = path.resolve(repoRoot, rel);
+        if (!item || !target.startsWith(`${repoRoot}${path.sep}`)) continue;
+        try {
           if (item.exists) {
-            const backupFile = path.join(snapshot.backupDir, item.rel);
+            const backupFile = path.join(snapshot.backupDir, "wt", rel);
             if (lstat(backupFile)) copyFileAtomic(backupFile, target);
             else restoredAll = false;
           } else {
@@ -946,7 +993,10 @@ async function rollbackGitFastForward(repoRoot, targetHead, { snapshot = null, a
           restoredAll = false;
         }
       }
-      const headOk = (await git(repoRoot, ["rev-parse", "HEAD"])) === targetHead;
+
+      copyFileAtomic(path.join(snapshot.backupDir, "index"), snapshot.indexPath);
+      await git(repoRoot, ["update-ref", "-m", "agy-orch rollback", "HEAD", targetHead], 10_000);
+      const headOk = (await git(repoRoot, ["rev-parse", "HEAD"], 10_000)).trim() === targetHead;
       return headOk && restoredAll;
     } catch {
       return false;
