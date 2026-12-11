@@ -343,9 +343,12 @@ export async function executeBackend(opts: BackendExecOptions): Promise<BackendE
   const eventsStream = fs.createWriteStream(opts.rawEventsPath, { flags: "w" });
   const stderrStream = fs.createWriteStream(opts.stderrPath, { flags: "w" });
 
+  const isWinBatch = process.platform === "win32" && /\.(cmd|bat)$/i.test(binaryPath);
   const child = spawn(binaryPath, args, {
     cwd: opts.effectiveCwd,
-    detached: true,
+    detached: process.platform !== "win32",
+    shell: isWinBatch,
+    windowsHide: true,
     env: childEnv,
     stdio: ["pipe", "pipe", "pipe"],
   });

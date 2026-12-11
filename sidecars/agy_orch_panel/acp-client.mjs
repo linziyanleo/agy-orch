@@ -26,50 +26,86 @@ const HARNESS_ISOLATION_ENV_KEYS = [
   "ANTIGRAVITY_APP_DATA_DIR",
 ];
 
+const IS_WIN = process.platform === "win32";
+
+function getWindowsExecutableExts() {
+  const raw = (process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD")
+    .split(";")
+    .map((e) => e.trim())
+    .filter(Boolean)
+    .map((e) => (e.startsWith(".") ? e.toLowerCase() : `.${e.toLowerCase()}`));
+  const unique = [...new Set(raw)];
+  const preferred = [".exe", ".cmd", ".bat", ".com"].filter((e) => unique.includes(e));
+  return [...preferred, ...unique.filter((e) => !preferred.includes(e))];
+}
+
 function isExecutableFile(filePath) {
   try {
-    fs.accessSync(filePath, fs.constants.X_OK);
     const st = fs.statSync(filePath);
-    return st.isFile();
+    if (!st.isFile()) return false;
+    if (!IS_WIN) fs.accessSync(filePath, fs.constants.X_OK);
+    return true;
   } catch {
     return false;
   }
+}
+
+function expandBinaryCandidates(dir, name) {
+  if (!IS_WIN || path.extname(name)) return [path.join(dir, name)];
+  return getWindowsExecutableExts().map((ext) => path.join(dir, `${name}${ext}`));
 }
 
 export function resolveExecutableInCommonPaths(binary) {
   if (!binary || typeof binary !== "string") return null;
   const trimmed = binary.trim();
   if (!trimmed) return null;
-  if (path.isAbsolute(trimmed) || trimmed.includes(path.sep)) {
-    return isExecutableFile(trimmed) ? trimmed : null;
+  if (path.isAbsolute(trimmed) || trimmed.includes("/") || (IS_WIN && trimmed.includes("\\"))) {
+    if (isExecutableFile(trimmed)) return trimmed;
+    if (IS_WIN && !path.extname(trimmed)) {
+      for (const ext of getWindowsExecutableExts()) {
+        if (isExecutableFile(`${trimmed}${ext}`)) return `${trimmed}${ext}`;
+      }
+    }
+    return null;
   }
 
   const home = os.homedir();
   const candidates = [];
   const envPath = process.env.PATH || "";
   for (const dir of envPath.split(path.delimiter)) {
-    if (dir) candidates.push(path.join(dir, trimmed));
+    if (dir) candidates.push(...expandBinaryCandidates(dir, trimmed));
   }
-  candidates.push(
-    path.join(home, ".local", "bin", trimmed),
-    path.join(home, ".opencode", "bin", trimmed),
-    path.join(home, ".pi", "agent", "bin", trimmed),
-    path.join(home, ".gemini", "antigravity-insiders", "bin", trimmed),
-    path.join(home, ".gemini", "antigravity", "bin", trimmed),
-    `/opt/homebrew/bin/${trimmed}`,
-    `/usr/local/bin/${trimmed}`,
-    path.join(home, ".npm-global", "bin", trimmed),
-    path.join(home, ".volta", "bin", trimmed),
-    path.join(home, ".cargo", "bin", trimmed),
-    path.join(path.dirname(process.execPath), trimmed),
-  );
+  const commonDirs = [
+    path.join(home, ".local", "bin"),
+    path.join(home, ".opencode", "bin"),
+    path.join(home, ".pi", "agent", "bin"),
+    path.join(home, ".gemini", "antigravity-insiders", "bin"),
+    path.join(home, ".gemini", "antigravity", "bin"),
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    path.join(home, ".npm-global", "bin"),
+    path.join(home, ".volta", "bin"),
+    path.join(home, ".cargo", "bin"),
+    path.dirname(process.execPath),
+  ];
+  if (IS_WIN) {
+    const localAppData = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
+    const appData = process.env.APPDATA || path.join(home, "AppData", "Roaming");
+    commonDirs.push(
+      path.join(localAppData, "Programs", "OpenAI", "Codex", "bin"),
+      path.join(appData, "npm"),
+    );
+  }
+  for (const dir of commonDirs) {
+    if (dir) candidates.push(...expandBinaryCandidates(dir, trimmed));
+  }
 
   const nvmDir = path.join(home, ".nvm", "versions", "node");
   if (fs.existsSync(nvmDir)) {
     try {
       const versions = fs.readdirSync(nvmDir).sort().reverse();
       for (const v of versions) {
-        candidates.push(path.join(nvmDir, v, "bin", trimmed));
+        candidates.push(...expandBinaryCandidates(path.join(nvmDir, v, "bin"), trimmed));
       }
     } catch {
       // ignore
@@ -78,8 +114,10 @@ export function resolveExecutableInCommonPaths(binary) {
 
   const seen = new Set();
   for (const cand of candidates) {
-    if (!cand || seen.has(cand)) continue;
-    seen.add(cand);
+    if (!cand) continue;
+    const key = IS_WIN ? cand.toLowerCase() : cand;
+    if (seen.has(key)) continue;
+    seen.add(key);
     if (isExecutableFile(cand)) return cand;
   }
   return null;
@@ -222,11 +260,14 @@ export class AcpRpcClient extends EventEmitter {
     const env = buildAcpEnv(this.binaryPath, this.extraEnv, {
       stripHarnessIsolation: this.stripHarnessIsolation,
     });
+    const isWinBatch = IS_WIN && /\.(cmd|bat)$/i.test(this.binaryPath);
     this.#child = spawn(this.binaryPath, this.args, {
       cwd: this.cwd && fs.existsSync(this.cwd) ? this.cwd : os.homedir(),
       stdio: ["pipe", "pipe", "pipe"],
       env,
-      detached: process.platform !== "win32",
+      detached: !IS_WIN,
+      shell: isWinBatch,
+      windowsHide: true,
     });
 
     this.#child.stdout.on("data", (chunk) => {

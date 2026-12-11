@@ -43,28 +43,61 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isRunnableFile(filePath: string): boolean {
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return false;
+    if (process.platform !== "win32") {
+      fs.accessSync(filePath, fs.constants.X_OK);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getWindowsExecutableExts(): string[] {
+  const raw = (process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD")
+    .split(";")
+    .map((ext) => ext.trim())
+    .filter(Boolean)
+    .map((ext) => (ext.startsWith(".") ? ext.toLowerCase() : `.${ext.toLowerCase()}`));
+  const unique = [...new Set(raw)];
+  const preferred = [".exe", ".cmd", ".bat", ".com"].filter((ext) => unique.includes(ext));
+  const rest = unique.filter((ext) => !preferred.includes(ext));
+  return [...preferred, ...rest];
+}
+
 export function resolveBinary(binary: string): string | null {
   if (!binary) return null;
-  if (path.isAbsolute(binary) || binary.includes(path.sep)) {
-    try {
-      fs.accessSync(binary, fs.constants.X_OK);
-      return binary;
-    } catch {
-      return null;
+  const isWin = process.platform === "win32";
+  const winExts = isWin ? getWindowsExecutableExts() : [];
+  if (path.isAbsolute(binary) || binary.includes("/") || (isWin && binary.includes("\\"))) {
+    if (isRunnableFile(binary)) return binary;
+    if (isWin && !path.extname(binary)) {
+      for (const ext of winExts) {
+        if (isRunnableFile(`${binary}${ext}`)) return `${binary}${ext}`;
+      }
     }
+    return null;
   }
+  const hasExt = isWin && Boolean(path.extname(binary));
   const pathEnv = process.env.PATH ?? "";
   for (const dir of pathEnv.split(path.delimiter)) {
     if (!dir) continue;
-    const candidate = path.join(dir, binary);
-    try {
-      const stat = fs.statSync(candidate);
-      if (stat.isFile()) {
-        fs.accessSync(candidate, fs.constants.X_OK);
-        return candidate;
+    if (isWin) {
+      if (hasExt) {
+        const candidate = path.join(dir, binary);
+        if (isRunnableFile(candidate)) return candidate;
+      } else {
+        for (const ext of winExts) {
+          const candidate = path.join(dir, `${binary}${ext}`);
+          if (isRunnableFile(candidate)) return candidate;
+        }
       }
-    } catch {
-      // continue scanning PATH
+    } else {
+      const candidate = path.join(dir, binary);
+      if (isRunnableFile(candidate)) return candidate;
     }
   }
   return null;

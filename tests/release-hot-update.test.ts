@@ -66,6 +66,7 @@ function copyPluginTree(dest: string) {
     "skills",
     "sidecars",
     "assets",
+    "INSTALL.md",
     "README.md",
     "README.zh-CN.md",
     "LICENSE",

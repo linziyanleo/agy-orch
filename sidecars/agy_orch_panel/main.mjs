@@ -14,7 +14,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { getPanelInstanceDir, writeJsonAtomic } from "../../scripts/install.mjs";
+import { getPanelInstanceDir, sameFsPath, writeJsonAtomic } from "../../scripts/install.mjs";
 
 export { createPanelServer, getWebAssetVersion, injectAssetVersion } from "./worker.mjs";
 
@@ -308,7 +308,7 @@ async function verifyReplacementWorkerAlive(
 }
 
 const isDirectEntry =
-  process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+  process.argv[1] && fs.existsSync(process.argv[1]) && sameFsPath(fs.realpathSync(process.argv[1]), fileURLToPath(import.meta.url));
 
 if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
   const isStandalone = process.argv.includes("--standalone") || !process.env.ANTIGRAVITY_SIDECAR_WEB_PORT;

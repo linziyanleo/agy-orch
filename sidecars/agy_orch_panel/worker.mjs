@@ -10,7 +10,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { stopAllCatalogProbes } from "./acp-catalog.mjs";
 import { AcpSupervisor } from "./acp-supervisor.mjs";
@@ -37,6 +37,7 @@ const STATIC_ASSETS = {
   "/model-picker.js": { file: "model-picker.js", type: "application/javascript; charset=utf-8" },
   "/role-form.js": { file: "role-form.js", type: "application/javascript; charset=utf-8" },
   "/logo.png": { file: "logo.png", type: "image/png", binary: true, cors: true },
+  "/favicon.ico": { file: "logo.png", type: "image/png", binary: true, cors: true },
   "/logo-mono.svg": { file: "logo-mono.svg", type: "image/svg+xml; charset=utf-8", cors: true },
 };
 
@@ -105,7 +106,7 @@ function resolveHostPreloadJs() {
 
 function buildStandalonePreloadJs(token, defaultWorkspace, defaultConversationId = "") {
   const safeToken = JSON.stringify(token);
-  const safeWorkspace = JSON.stringify(defaultWorkspace ? [`file://${defaultWorkspace}`] : []);
+  const safeWorkspace = JSON.stringify(defaultWorkspace ? [pathToFileURL(path.resolve(defaultWorkspace)).href] : []);
   const safeDefaultConversationId = JSON.stringify(defaultConversationId || "");
   return `(function() {
   const token = ${safeToken};

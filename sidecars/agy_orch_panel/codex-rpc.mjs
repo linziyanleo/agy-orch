@@ -24,20 +24,44 @@ const SENSITIVE_HOST_ENV_KEYS = [
   "ANTIGRAVITY_AGENTAPI_EXE",
 ];
 
+const IS_WIN = process.platform === "win32";
+
+function getWindowsExecutableExts() {
+  const raw = (process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD")
+    .split(";")
+    .map((e) => e.trim())
+    .filter(Boolean)
+    .map((e) => (e.startsWith(".") ? e.toLowerCase() : `.${e.toLowerCase()}`));
+  const unique = [...new Set(raw)];
+  const preferred = [".exe", ".cmd", ".bat", ".com"].filter((e) => unique.includes(e));
+  return [...preferred, ...unique.filter((e) => !preferred.includes(e))];
+}
+
 function isExecutableFile(filePath) {
   try {
-    fs.accessSync(filePath, fs.constants.X_OK);
     const st = fs.statSync(filePath);
-    return st.isFile();
+    if (!st.isFile()) return false;
+    if (!IS_WIN) fs.accessSync(filePath, fs.constants.X_OK);
+    return true;
   } catch {
     return false;
   }
 }
 
+function expandBinaryCandidates(dir, name) {
+  if (!IS_WIN || path.extname(name)) return [path.join(dir, name)];
+  return getWindowsExecutableExts().map((ext) => path.join(dir, `${name}${ext}`));
+}
+
 export function resolveCodexBinary() {
   const override = process.env.AGY_ORCH_CODEX_BIN?.trim();
-  if (override && isExecutableFile(override)) {
-    return override;
+  if (override) {
+    if (isExecutableFile(override)) return override;
+    if (IS_WIN && !path.extname(override)) {
+      for (const ext of getWindowsExecutableExts()) {
+        if (isExecutableFile(`${override}${ext}`)) return `${override}${ext}`;
+      }
+    }
   }
 
   const home = os.homedir();
@@ -47,20 +71,32 @@ export function resolveCodexBinary() {
   const envPath = process.env.PATH || "";
   for (const dir of envPath.split(path.delimiter)) {
     if (!dir) continue;
-    candidates.push(path.join(dir, "codex"));
+    candidates.push(...expandBinaryCandidates(dir, "codex"));
   }
 
-  // 2. Common macOS/Linux user install paths (for GUI apps launched with minimal PATH)
-  candidates.push(
-    path.join(home, ".local", "libexec", "codex-retained-runtime", "entry", "codex"),
-    "/opt/homebrew/bin/codex",
-    path.join(home, ".local", "bin", "codex"),
-    "/usr/local/bin/codex",
-    path.join(home, ".npm-global", "bin", "codex"),
-    path.join(home, ".volta", "bin", "codex"),
-    path.join(home, ".cargo", "bin", "codex"),
-    path.join(path.dirname(process.execPath), "codex")
-  );
+  // 2. Common macOS/Linux/Windows user install paths (for GUI apps launched with minimal PATH)
+  const commonDirs = [
+    path.join(home, ".local", "libexec", "codex-retained-runtime", "entry"),
+    "/opt/homebrew/bin",
+    path.join(home, ".local", "bin"),
+    "/usr/local/bin",
+    path.join(home, ".npm-global", "bin"),
+    path.join(home, ".volta", "bin"),
+    path.join(home, ".cargo", "bin"),
+    path.dirname(process.execPath),
+  ];
+  if (IS_WIN) {
+    const localAppData = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
+    const appData = process.env.APPDATA || path.join(home, "AppData", "Roaming");
+    commonDirs.push(
+      path.join(localAppData, "Programs", "OpenAI", "Codex", "bin"),
+      path.join(localAppData, "Programs", "codex"),
+      path.join(appData, "npm"),
+    );
+  }
+  for (const dir of commonDirs) {
+    if (dir) candidates.push(...expandBinaryCandidates(dir, "codex"));
+  }
 
   // 3. nvm node installs
   const nvmDir = path.join(home, ".nvm", "versions", "node");
@@ -68,7 +104,7 @@ export function resolveCodexBinary() {
     try {
       const versions = fs.readdirSync(nvmDir).sort().reverse();
       for (const v of versions) {
-        candidates.push(path.join(nvmDir, v, "bin", "codex"));
+        candidates.push(...expandBinaryCandidates(path.join(nvmDir, v, "bin"), "codex"));
       }
     } catch {
       // ignore
@@ -77,8 +113,10 @@ export function resolveCodexBinary() {
 
   const seen = new Set();
   for (const cand of candidates) {
-    if (!cand || seen.has(cand)) continue;
-    seen.add(cand);
+    if (!cand) continue;
+    const key = IS_WIN ? cand.toLowerCase() : cand;
+    if (seen.has(key)) continue;
+    seen.add(key);
     if (isExecutableFile(cand)) return cand;
   }
   return null;
@@ -117,11 +155,14 @@ export function buildSanitizedCodexEnv(binaryPath) {
 export function probeCodexVersion(binaryPath) {
   if (!binaryPath) return null;
   try {
+    const isWinBatch = IS_WIN && /\.(cmd|bat)$/i.test(binaryPath);
     const out = execFileSync(binaryPath, ["--version"], {
       encoding: "utf8",
       timeout: 4000,
       env: buildSanitizedCodexEnv(binaryPath),
       stdio: ["ignore", "pipe", "ignore"],
+      shell: isWinBatch,
+      windowsHide: true,
     }).trim();
     return out || null;
   } catch {
@@ -175,10 +216,13 @@ export class CodexRpcClient extends EventEmitter {
     }
 
     const env = buildSanitizedCodexEnv(this.binaryPath);
+    const isWinBatch = IS_WIN && /\.(cmd|bat)$/i.test(this.binaryPath);
     this.#child = spawn(this.binaryPath, ["app-server", "--listen", "stdio://"], {
       stdio: ["pipe", "pipe", "pipe"],
       env,
-      detached: process.platform !== "win32",
+      detached: !IS_WIN,
+      shell: isWinBatch,
+      windowsHide: true,
     });
 
     this.#child.stdout.on("data", (chunk) => {

@@ -39,22 +39,31 @@
 
 ## 30 秒安装
 
-需要 macOS 或 Linux、Node.js >= 22.18.0（推荐 Node 24 LTS）、完整 Sidecar UI 需 Antigravity >= 2.34.0（推荐 `>= 2.37.0`；Insiders 构建号 `>= 20261101000000`，仅 Skill + CLI 模式兼容任意支持原生 Skills 发现的版本）、Git，以及至少一个本机 CLI Agent（默认 Codex CLI）。详见[兼容性与 Node 门槛说明](docs/research/compatibility-and-node-threshold.md)。
+支持 macOS、Linux 与 Windows，需要 Node.js >= 22.18.0（推荐 Node 24 LTS）、完整 Sidecar UI 需 Antigravity >= 2.34.0（推荐 `>= 2.37.0`；Insiders 构建号 `>= 20261101000000`，仅 Skill + CLI 模式兼容任意支持原生 Skills 发现的版本）、Git，以及至少一个本机 CLI Agent（默认 Codex CLI）。详见[安装说明](INSTALL.md)与[兼容性与 Node 门槛说明](docs/research/compatibility-and-node-threshold.md)。
 
 把下面**一句话**发给你的 AI Agent（Antigravity、Claude Code、Codex 或 Cursor）：
 
-> 从最新 GitHub Release 或仓库 `https://github.com/linziyanleo/agy-orch.git` 安装 `agy-orch` 到 `~/.gemini/antigravity/agy-orch-repo`，执行 `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs install` 与 `npx -y skills add linziyanleo/agy-orch --skill agy-orch -g -y`，再运行 `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs doctor` 汇报验收结果，不要重启 Antigravity。
+> 读取 `https://raw.githubusercontent.com/linziyanleo/agy-orch/main/INSTALL.md`（或克隆 `https://github.com/linziyanleo/agy-orch.git` 后读取 `INSTALL.md`），根据我当前的操作系统、Shell 和 Agent 环境选择对应的安装方式完成安装并执行 `doctor` 验收，汇报各项检查结果，不要重启 Antigravity。
 
 <details>
-<summary>或者在终端一行命令安装 / 热更新</summary>
+<summary>或者在终端直接安装 / 热更新（macOS / Linux / Windows）</summary>
 
 ```bash
-# 一行命令安装并执行 doctor 验收
-(git -C ~/.gemini/antigravity/agy-orch-repo pull --ff-only 2>/dev/null || git clone https://github.com/linziyanleo/agy-orch.git ~/.gemini/antigravity/agy-orch-repo) && node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs install && npx -y skills add linziyanleo/agy-orch --skill agy-orch -g -y && node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs doctor
+# macOS / Linux (bash / zsh)
+REPO="$HOME/.gemini/antigravity/agy-orch-repo"
+(git -C "$REPO" pull --ff-only 2>/dev/null || git clone https://github.com/linziyanleo/agy-orch.git "$REPO") && node "$REPO/scripts/install.mjs" install --with-skill && node "$REPO/scripts/install.mjs" doctor
 
 # 后续基于 GitHub Release（SHA-256 校验）检测并零重启热更新
-node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs upgrade --check
-node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs upgrade
+node "$REPO/scripts/install.mjs" upgrade --check
+node "$REPO/scripts/install.mjs" upgrade
+```
+
+```powershell
+# Windows (PowerShell — 默认复制为真实目录，无需 Junction 与 npx)
+$Repo = Join-Path $env:USERPROFILE ".gemini\antigravity\agy-orch-repo"
+if (Test-Path (Join-Path $Repo ".git")) { git -C $Repo pull --ff-only } else { git clone https://github.com/linziyanleo/agy-orch.git $Repo }
+node (Join-Path $Repo "scripts\install.mjs") install --with-skill
+node (Join-Path $Repo "scripts\install.mjs") doctor
 ```
 
 </details>
@@ -79,4 +88,4 @@ node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs upgrade
 
 ---
 
-详细参考：[交接包与 Schema](skills/agy-orch/references/handoff-and-schemas.md) · [分流与裁决规则](skills/agy-orch/references/triage-and-disposition.md) · [自定义后端与配置](skills/agy-orch/references/backends-and-config.md) · [版本号与发版规范](docs/RELEASE-VERSIONING.md) · [完整使用示例](docs/2026-11-25-14-37%20agy-orch接入配置与使用说明.md) · [MIT License](LICENSE)
+详细参考：[安装说明](INSTALL.md) · [交接包与 Schema](skills/agy-orch/references/handoff-and-schemas.md) · [分流与裁决规则](skills/agy-orch/references/triage-and-disposition.md) · [自定义后端与配置](skills/agy-orch/references/backends-and-config.md) · [版本号与发版规范](docs/RELEASE-VERSIONING.md) · [完整使用示例](docs/2026-11-25-14-37%20agy-orch接入配置与使用说明.md) · [MIT License](LICENSE)

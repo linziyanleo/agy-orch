@@ -25,6 +25,7 @@ export const RELEASE_INCLUDE_PATHS = [
   "skills/agy-orch",
   "sidecars/agy_orch_panel",
   "assets",
+  "INSTALL.md",
   "README.md",
   "README.zh-CN.md",
   "LICENSE",
@@ -45,6 +46,7 @@ const REQUIRED_PACK_FILES = [
   "sidecars/agy_orch_panel/web/logo-mono.svg",
   "assets/logo.png",
   "assets/logo-mono.svg",
+  "INSTALL.md",
   "README.md",
   "README.zh-CN.md",
   "LICENSE",
@@ -306,10 +308,14 @@ export async function packRelease({
     const tarballPath = path.join(targetOutDir, filename);
     fs.rmSync(tarballPath, { force: true });
 
-    await execFileAsync("tar", ["-czf", tarballPath, "-C", stagingDir, ...topEntries], {
+    const tarBin = process.platform === "win32" && fs.existsSync(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe"))
+      ? path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe")
+      : "tar";
+    await execFileAsync(tarBin, ["-czf", tarballPath, "-C", stagingDir, ...topEntries], {
       cwd: absRoot,
       timeout: 60_000,
       env: { ...process.env, COPYFILE_DISABLE: "1" },
+      windowsHide: true,
     });
 
     const bytes = fs.statSync(tarballPath).size;
@@ -425,10 +431,15 @@ async function runCli(argv) {
   });
 }
 
+const sameEntryPath = (a, b) =>
+  process.platform === "win32"
+    ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
+    : path.resolve(a) === path.resolve(b);
+
 if (
   process.argv[1] &&
   fs.existsSync(process.argv[1]) &&
-  fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)
+  sameEntryPath(fs.realpathSync(process.argv[1]), fileURLToPath(import.meta.url))
 ) {
   try {
     const result = await runCli(process.argv.slice(2));

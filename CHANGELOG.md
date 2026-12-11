@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 - 2026-12-12
+
+- Add a built-in cross-platform installation guide (`INSTALL.md`) bundled into release archives and update the one-sentence install prompts in `README.md` and `README.zh-CN.md` to instruct agents to read `INSTALL.md` and choose OS/shell-appropriate steps.
+- Fix Windows plugin discovery and installation in `scripts/install.mjs`: default to real-directory `--copy` on Windows (avoiding NTFS Junctions skipped by Antigravity), stage temporary directories outside `plugins/` with retry fallback to prevent `EPERM` rename locks, support `--with-skill` and `--skill-only` real-directory skill installs without `npx`, and auto-heal existing Windows Junctions.
+- Fix Windows runtime and diagnostics across `scripts/install.mjs`, `skills/agy-orch/scripts/runtime/`, and `sidecars/agy_orch_panel/`: guard POSIX file-mode checks in `findPanels()`, resolve `.exe`/`.cmd`/`.bat` via `PATHEXT` for `codex`/ACP/`agy` backends, use System32 `tar.exe` on Windows, add `taskkill` process-tree cleanup in `lock.ts`, and report Antigravity `GetAllPlugins` host discovery and Windows Junction warnings in `doctor`.
+
 ## 0.2.1 - 2026-12-12
 
 - Fix flat monochrome mode brand logo disappearing in sandboxed `plugin://` / `SafeContentFrame` webviews by rendering an inline `currentColor` monochrome SVG in `OrchLogo`, inlining the `.boot-mark` SVG mask data URI, and adding `Access-Control-Allow-Origin` / `Cross-Origin-Resource-Policy` headers for static logo assets in `worker.mjs`.

@@ -30,15 +30,8 @@ export function resolveAgyBinary(preferredPath = "") {
     "/usr/local/bin/agy",
   ];
   for (const candidate of candidates) {
-    try {
-      const stat = fs.statSync(candidate);
-      if (stat.isFile()) {
-        fs.accessSync(candidate, fs.constants.X_OK);
-        return candidate;
-      }
-    } catch {
-      // continue
-    }
+    const resolved = resolveBinary(candidate);
+    if (resolved) return resolved;
   }
   return null;
 }
@@ -91,11 +84,14 @@ let inFlight = null;
 
 async function execAgy(binary, args, { env = process.env, timeout = 8000 } = {}) {
   try {
+    const isWinBatch = process.platform === "win32" && /\.(cmd|bat)$/i.test(binary);
     const { stdout, stderr } = await execFileAsync(binary, args, {
       encoding: "utf8",
       env,
       timeout,
       maxBuffer: 2 * 1024 * 1024,
+      shell: isWinBatch,
+      windowsHide: true,
     });
     return { ok: true, stdout: stdout || "", stderr: stderr || "" };
   } catch (err) {

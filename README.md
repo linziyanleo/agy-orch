@@ -39,22 +39,31 @@ Calling external CLIs through ad hoc shell scripts breaks down quickly. `agy-orc
 
 ## Quick install
 
-Requires macOS or Linux, Node.js >= 22.18.0 (Node 24 LTS recommended), Antigravity >= 2.34.0 (`>= 2.37.0` recommended; Insiders `>= 20261101000000`) for the Sidecar UI (or any Antigravity version with native Skills discovery for Skill + CLI only), Git, and at least one local CLI agent on `PATH` (Codex CLI by default). See [compatibility notes](docs/research/compatibility-and-node-threshold.md).
+Requires macOS, Linux, or Windows, Node.js >= 22.18.0 (Node 24 LTS recommended), Antigravity >= 2.34.0 (`>= 2.37.0` recommended; Insiders `>= 20261101000000`) for the Sidecar UI (or any Antigravity version with native Skills discovery for Skill + CLI only), Git, and at least one local CLI agent on `PATH` (Codex CLI by default). See [INSTALL.md](INSTALL.md) and [compatibility notes](docs/research/compatibility-and-node-threshold.md).
 
 Send this one-sentence prompt to your AI agent (Antigravity, Claude Code, Codex, or Cursor):
 
-> Install `agy-orch` from the latest GitHub Release (or `https://github.com/linziyanleo/agy-orch.git`) into `~/.gemini/antigravity/agy-orch-repo`, run `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs install`, add the global `agy-orch` skill via `npx -y skills add linziyanleo/agy-orch --skill agy-orch -g -y`, verify with `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs doctor`, and report the check results without restarting Antigravity.
+> Read the installation guide at `https://raw.githubusercontent.com/linziyanleo/agy-orch/main/INSTALL.md` (or clone `https://github.com/linziyanleo/agy-orch.git` and read `INSTALL.md`), choose the right install steps for my OS, shell, and agent environment, run the installation and `doctor` verification, and report the check results without restarting Antigravity.
 
 <details>
-<summary>Or install and hot-update in one terminal line</summary>
+<summary>Or install and hot-update in the terminal (macOS / Linux / Windows)</summary>
 
 ```bash
-# One-line install & doctor check
-(git -C ~/.gemini/antigravity/agy-orch-repo pull --ff-only 2>/dev/null || git clone https://github.com/linziyanleo/agy-orch.git ~/.gemini/antigravity/agy-orch-repo) && node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs install && npx -y skills add linziyanleo/agy-orch --skill agy-orch -g -y && node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs doctor
+# macOS / Linux (bash / zsh)
+REPO="$HOME/.gemini/antigravity/agy-orch-repo"
+(git -C "$REPO" pull --ff-only 2>/dev/null || git clone https://github.com/linziyanleo/agy-orch.git "$REPO") && node "$REPO/scripts/install.mjs" install --with-skill && node "$REPO/scripts/install.mjs" doctor
 
 # Check latest GitHub Release & apply SHA-256 verified zero-restart hot update later
-node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs upgrade --check
-node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs upgrade
+node "$REPO/scripts/install.mjs" upgrade --check
+node "$REPO/scripts/install.mjs" upgrade
+```
+
+```powershell
+# Windows (PowerShell — defaults to real-directory copy, no Junctions or npx needed)
+$Repo = Join-Path $env:USERPROFILE ".gemini\antigravity\agy-orch-repo"
+if (Test-Path (Join-Path $Repo ".git")) { git -C $Repo pull --ff-only } else { git clone https://github.com/linziyanleo/agy-orch.git $Repo }
+node (Join-Path $Repo "scripts\install.mjs") install --with-skill
+node (Join-Path $Repo "scripts\install.mjs") doctor
 ```
 
 </details>
@@ -79,4 +88,4 @@ See [SECURITY.md](SECURITY.md) for the complete trust and host-integration bound
 
 ---
 
-References: [Handoff and schemas](skills/agy-orch/references/handoff-and-schemas.md) · [Triage and disposition](skills/agy-orch/references/triage-and-disposition.md) · [Backends and config](skills/agy-orch/references/backends-and-config.md) · [Release & versioning](docs/RELEASE-VERSIONING.md) · [Chinese walkthrough](docs/2026-11-25-14-37%20agy-orch接入配置与使用说明.md) · [MIT License](LICENSE)
+References: [Install guide](INSTALL.md) · [Handoff and schemas](skills/agy-orch/references/handoff-and-schemas.md) · [Triage and disposition](skills/agy-orch/references/triage-and-disposition.md) · [Backends and config](skills/agy-orch/references/backends-and-config.md) · [Release & versioning](docs/RELEASE-VERSIONING.md) · [Chinese walkthrough](docs/2026-11-25-14-37%20agy-orch接入配置与使用说明.md) · [MIT License](LICENSE)

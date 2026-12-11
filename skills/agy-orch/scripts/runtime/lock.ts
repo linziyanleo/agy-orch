@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -17,6 +18,9 @@ export function isPidAlive(pid: number): boolean {
 
 export function isProcessGroupAlive(pgid: number): boolean {
   if (!Number.isInteger(pgid) || pgid <= 0) return false;
+  if (process.platform === "win32") {
+    return isPidAlive(pgid);
+  }
   try {
     process.kill(-pgid, 0);
     return true;
@@ -39,6 +43,30 @@ export async function killProcessGroup(
   }
   if (!isProcessGroupAlive(pgid)) {
     return { dead: true, escalated_to_sigkill: false };
+  }
+
+  if (process.platform === "win32") {
+    try {
+      execFileSync("taskkill", ["/PID", String(pgid), "/T", "/F"], {
+        stdio: "ignore",
+        timeout: Math.max(graceMs, 3000),
+        windowsHide: true,
+      });
+    } catch {
+      try {
+        process.kill(pgid);
+      } catch {
+        // ignore if already exited
+      }
+    }
+    const deadline = Date.now() + 500;
+    while (Date.now() < deadline && isPidAlive(pgid)) {
+      await sleepMs(25);
+    }
+    return {
+      dead: !isPidAlive(pgid),
+      escalated_to_sigkill: true,
+    };
   }
 
   try {

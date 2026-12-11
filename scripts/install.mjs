@@ -45,8 +45,150 @@ export function buildCompatibility(nodeVersion = process.version) {
   };
 }
 
+const IS_WIN = process.platform === "win32";
+
 function fail(code, message) {
   return Object.assign(new Error(message), { code });
+}
+
+function normalizeComparePath(filePath) {
+  const resolved = path.resolve(String(filePath || ""));
+  return IS_WIN ? resolved.toLowerCase() : resolved;
+}
+
+export function sameFsPath(a, b) {
+  if (!a || !b) return false;
+  return normalizeComparePath(a) === normalizeComparePath(b);
+}
+
+function isSubpath(parentDir, targetPath) {
+  if (!parentDir || !targetPath) return false;
+  const parent = normalizeComparePath(parentDir);
+  const target = normalizeComparePath(targetPath);
+  const prefix = parent.endsWith(path.sep) ? parent : `${parent}${path.sep}`;
+  return target.startsWith(prefix);
+}
+
+export function resolveTarBin() {
+  if (IS_WIN) {
+    const sysTar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
+    if (fs.existsSync(sysTar)) return sysTar;
+  }
+  return "tar";
+}
+
+function isExecutableFile(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    if (!st.isFile()) return false;
+    if (!IS_WIN) fs.accessSync(filePath, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveCommandOnPath(command, pathEnv = process.env.PATH || "", pathextEnv = process.env.PATHEXT || "") {
+  if (!command || typeof command !== "string") return null;
+  const trimmed = command.trim();
+  if (!trimmed) return null;
+  const winExts = IS_WIN
+    ? [...new Set(
+        (pathextEnv || ".COM;.EXE;.BAT;.CMD")
+          .split(";")
+          .map((e) => e.trim())
+          .filter(Boolean)
+          .map((e) => (e.startsWith(".") ? e.toLowerCase() : `.${e.toLowerCase()}`)),
+      )]
+    : [""];
+  const orderedWinExts = IS_WIN
+    ? [
+        ...([".exe", ".cmd", ".bat", ".com"].filter((e) => winExts.includes(e))),
+        ...(winExts.filter((e) => ![".exe", ".cmd", ".bat", ".com"].includes(e))),
+      ]
+    : [""];
+
+  if (path.isAbsolute(trimmed) || trimmed.includes("/") || (IS_WIN && trimmed.includes("\\"))) {
+    if (isExecutableFile(trimmed)) return trimmed;
+    if (IS_WIN && !path.extname(trimmed)) {
+      for (const ext of orderedWinExts) {
+        if (isExecutableFile(`${trimmed}${ext}`)) return `${trimmed}${ext}`;
+      }
+    }
+    return null;
+  }
+
+  const hasExt = IS_WIN && Boolean(path.extname(trimmed));
+  const dirs = String(pathEnv || "").split(path.delimiter).filter(Boolean);
+  for (const dir of dirs) {
+    if (IS_WIN) {
+      if (hasExt) {
+        const cand = path.resolve(dir, trimmed);
+        if (isExecutableFile(cand)) return cand;
+      } else {
+        for (const ext of orderedWinExts) {
+          const cand = path.resolve(dir, `${trimmed}${ext}`);
+          if (isExecutableFile(cand)) return cand;
+        }
+      }
+    } else {
+      const cand = path.resolve(dir, trimmed);
+      if (isExecutableFile(cand)) return cand;
+    }
+  }
+  return null;
+}
+
+async function execCommand(command, args, opts = {}) {
+  const resolved = resolveCommandOnPath(command) || command;
+  if (IS_WIN && /\.(cmd|bat)$/i.test(resolved)) {
+    const comspec = process.env.ComSpec || "cmd.exe";
+    const quoteArg = (arg) => (/[\s"&|<>^()]/.test(arg) ? `"${arg.replace(/"/g, '""')}"` : arg);
+    const cmdLine = [quoteArg(resolved), ...args.map(quoteArg)].join(" ");
+    return await exec(comspec, ["/d", "/s", "/c", cmdLine], { windowsHide: true, ...opts });
+  }
+  return await exec(resolved, args, { windowsHide: true, ...opts });
+}
+
+function stageDirFor(destination, prefix) {
+  const parent = path.dirname(destination);
+  const grandParent = path.dirname(parent);
+  fs.mkdirSync(parent, { recursive: true });
+  // On Windows, staging outside `plugins/` prevents Antigravity's directory watcher from
+  // locking the temporary folder during atomic rename.
+  if (IS_WIN && grandParent && grandParent !== parent && fs.existsSync(grandParent)) {
+    try {
+      return fs.mkdtempSync(path.join(grandParent, prefix));
+    } catch {
+      // fall back to parent directory
+    }
+  }
+  return fs.mkdtempSync(path.join(parent, prefix));
+}
+
+async function moveDirWithRetry(from, to) {
+  const retryable = new Set(["EPERM", "EBUSY", "EACCES"]);
+  const delays = [50, 100, 200, 400, 600];
+  for (let i = 0; i <= delays.length; i++) {
+    try {
+      fs.renameSync(from, to);
+      return;
+    } catch (err) {
+      if (!IS_WIN || !retryable.has(err?.code)) throw err;
+      if (i < delays.length) {
+        await delay(delays[i]);
+        continue;
+      }
+      // Final fallback on Windows when AV/watcher holds a transient handle on the staged folder.
+      fs.cpSync(from, to, { recursive: true });
+      try {
+        fs.rmSync(from, { recursive: true, force: true });
+      } catch {
+        // best-effort cleanup of temp staging dir
+      }
+      return;
+    }
+  }
 }
 
 function lstat(file) {
@@ -581,6 +723,13 @@ function copyFileAtomic(from, to) {
     try {
       fs.symlinkSync(linkTarget, temp);
       fs.renameSync(temp, to);
+    } catch (err) {
+      if (IS_WIN && err?.code === "EPERM" && fs.existsSync(from) && fs.statSync(from).isFile()) {
+        fs.copyFileSync(from, temp);
+        fs.renameSync(temp, to);
+      } else {
+        throw err;
+      }
     } finally {
       fs.rmSync(temp, { force: true });
     }
@@ -736,11 +885,11 @@ function syncInstalledSkillsInternal(pluginRoot, home = os.homedir(), { backupDi
     }
     if (seen.has(realTarget)) continue;
     seen.add(realTarget);
-    if (realTarget === sourceSkillDir) {
+    if (sameFsPath(realTarget, sourceSkillDir)) {
       synced.push({ path: realTarget, mode: "linked" });
       continue;
     }
-    if (!realTarget.startsWith(`${realHome}${path.sep}`)) continue;
+    if (!isSubpath(realHome, realTarget)) continue;
     if (!fs.statSync(realTarget, { throwIfNoEntry: false })?.isDirectory()) continue;
     const targetSkillMd = path.join(realTarget, "SKILL.md");
     if (!fs.existsSync(targetSkillMd)) continue;
@@ -1589,9 +1738,10 @@ function collectReleaseFiles(baseDir, relDir = "") {
 }
 
 async function extractAndVerifyArchive(tarballPath, extractDir) {
+  const tarBin = resolveTarBin();
   let listing;
   try {
-    ({ stdout: listing } = await exec("tar", ["-tzf", tarballPath], { timeout: 30_000 }));
+    ({ stdout: listing } = await exec(tarBin, ["-tzf", tarballPath], { timeout: 30_000, windowsHide: true }));
   } catch (err) {
     throw fail("INVALID_RELEASE_ARCHIVE", `Failed to inspect release archive: ${err.stderr?.trim() || err.message}`);
   }
@@ -1612,7 +1762,7 @@ async function extractAndVerifyArchive(tarballPath, extractDir) {
 
   fs.mkdirSync(extractDir, { recursive: true });
   try {
-    await exec("tar", ["-xzf", tarballPath, "-C", extractDir], { timeout: 60_000 });
+    await exec(tarBin, ["-xzf", tarballPath, "-C", extractDir], { timeout: 60_000, windowsHide: true });
   } catch (err) {
     throw fail("INVALID_RELEASE_ARCHIVE", `Failed to extract release archive: ${err.stderr?.trim() || err.message}`);
   }
@@ -2062,17 +2212,17 @@ async function findPanels(root) {
     try {
       const file = path.join(dir, name);
       const entry = lstat(file);
-      if (!entry?.isFile() || (entry.mode & 0o077) !== 0) return null;
+      if (!entry?.isFile() || (!IS_WIN && (entry.mode & 0o077) !== 0)) return null;
       const pid = Number(name.slice(0, -5));
       if (!isPidAlive(pid)) {
         fs.rmSync(file, { force: true });
         return null;
       }
       const instance = readJson(file);
-      if (instance.pluginRoot !== realRoot || !Number.isInteger(instance.port)
+      if (!sameFsPath(instance.pluginRoot, realRoot) || !Number.isInteger(instance.port)
           || instance.port < 1 || instance.port > 65535 || typeof instance.token !== "string") return null;
       const { response, data } = await panelRequest(instance, "/api/health");
-      return response.ok && data.bootId === instance.bootId && data.pluginRoot === realRoot ? instance : null;
+      return response.ok && data.bootId === instance.bootId && sameFsPath(data.pluginRoot, realRoot) ? instance : null;
     } catch {
       return null;
     }
@@ -2116,37 +2266,59 @@ function locations(home) {
     hostDir,
     config: path.join(hostDir, "config.json"),
     plugin: path.join(hostDir, "plugins", "agy-orch"),
+    skill: path.join(hostDir, "skills", "agy-orch"),
     record: path.join(hostDir, "agy-orch-install.json"),
     defaultRepoDir: path.join(home, ".gemini", "antigravity", "agy-orch-repo"),
   };
 }
 
 async function cloneInto(destination, repo, branch) {
-  const parent = path.dirname(destination);
-  fs.mkdirSync(parent, { recursive: true });
-  const temp = fs.mkdtempSync(path.join(parent, ".agy-orch-clone-"));
+  const temp = stageDirFor(destination, ".agy-orch-clone-");
   try {
     await git(process.cwd(), ["clone", ...(branch ? ["--branch", branch] : []), "--", repo, temp], 60_000);
     if (!pluginAt(temp)) throw fail("INVALID_PLUGIN", "The repository does not contain a complete agy-orch plugin.");
-    fs.renameSync(temp, destination);
+    await moveDirWithRetry(temp, destination);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
 }
 
+function copyTreeFiltered(source, destination) {
+  const skipNames = new Set([".git", "node_modules", "dist", ".DS_Store", "Thumbs.db"]);
+  fs.mkdirSync(destination, { recursive: true });
+  for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
+    if (skipNames.has(entry.name)) continue;
+    const from = path.join(source, entry.name);
+    const to = path.join(destination, entry.name);
+    if (entry.isDirectory()) {
+      copyTreeFiltered(from, to);
+    } else if (entry.isFile() || entry.isSymbolicLink()) {
+      copyFileAtomic(from, to);
+    }
+  }
+}
+
 async function copyInto(source, destination) {
-  const parent = path.dirname(destination);
-  const temp = fs.mkdtempSync(path.join(parent, ".agy-orch-copy-"));
+  const temp = stageDirFor(destination, ".agy-orch-copy-");
   try {
     const status = await inspectGitUpdateStatus(source);
+    if (!status.isGitRepo) {
+      copyTreeFiltered(source, temp);
+      await moveDirWithRetry(temp, destination);
+      return;
+    }
     await git(source, ["clone", "--no-hardlinks", "--no-checkout", "--", source, temp]);
     if (status.remoteName) {
       const url = await git(source, ["remote", "get-url", status.remoteName]);
       const upstream = url.startsWith(".") || (!url.includes(":") && !path.isAbsolute(url))
         ? path.resolve(source, url) : url;
       await git(temp, ["remote", "set-url", "origin", upstream]);
-      await git(temp, ["config", `branch.${status.branch}.merge`, `refs/heads/${status.remoteBranch}`]);
-      await git(temp, ["update-ref", `refs/remotes/origin/${status.remoteBranch}`, status.remoteHead]);
+      if (status.branch && status.remoteBranch) {
+        await git(temp, ["config", `branch.${status.branch}.merge`, `refs/heads/${status.remoteBranch}`]);
+        if (status.remoteHead) {
+          await git(temp, ["update-ref", `refs/remotes/origin/${status.remoteBranch}`, status.remoteHead]);
+        }
+      }
     }
     await git(temp, ["reset", "--mixed", "HEAD"]);
     const files = await git(source, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]);
@@ -2156,11 +2328,95 @@ async function copyInto(source, destination) {
       if (!entry || !(entry.isFile() || entry.isSymbolicLink())) continue;
       const to = path.join(temp, relative);
       fs.mkdirSync(path.dirname(to), { recursive: true });
-      fs.cpSync(from, to, { verbatimSymlinks: true });
+      try {
+        fs.cpSync(from, to, { verbatimSymlinks: true });
+      } catch (err) {
+        if (IS_WIN && err?.code === "EPERM") {
+          fs.cpSync(from, to, { verbatimSymlinks: false });
+        } else {
+          throw err;
+        }
+      }
     }
-    fs.renameSync(temp, destination);
+    await moveDirWithRetry(temp, destination);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+function installGlobalSkillCopy(sourceRoot, targetSkillDir) {
+  const sourceSkillDir = path.join(sourceRoot, "skills", "agy-orch");
+  if (!fs.existsSync(path.join(sourceSkillDir, "SKILL.md"))) {
+    throw fail("INVALID_PLUGIN", `Missing skills/agy-orch/SKILL.md under ${sourceRoot}`);
+  }
+  const existing = lstat(targetSkillDir);
+  let replacedSymlink = false;
+  if (existing?.isSymbolicLink()) {
+    fs.unlinkSync(targetSkillDir);
+    replacedSymlink = true;
+  } else if (existing && !existing.isDirectory()) {
+    throw fail("SKILL_PATH_EXISTS", `Cannot install skill at non-directory path: ${targetSkillDir}`);
+  }
+  fs.mkdirSync(targetSkillDir, { recursive: true });
+  const sourceFiles = collectSkillFiles(sourceSkillDir);
+  const sourceSet = new Set(sourceFiles);
+  for (const rel of sourceFiles) {
+    const to = path.resolve(targetSkillDir, rel);
+    if (!sameFsPath(to, targetSkillDir) && !isSubpath(targetSkillDir, to)) continue;
+    copyFileAtomic(path.join(sourceSkillDir, rel), to);
+  }
+  for (const rel of collectSkillFiles(targetSkillDir)) {
+    if (sourceSet.has(rel)) continue;
+    const stale = path.resolve(targetSkillDir, rel);
+    if (isSubpath(targetSkillDir, stale)) {
+      fs.rmSync(stale, { force: true });
+      pruneEmptyParents(path.dirname(stale), targetSkillDir);
+    }
+  }
+  return {
+    path: targetSkillDir,
+    mode: "copy",
+    files: sourceFiles.length,
+    replacedSymlink,
+  };
+}
+
+async function probeHostPluginDiscovery() {
+  const lsAddr = process.env.ANTIGRAVITY_LS_ADDRESS?.trim();
+  const csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN?.trim();
+  if (!lsAddr || !csrfToken) {
+    return { checked: false, discovered: null, disabled: null, path: null };
+  }
+  try {
+    const response = await fetch(
+      `http://${lsAddr}/exa.language_server_pb.LanguageServerService/GetAllPlugins`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-codeium-csrf-token": csrfToken,
+        },
+        body: "{}",
+        redirect: "error",
+        signal: AbortSignal.timeout(1500),
+      },
+    );
+    if (!response.ok) {
+      return { checked: false, discovered: null, disabled: null, path: null };
+    }
+    const payload = await response.json();
+    const plugins = Array.isArray(payload?.plugins) ? payload.plugins : [];
+    const match = plugins.find(
+      (p) => p?.name === "agy-orch" || (typeof p?.path === "string" && /(?:\/|\\)agy-orch\/?$/i.test(p.path)),
+    );
+    return {
+      checked: true,
+      discovered: Boolean(match),
+      disabled: match ? Boolean(match.disabled) : null,
+      path: match?.path ?? null,
+    };
+  } catch {
+    return { checked: false, discovered: null, disabled: null, path: null };
   }
 }
 
@@ -2168,6 +2424,7 @@ async function ensureRemovableClone(root) {
   if (!lstat(root)) return;
   if (!lstat(root).isDirectory() || !pluginAt(root)) throw fail("UNMANAGED_PATH", `Refusing to remove ${root}`);
   const gitStatus = await inspectGitUpdateStatus(root);
+  if (!gitStatus.isGitRepo) return;
   const meta = readReleaseMeta(root);
   const managedReleaseFiles = new Set(
     meta?.appliedVia === "release-bundle" && Array.isArray(meta.files) ? meta.files : [],
@@ -2197,23 +2454,63 @@ function setRegistration(configFile, enabled) {
 }
 
 async function install(loc, flags, record) {
-  const cwdRoot = await git(process.cwd(), ["rev-parse", "--show-toplevel"]).catch(() => "");
+  const rawCwdRoot = await git(process.cwd(), ["rev-parse", "--show-toplevel"]).catch(() => "");
+  const cwdRoot = rawCwdRoot ? path.resolve(rawCwdRoot) : "";
   const localRoot = cwdRoot && pluginAt(cwdRoot) ? cwdRoot : ROOT;
   const useLocal = flags.local || (!flags.repo && !flags.branch && !flags.dir && !record.source
     && cwdRoot && pluginAt(cwdRoot));
   const source = useLocal ? localRoot : path.resolve(flags.dir || record.source || loc.defaultRepoDir);
+  if (flags.copy && flags.link) {
+    throw fail("USAGE", "Cannot combine --copy and --link.");
+  }
+
+  // Skill-only installation (no Antigravity plugin or Sidecar UI registration).
+  if (flags["skill-only"]) {
+    let managed = sameFsPath(record.source, source) && record.managed === true;
+    if (!lstat(source) && !useLocal) {
+      await cloneInto(source, flags.repo || DEFAULT_REPO, flags.branch);
+      managed = true;
+    } else if (!pluginAt(source)) {
+      throw fail("INVALID_PLUGIN", `No agy-orch plugin at ${source}`);
+    } else if (!useLocal) {
+      const tracking = await inspectGitUpdateStatus(source);
+      if ((flags.repo && flags.repo !== await git(source, ["remote", "get-url", tracking.remoteName || "origin"]))
+          || (flags.branch && flags.branch !== tracking.branch)) {
+        throw fail("SOURCE_MISMATCH", "The installed checkout already tracks a different repository or branch.");
+      }
+      if (tracking.isGitRepo) await pullUpdate(source);
+    }
+    const configInit = JSON.parse((await exec(process.execPath, [path.join(source, "bin", "agy-orch.mjs"),
+      "config", "init"], { timeout: 10_000 })).stdout);
+    const skillInstall = installGlobalSkillCopy(source, loc.skill);
+    writeJsonAtomic(loc.record, {
+      ...record,
+      source,
+      managed,
+      mode: record.mode || "skill-only",
+      managedSkill: true,
+    });
+    return { ...await doctor(loc, source), configInit, skillInstall };
+  }
+
   const pluginEntry = lstat(loc.plugin);
-  const copy = flags.copy || record.mode === "copy";
-  if (pluginEntry && (copy ? !pluginEntry.isDirectory() || record.mode !== "copy" || record.source !== source
-    : !pluginEntry.isSymbolicLink() || path.resolve(path.dirname(loc.plugin), fs.readlinkSync(loc.plugin)) !== source)) {
+  const copy = flags.copy ? true : flags.link ? false : record.mode === "copy" ? true : record.mode === "link" ? false : IS_WIN;
+  const existingLinkTarget = pluginEntry?.isSymbolicLink()
+    ? path.resolve(path.dirname(loc.plugin), fs.readlinkSync(loc.plugin))
+    : null;
+  const canMigrateWinJunctionToCopy =
+    IS_WIN && copy && pluginEntry?.isSymbolicLink() && existingLinkTarget && sameFsPath(existingLinkTarget, source);
+  if (pluginEntry && !canMigrateWinJunctionToCopy && (copy
+    ? !pluginEntry.isDirectory() || record.mode !== "copy" || !sameFsPath(record.source, source)
+    : !pluginEntry.isSymbolicLink() || !sameFsPath(existingLinkTarget, source))) {
     throw fail("PLUGIN_PATH_EXISTS", `An existing install occupies ${loc.plugin}. Uninstall it before switching location or mode.`);
   }
-  if (source === loc.plugin || loc.plugin.startsWith(`${source}${path.sep}`)) {
+  if (sameFsPath(source, loc.plugin) || isSubpath(source, loc.plugin)) {
     throw fail("INVALID_INSTALL_DIR", "The source checkout must be separate from the plugin directory.");
   }
   // Validate the host config before changing the filesystem.
   readJson(loc.config);
-  let managed = record.source === source && record.managed === true;
+  let managed = sameFsPath(record.source, source) && record.managed === true;
   if (!lstat(source) && !useLocal) {
     await cloneInto(source, flags.repo || DEFAULT_REPO, flags.branch);
     managed = true;
@@ -2230,41 +2527,107 @@ async function install(loc, flags, record) {
   const configInit = JSON.parse((await exec(process.execPath, [path.join(source, "bin", "agy-orch.mjs"),
     "config", "init"], { timeout: 10_000 })).stdout);
   fs.mkdirSync(path.dirname(loc.plugin), { recursive: true });
-  if (!pluginEntry) {
+  if (canMigrateWinJunctionToCopy) {
+    fs.unlinkSync(loc.plugin);
+    await copyInto(source, loc.plugin);
+  } else if (!pluginEntry) {
     if (copy) await copyInto(source, loc.plugin);
     else fs.symlinkSync(source, loc.plugin, "junction");
   } else if (copy && !useLocal) {
     await pullUpdate(loc.plugin);
   }
-  writeJsonAtomic(loc.record, { source, managed, mode: copy ? "copy" : "link" });
+  const existingSkill = lstat(loc.skill);
+  const shouldInstallSkill = !flags["no-skill"] && (
+    Boolean(flags["with-skill"]) ||
+    (IS_WIN && Boolean(existingSkill?.isSymbolicLink())) ||
+    Boolean(record.managedSkill)
+  );
+  const skillInstall = shouldInstallSkill ? installGlobalSkillCopy(source, loc.skill) : null;
+  writeJsonAtomic(loc.record, {
+    source,
+    managed,
+    mode: copy ? "copy" : "link",
+    ...(shouldInstallSkill ? { managedSkill: true } : record.managedSkill ? { managedSkill: true } : {}),
+  });
   setRegistration(loc.config, true);
-  return { ...await doctor(loc, source), configInit };
+  return { ...await doctor(loc, source), configInit, ...(skillInstall ? { skillInstall } : {}) };
 }
 
 async function doctor(loc, source) {
   const entry = lstat(loc.plugin);
   const verified = entry ? pluginAt(loc.plugin) : false;
   const active = verified ? loc.plugin : source;
-  const [gitStatus, instances, cdp, codex] = await Promise.all([
+  const skillEntry = lstat(loc.skill);
+  const skillVerified = Boolean(skillEntry && fs.existsSync(path.join(loc.skill, "SKILL.md")));
+  const bundledSkill = Boolean(verified && fs.existsSync(path.join(loc.plugin, "skills", "agy-orch", "SKILL.md")));
+  const codexBin = resolveCommandOnPath("codex");
+  const [gitStatus, instances, cdp, codex, hostDiscovery] = await Promise.all([
     inspectGitUpdateStatus(active),
     findPanels(active),
     probeCdpPorts(),
-    exec("codex", ["--version"], { timeout: 4000 }).then(({ stdout }) => {
-      const binary = (process.env.PATH || "").split(path.delimiter).map((dir) => path.resolve(dir, "codex"))
-        .find((file) => {
-          try { fs.accessSync(file, fs.constants.X_OK); return fs.statSync(file).isFile(); }
-          catch { return false; }
-        });
-      return { available: true, path: binary ?? null, version: stdout.trim() };
-    }).catch(() => ({ available: false, path: null, version: null })),
+    (codexBin
+      ? execCommand(codexBin, ["--version"], { timeout: 4000 }).then(({ stdout }) => ({
+          available: true,
+          path: codexBin,
+          version: stdout.trim(),
+        }))
+      : execCommand("codex", ["--version"], { timeout: 4000 }).then(({ stdout }) => ({
+          available: true,
+          path: null,
+          version: stdout.trim(),
+        }))
+    ).catch(() => ({ available: false, path: null, version: null })),
+    probeHostPluginDiscovery(),
   ]);
-  const enabled = readJson(loc.config).plugins?.["agy-orch"]?.enabled === true;
-  return { nodeVersion: process.version, compatibility: buildCompatibility(process.version),
-    plugin: { path: loc.plugin, installed: Boolean(entry), verified,
-    enabled, symlink: Boolean(entry?.isSymbolicLink()), target: verified ? fs.realpathSync(loc.plugin) : null },
-    git: gitStatus, codex, sidecar: { running: instances.length > 0, ports: instances.map(({ port }) => port) },
+  const hostConfigPlugin = readJson(loc.config).plugins?.["agy-orch"];
+  const enabled = hostConfigPlugin?.enabled === true
+    || (hostConfigPlugin?.enabled !== false && hostDiscovery.discovered === true && hostDiscovery.disabled === false);
+  const compatibility = buildCompatibility(process.version);
+  const warnings = [];
+  if (!compatibility.nodeSupported) {
+    warnings.push(`Node.js ${process.version} is below minimum ${compatibility.minNodeVersion}.`);
+  }
+  if (IS_WIN && entry?.isSymbolicLink()) {
+    warnings.push(
+      "Windows NTFS Junction/symlink detected at plugin path; Antigravity on Windows skips Junction plugins. Reinstall with --copy.",
+    );
+  }
+  if (IS_WIN && skillEntry?.isSymbolicLink()) {
+    warnings.push(
+      "Windows NTFS Junction/symlink detected at global skill path (~/.gemini/config/skills/agy-orch); reinstall with --with-skill (or `skills add --copy`) for a real directory copy.",
+    );
+  }
+  if (hostDiscovery.checked && verified && !hostDiscovery.discovered) {
+    warnings.push(
+      "Antigravity Language Server did not list agy-orch in GetAllPlugins. Verify the plugin directory is a real directory (not a Windows Junction) or reload Antigravity.",
+    );
+  }
+  return {
+    platform: process.platform,
+    nodeVersion: process.version,
+    compatibility,
+    plugin: {
+      path: loc.plugin,
+      installed: Boolean(entry),
+      verified,
+      enabled,
+      symlink: Boolean(entry?.isSymbolicLink()),
+      target: verified ? fs.realpathSync(loc.plugin) : null,
+    },
+    skill: {
+      path: loc.skill,
+      installed: skillVerified,
+      symlink: Boolean(skillEntry?.isSymbolicLink()),
+      bundledInPlugin: bundledSkill,
+    },
+    hostDiscovery,
+    git: gitStatus,
+    codex,
+    sidecar: { running: instances.length > 0, ports: instances.map(({ port }) => port) },
     cdp: { available: cdp.some(({ available }) => available), ports: cdp.map(({ file, port, available }) =>
-      ({ file, port, available })) } };
+      ({ file, port, available })) },
+    warnings,
+  };
 }
 
 async function uninstall(loc, record) {
@@ -2276,15 +2639,36 @@ async function uninstall(loc, record) {
   if (record.managed) await ensureRemovableClone(record.source);
   if (lstat(loc.config)) setRegistration(loc.config, false);
   if (entry?.isSymbolicLink()) fs.unlinkSync(loc.plugin);
-  else if (entry) fs.rmSync(loc.plugin, { recursive: true });
-  if (record.managed && lstat(record.source)) fs.rmSync(record.source, { recursive: true });
+  else if (entry) fs.rmSync(loc.plugin, { recursive: true, maxRetries: 5, retryDelay: 100 });
+  let removedSkill = null;
+  if (record.managedSkill && lstat(loc.skill)) {
+    const sk = lstat(loc.skill);
+    if (sk?.isSymbolicLink()) fs.unlinkSync(loc.skill);
+    else if (sk) fs.rmSync(loc.skill, { recursive: true, maxRetries: 5, retryDelay: 100 });
+    removedSkill = loc.skill;
+  }
+  if (record.managed && lstat(record.source)) fs.rmSync(record.source, { recursive: true, maxRetries: 5, retryDelay: 100 });
   fs.rmSync(loc.record, { force: true });
-  return { removedPlugin: loc.plugin, removedCheckout: record.managed ? record.source : null };
+  return {
+    removedPlugin: loc.plugin,
+    removedCheckout: record.managed ? record.source : null,
+    ...(removedSkill ? { removedSkill } : {}),
+  };
 }
 
 async function main([command, ...args]) {
   const options = {
-    install: { repo: "string", branch: "string", dir: "string", local: "boolean", copy: "boolean" },
+    install: {
+      repo: "string",
+      branch: "string",
+      dir: "string",
+      local: "boolean",
+      copy: "boolean",
+      link: "boolean",
+      "with-skill": "boolean",
+      "no-skill": "boolean",
+      "skill-only": "boolean",
+    },
     upgrade: { check: "boolean", dir: "string", force: "boolean", mode: "string", "manifest-url": "string" },
     doctor: {}, status: {}, uninstall: {},
   };
@@ -2298,10 +2682,11 @@ async function main([command, ...args]) {
   if (command === "doctor" || command === "status") return doctor(loc, source);
   if (command === "uninstall") return uninstall(loc, record);
   if (!values.dir && !record.source && !lstat(source)) {
-    const local = await git(process.cwd(), ["rev-parse", "--show-toplevel"]).catch(() => "");
+    const rawLocal = await git(process.cwd(), ["rev-parse", "--show-toplevel"]).catch(() => "");
+    const local = rawLocal ? path.resolve(rawLocal) : "";
     if (local && pluginAt(local)) source = local;
   }
-  const root = record.mode === "copy" && source === record.source && lstat(loc.plugin) ? loc.plugin : source;
+  const root = record.mode === "copy" && sameFsPath(source, record.source) && lstat(loc.plugin) ? loc.plugin : source;
   const upgradeMode = (values.mode || "auto").trim().toLowerCase();
   const manifestUrl = values["manifest-url"] || "";
   const preferRelease =
@@ -2374,7 +2759,7 @@ async function main([command, ...args]) {
   };
 }
 
-if (process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && fs.existsSync(process.argv[1]) && sameFsPath(fs.realpathSync(process.argv[1]), fileURLToPath(import.meta.url))) {
   try {
     console.log(JSON.stringify({ ok: true, ...await main(process.argv.slice(2)) }, null, 2));
   } catch (err) {

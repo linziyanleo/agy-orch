@@ -21,9 +21,34 @@ const exec = promisify(execFile);
 const root = path.resolve(import.meta.dirname, "..");
 const installer = path.join(root, "scripts", "install.mjs");
 
+async function terminateProcessTree(child: ReturnType<typeof spawn>) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = once(child, "exit");
+  if (process.platform === "win32" && child.pid) {
+    try {
+      execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+        stdio: "ignore",
+        timeout: 4000,
+        windowsHide: true,
+      });
+    } catch {
+      try { child.kill("SIGTERM"); } catch { /* ignore */ }
+    }
+  } else {
+    child.kill("SIGTERM");
+  }
+  await Promise.race([exited, delay(3000)]);
+}
+
 function tempDir(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orch-settings-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 150 });
+    } catch {
+      // ignore transient Windows handle locks on temp dir after child process exits
+    }
+  });
   return dir;
 }
 
@@ -50,9 +75,13 @@ function setupInstaller(t: TestContext) {
     ANTIGRAVITY_SIDECAR_WEB_PORT: "", ANTIGRAVITY_SIDECAR_UI_TOKEN: "", AGY_ORCH_PANEL_NO_LISTEN: "",
     PATH: `${path.dirname(process.execPath)}${path.delimiter}${path.join(base, "bin")}${path.delimiter}${process.env.PATH}` };
   for (const dir of [home, source]) fs.mkdirSync(dir);
-  const codex = path.join(base, "bin", "codex");
-  write(codex, "#!/bin/sh\nprintf 'codex-cli installer-test\\n'\n");
-  fs.chmodSync(codex, 0o755);
+  if (process.platform === "win32") {
+    write(path.join(base, "bin", "codex.cmd"), "@echo codex-cli installer-test\r\n");
+  } else {
+    const codex = path.join(base, "bin", "codex");
+    write(codex, "#!/bin/sh\nprintf 'codex-cli installer-test\\n'\n");
+    fs.chmodSync(codex, 0o755);
+  }
   function git(cwd: string, ...args: string[]) {
     return execFileSync("git", args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   }
@@ -109,7 +138,7 @@ test("installer: clone, doctor, read-only check, dirty guard, fast-forward and s
   write(path.join(f.state, "persistent.txt"), "keep");
   write(f.hostConfig, '{"plugins":{"other":{"enabled":false}},"sidecars":{"other/tools":{"enabled":false}}}\n');
   const checkout = path.join(f.home, ".gemini/antigravity/agy-orch-repo");
-  const installed = await f.run(["install", "--repo", f.bare, "--branch", "releases/test"]);
+  const installed = await f.run(["install", "--link", "--repo", f.bare, "--branch", "releases/test"]);
   assert.equal(installed.plugin.target, fs.realpathSync(checkout));
   assert.equal(installed.plugin.verified, true);
   assert.equal(installed.plugin.symlink, true);
@@ -152,10 +181,7 @@ test("installer: clone, doctor, read-only check, dirty guard, fast-forward and s
   let supervisorExited = false;
   supervisor.once("exit", () => { supervisorExited = true; });
   async function stop() {
-    if (supervisor.exitCode !== null || supervisor.signalCode !== null) return;
-    const exited = once(supervisor, "exit");
-    supervisor.kill("SIGTERM");
-    await exited;
+    await terminateProcessTree(supervisor);
   }
   const instanceDir = path.join(f.state, "panel-instances");
   const getInstance = async () => {
@@ -226,8 +252,11 @@ test("installer: clone, doctor, read-only check, dirty guard, fast-forward and s
 
 test("installer: local auto-detection preserves the source and --copy has an independent upgradable checkout", async (t) => {
   const f = setupInstaller(t);
-  const local = await f.run(["install"], { cwd: f.source });
-  assert.equal(local.plugin.target, fs.realpathSync(f.source));
+  const local = await f.run(["install", "--link"], { cwd: f.source });
+  assert.equal(
+    process.platform === "win32" ? local.plugin.target.toLowerCase() : local.plugin.target,
+    process.platform === "win32" ? fs.realpathSync(f.source).toLowerCase() : fs.realpathSync(f.source),
+  );
   assert.deepEqual(readJson(f.config), {});
   await f.run(["uninstall"]);
   assert.equal(fs.existsSync(f.source), true);
@@ -257,7 +286,7 @@ test("non-dev machine hot-update: non-git plugin copy (agy plugin install) syncs
   fs.mkdirSync(path.dirname(agentSkillDir), { recursive: true });
   fs.mkdirSync(path.dirname(geminiSkillLink), { recursive: true });
   fs.cpSync(path.join(f.source, "skills", "agy-orch"), agentSkillDir, { recursive: true });
-  fs.symlinkSync(agentSkillDir, geminiSkillLink);
+  fs.symlinkSync(agentSkillDir, geminiSkillLink, "junction");
 
   // Advance upstream with new plugin version, updated SKILL.md & web asset change
   const pkg = readJson(path.join(f.source, "plugin.json"));
@@ -288,11 +317,7 @@ test("non-dev machine hot-update: non-git plugin copy (agy plugin install) syncs
     stdio: "ignore",
   });
   t.after(async () => {
-    if (supervisor.exitCode === null && supervisor.signalCode === null) {
-      const exited = once(supervisor, "exit");
-      supervisor.kill("SIGTERM");
-      await exited;
-    }
+    await terminateProcessTree(supervisor);
   });
 
   const instanceDir = path.join(f.state, "panel-instances");
@@ -366,8 +391,8 @@ test("roles API: live model catalog, token scope, CORS and atomic partial update
     }
   });
 
-  const fake = path.join(home, "codex.mjs");
-  write(fake, `#!${process.execPath}
+  const fakeScript = path.join(home, "codex.mjs");
+  write(fakeScript, `#!${process.execPath}
 import { createInterface } from "node:readline";
 if (process.argv.includes("--version")) {
   console.log("codex-cli 0.0.1-test");
@@ -382,16 +407,26 @@ if (process.argv.includes("--version")) {
   }
 }
 `);
-  fs.chmodSync(fake, 0o755);
-  const fakeAgy = path.join(home, "agy.mjs");
-  write(fakeAgy, `#!${process.execPath}
+  fs.chmodSync(fakeScript, 0o755);
+  let fake = fakeScript;
+  if (process.platform === "win32") {
+    fake = path.join(home, "codex.cmd");
+    write(fake, `@echo off\r\n"${process.execPath}" "${fakeScript}" %*\r\n`);
+  }
+  const fakeAgyScript = path.join(home, "agy.mjs");
+  write(fakeAgyScript, `#!${process.execPath}
 if (process.argv.includes("--help")) {
   console.log("  --effort  Reasoning effort (none|low|medium|high|xhigh|max)");
 } else if (process.argv.includes("models")) {
   process.stdout.write("\\r⠋ Fetching available models...\\rgemini-4-neon-xhigh\\tGemini 4 Neon (XHigh)\\nclaude-opus-5-5-high  Claude Opus 5.5 (High)\\n");
 }
 `);
-  fs.chmodSync(fakeAgy, 0o755);
+  fs.chmodSync(fakeAgyScript, 0o755);
+  let fakeAgy = fakeAgyScript;
+  if (process.platform === "win32") {
+    fakeAgy = path.join(home, "agy.cmd");
+    write(fakeAgy, `@echo off\r\n"${process.execPath}" "${fakeAgyScript}" %*\r\n`);
+  }
   write(config, '{"defaults":{"max_rounds":8},"roles":{"reviewer":{"agent":"keep","model":"old-model"},"custom":{"backend":"codex"}},"other":{"kept":true}}\n');
   const panel = createPanelServer({ token: "panel-token", settingsToken: "settings-token", codexBinaryPath: fake,
     agyBinaryPath: fakeAgy, isStandalone: true });
@@ -531,11 +566,7 @@ test("host Settings Models card mount is removed while panel config, hot-reload 
     stdio: "ignore",
   });
   t.after(async () => {
-    if (supervisor.exitCode === null && supervisor.signalCode === null) {
-      const exited = once(supervisor, "exit");
-      supervisor.kill("SIGTERM");
-      await exited;
-    }
+    await terminateProcessTree(supervisor);
   });
 
   const instanceDir = path.join(state, "panel-instances");
