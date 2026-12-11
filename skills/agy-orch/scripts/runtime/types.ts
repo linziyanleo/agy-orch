@@ -253,7 +253,7 @@ export interface FindingDispositionRecord extends FindingDispositionInput {
 export interface ReportSources {
   commit: string;
   gitDir?: string;
-  links: { target: string; path: string; line: number }[];
+  links: { target: string; path: string; line: number; endLine?: number }[];
 }
 
 export interface RunRecord {

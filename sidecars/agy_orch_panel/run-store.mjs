@@ -333,12 +333,14 @@ export class RunStore {
         context.projectId = row?.project_id || "";
         context.title = row?.title || "";
         if (row?.workspace_uris) context.workspaceRoots = normalizeWorkspaceUris(JSON.parse(row.workspace_uris));
-      } else {
+      }
+      const effectiveRoots = roots.length ? roots : context.workspaceRoots;
+      if (effectiveRoots.length) {
         const rows = db.prepare(`
           SELECT conversation_id FROM conversation_summaries
           WHERE EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(workspace_uris) THEN workspace_uris ELSE '[]' END) AS ws
             WHERE ws.value IN (SELECT value FROM json_each(?)))
-        `).all(JSON.stringify(roots.map((root) => pathToFileURL(root).href)));
+        `).all(JSON.stringify(effectiveRoots.map((root) => pathToFileURL(root).href)));
         for (const row of rows) context.conversations.add(row.conversation_id);
       }
     } catch {
@@ -704,7 +706,7 @@ export class RunStore {
   } = {}) {
     const all = this.#scanAllRuns(force);
     const roots = normalizeWorkspaceUris(workspaceUris);
-    const { currentProject, hostContext } = this.#scopeContext(conversationId, roots, projectId);
+    const { currentProject, effectiveRoots, hostContext } = this.#scopeContext(conversationId, roots, projectId);
     const maxItems = Math.max(1, Math.min(200, Number(limit) || 50));
     const archiveMode = archived === "archived" || archived === "all" ? archived : "active";
 
@@ -712,11 +714,13 @@ export class RunStore {
     let archivedCount = 0;
     let staleCount = 0;
     for (const run of all) {
-      const matchSource = hostContext?.conversations.has(run.conversation_id)
-        ? "workspace" : resolveMatchSource(run, conversationId, roots, currentProject);
+      let matchSource = resolveMatchSource(run, conversationId, effectiveRoots, currentProject);
+      if (matchSource === "global" && !run.project_id && run.conversation_id && hostContext?.conversations.has(run.conversation_id)) {
+        matchSource = "workspace";
+      }
       if (scope === "conversation" && matchSource !== "conversation") continue;
       if (scope === "unassigned" && (run.conversation_id || matchSource === "global")) continue;
-      if (scope === "workspace" && (roots.length || currentProject) && matchSource === "global") continue;
+      if (scope === "workspace" && (effectiveRoots.length || currentProject) && matchSource === "global") continue;
       if (command && command !== "all" && run.command !== command) continue;
       if (status && status !== "all" && run.execution_status !== status) continue;
 
@@ -781,12 +785,32 @@ export class RunStore {
     return activity;
   }
 
+  getStateCursor(linkedThreadsByRunId = null) {
+    const all = this.#scanAllRuns();
+    const parts = [String(this.#archiveStore.getVersion())];
+    for (const run of all) {
+      const cached = this.#runFileCache.get(`${run.run_id}.json`);
+      const runningAt =
+        run.execution_status === "running"
+          ? (inspectRunActivity(run.raw_events_path)?.updated_at ?? "")
+          : "";
+      parts.push(
+        `${run.run_id}:${cached?.mtimeMs ?? 0}:${cached?.size ?? 0}:${linkedThreadsByRunId?.get(run.run_id) ?? ""}:${runningAt}`,
+      );
+    }
+    return crypto.createHash("sha256").update(parts.join("|")).digest("hex").slice(0, 16);
+  }
+
   #scopeContext(conversationId, roots, projectId) {
     const runProject = projectId || (conversationId && this.#scanAllRuns().find(
       (run) => run.conversation_id === conversationId && run.project_id
     )?.project_id);
-    const hostContext = !runProject ? this.#lookupHostContext(conversationId, roots) : null;
-    return { currentProject: runProject || hostContext?.projectId, hostContext };
+    const hostContext = this.#lookupHostContext(conversationId, roots);
+    return {
+      currentProject: runProject || hostContext?.projectId,
+      effectiveRoots: roots.length ? roots : (hostContext?.workspaceRoots || []),
+      hostContext,
+    };
   }
 
   setRunArchived(runId, archived) {
@@ -876,9 +900,11 @@ export class RunStore {
     if (!run) return null;
 
     const roots = normalizeWorkspaceUris(workspaceUris);
-    const { currentProject, hostContext } = this.#scopeContext(conversationId, roots, projectId);
-    const matchSource = hostContext?.conversations.has(run.conversation_id)
-      ? "workspace" : resolveMatchSource(run, conversationId, roots, currentProject);
+    const { currentProject, effectiveRoots, hostContext } = this.#scopeContext(conversationId, roots, projectId);
+    let matchSource = resolveMatchSource(run, conversationId, effectiveRoots, currentProject);
+    if (matchSource === "global" && !run.project_id && run.conversation_id && hostContext?.conversations.has(run.conversation_id)) {
+      matchSource = "workspace";
+    }
     const listItem = this.#toListItem(run, matchSource, linkedThreadsByRunId,
       this.getDetailRevision(runId, linkedThreadsByRunId, stat, takeoverState(run)));
 
@@ -983,6 +1009,7 @@ export class RunStore {
   }
 
   async getCitedSource(runId, target) {
+    if (!runId || !/^[A-Za-z0-9._-]{3,128}$/.test(runId)) return null;
     const run = loadRun(runId);
     if (!run) return null;
     const sources = reportSources(run);
@@ -999,9 +1026,19 @@ export class RunStore {
         const { stdout } = await execFileAsync("git", [...location, "cat-file", "blob", sources.commit + ":" + link.path], {
           maxBuffer: 8 * 1024 * 1024, timeout: 5000,
         });
-        const firstLine = Math.max(1, link.line - 8);
-        const lines = stdout.split("\n").slice(firstLine - 1, link.line + 8);
-        return { commit: sources.commit, path: link.path, firstLine, lines };
+        const allLines = stdout.split("\n");
+        const endLine = Math.max(link.line, link.endLine || link.line);
+        const firstLine = Math.max(1, link.line - 6);
+        const lastLine = Math.min(allLines.length, Math.max(link.line + 6, Math.min(endLine + 4, link.line + 40)));
+        const lines = allLines.slice(firstLine - 1, lastLine);
+        return {
+          commit: sources.commit,
+          path: link.path,
+          firstLine,
+          highlightStart: link.line,
+          highlightEnd: endLine,
+          lines,
+        };
       } catch {
         // Historical runs may point at a removed worktree. Try the host workspace.
       }

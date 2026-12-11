@@ -124,3 +124,44 @@ test("a report requires a regular public markdown file in the actual session dir
   fs.symlinkSync(home, path.join(path.dirname(dir), other));
   assert.equal(readParentActivity(other, "external.md", home), null);
 });
+
+test("readParentActivity honors ANTIGRAVITY_APP_DATA_DIR and returns file path for single report reads", (t) => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-parent-appdata-"));
+  const customAppData = path.join(tempRoot, "custom-appdata");
+  const conversation = randomUUID();
+  const brainDir = path.join(customAppData, "brain", conversation);
+  const reportFile = path.join(brainDir, "summary-report.md");
+  const prevAppData = process.env.ANTIGRAVITY_APP_DATA_DIR;
+  process.env.ANTIGRAVITY_APP_DATA_DIR = customAppData;
+  t.mock.method(os, "homedir", () => path.join(tempRoot, "empty-home"));
+  t.after(() => {
+    if (prevAppData === undefined) delete process.env.ANTIGRAVITY_APP_DATA_DIR;
+    else process.env.ANTIGRAVITY_APP_DATA_DIR = prevAppData;
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  writeJson(path.join(brainDir, "summary-report.md.metadata.json"), {
+    userFacing: true,
+    summary: "AppData summary",
+  });
+  fs.writeFileSync(reportFile, "# Summary Report\n\nBody text.\n");
+
+  const index = readParentActivity(conversation, null) as {
+    reports: Array<{ name: string; summary: string }>;
+    timeline: unknown[];
+  };
+  assert.equal(index.reports.length, 1);
+  assert.equal(index.reports[0].name, "summary-report.md");
+  assert.equal(index.reports[0].summary, "AppData summary");
+
+  const doc = readParentActivity(conversation, "summary-report.md") as {
+    name: string;
+    path?: string;
+    text: string;
+  } | null;
+  assert.deepEqual(doc, {
+    name: "summary-report.md",
+    path: fs.realpathSync(reportFile),
+    text: "# Summary Report\n\nBody text.\n",
+  });
+});

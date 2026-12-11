@@ -644,6 +644,7 @@ export function createApiHandler({
             runningCodexTurnsCount: codexSummary.runningCodexTurnsCount + acpSummary.runningTurnsCount,
             unresolvedBlockingFindingsCount: runSummary.unresolvedBlockingFindingsCount,
             staleReviewsCount: runSummary.staleReviewsCount,
+            runsStateCursor: runStore.getStateCursor(codexSupervisor.linkedThreadsByRunId),
             cursor: `${runSummary.runsCursor}:${codexSupervisor.cursor}:${acpSupervisor?.cursor || 0}`,
             bootId,
             assetVersion: getAssetVersion(),

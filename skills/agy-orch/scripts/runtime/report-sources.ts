@@ -10,7 +10,7 @@ export function reportSources(run: RunRecord, captureRepository = false): Report
   const fp = run.post_fingerprint;
   if (run.command !== "dispatch" || !output || !("text" in output) || typeof output.text !== "string" ||
       !fp?.is_git || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(fp.head) || fp.status_error) return;
-  const targets = [...output.text.matchAll(/\[[^\]\n]*\]\(([^)\n]+)\)/g)];
+  const targets = [...output.text.matchAll(/\[[^\]\n]*\]\(((?:[^()\s\n]+|\([^()\s\n]*\))+)\)/g)];
   if (!targets.length) return;
   let prefix = "";
   let gitDir: string | undefined;
@@ -26,7 +26,8 @@ export function reportSources(run: RunRecord, captureRepository = false): Report
   }
   const sources: ReportSources = { commit: fp.head, gitDir, links: [] };
   for (const target of new Set(targets.map((match) => match[1]))) {
-    const [, raw, line] = /^(.*?)(?:(?::|#L)(\d+))?$/.exec(target) ?? [];
+    const [, raw, lineRaw, endRaw] =
+      /^(.*?)(?:(?:#L|:)(\d+)(?:C\d+)?(?:-(?:L)?(\d+)(?:C\d+)?)?(?::\d+)?)?$/i.exec(target) ?? [];
     if (!raw) continue;
     let file = raw;
     if (file.startsWith("file://")) {
@@ -36,7 +37,9 @@ export function reportSources(run: RunRecord, captureRepository = false): Report
     if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) continue;
     const repoPath = path.join(prefix, relative).split(path.sep).join("/");
     if (Object.hasOwn(fp.entries, repoPath)) continue;
-    sources.links.push({ target, path: repoPath, line: Number(line) || 1 });
+    const start = Number(lineRaw) || 1;
+    const end = endRaw ? Number(endRaw) : 0;
+    sources.links.push(end > start ? { target, path: repoPath, line: start, endLine: end } : { target, path: repoPath, line: start });
   }
   if (sources.links.length) return sources;
 }

@@ -46,9 +46,22 @@ function metadata(file) {
   try { return JSON.parse(readLocalText(file, METADATA_LIMIT)); } catch { return null; }
 }
 
-function findSession(conversationId, home) {
+function findSession(conversationId, home, appDataDir) {
   if (!UUID.test(conversationId)) return null;
-  const root = fs.realpathSync(home);
+  const effectiveAppDataDir = appDataDir ?? (home === undefined ? process.env.ANTIGRAVITY_APP_DATA_DIR : "");
+  if (effectiveAppDataDir) {
+    try {
+      const base = fs.realpathSync(effectiveAppDataDir);
+      const dir = path.join(base, "brain", conversationId);
+      if (localStat(dir)?.isDirectory()) return dir;
+    } catch { /* Fall back to standard ~/.gemini product directories. */ }
+  }
+  let root;
+  try {
+    root = fs.realpathSync(home ?? os.homedir());
+  } catch {
+    return null;
+  }
   for (const product of ["antigravity-insiders", "antigravity", "antigravity-ide", "antigravity-cli"]) {
     const dir = path.join(root, ".gemini", product, "brain", conversationId);
     if (localStat(dir)?.isDirectory()) return dir;
@@ -99,12 +112,13 @@ function reportMetadata(dir, name) {
   return { name, summary: typeof meta.summary === "string" ? meta.summary.slice(0, 280) : "" };
 }
 
-export function readParentActivity(conversationId, reportName = null, home = os.homedir()) {
-  const dir = findSession(conversationId, home);
+export function readParentActivity(conversationId, reportName = null, home, appDataDir) {
+  const dir = findSession(conversationId, home, appDataDir);
   if (reportName !== null) {
     if (!dir || !reportMetadata(dir, reportName)) return null;
-    const text = readLocalText(path.join(dir, reportName), REPORT_LIMIT);
-    return text === null ? null : { name: reportName, text };
+    const filePath = path.join(dir, reportName);
+    const text = readLocalText(filePath, REPORT_LIMIT);
+    return text === null ? null : { name: reportName, path: filePath, text };
   }
   if (!dir) return { reports: [], timeline: [] };
   const reports = filesIn(dir).filter(name => name.endsWith(".md"))
