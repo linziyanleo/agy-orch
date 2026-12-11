@@ -30,9 +30,10 @@ Antigravity 擅长界面、需求梳理和与你对齐方向，引入一个干�
 
 > **💬 复制发给 Agent（一键安装 / 升级 `agy-orch`）**：
 > 请帮我从 `https://github.com/linziyanleo/agy-orch.git` 拉取最新代码到 `~/.gemini/antigravity/agy-orch-repo`（若已存在则先 `git pull --ff-only`），然后执行：
-> 1. `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs install`（自动软链安装 Antigravity 插件与 `Orch 控制台` Sidecar、启用插件并初始化用户配置）；
-> 2. `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs doctor` 检查 `plugin.enabled`、`codex.available`、`sidecar.running` 和 `cdp.available`；
-> 3. 如果当前正在 Antigravity 内对话，请勿强杀客户端；向我汇报体检结果，并提示我可以随时在 **「系统设置 → 模型配置」** 或 **「Orch 控制台 → 设置」** 中点击「检查更新 / 立即热更新」完成零重启升级。
+> 1. `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs install`（自动软链安装 Antigravity 插件与 `Orch 控制台` Sidecar、启用插件并初始化用户配置；Antigravity 会自动加载插件内自带的 Skill）；
+> 2. `npx -y skills add linziyanleo/agy-orch --skill agy-orch -g -y`（顺便为本机其他 AI Agent 全局安装 `agy-orch` Skill，如 Claude Code / Codex / Cursor 等）；
+> 3. `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs doctor` 检查 `plugin.enabled`、`codex.available`、`sidecar.running` 和 `cdp.available`；
+> 4. 如果当前正在 Antigravity 内对话，请勿强杀客户端；向我汇报体检结果，并提示我可以随时在 **「系统设置 → 模型配置」** 或 **「Orch 控制台 → 设置」** 中点击「检查更新 / 立即热更新」完成零重启升级。
 
 ## Orch 控制台怎么用
 

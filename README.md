@@ -28,9 +28,10 @@ Copy and send this prompt to your AI Agent (Antigravity / Claude Code / Codex / 
 
 > **💬 Copy and send to your Agent (One-Line Install / Upgrade)**:
 > Clone `https://github.com/linziyanleo/agy-orch.git` into `~/.gemini/antigravity/agy-orch-repo` (or run `git pull --ff-only` if it already exists), then run:
-> 1. `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs install` (links and enables the Antigravity plugin + `Orch 控制台` Sidecar and initializes user config);
-> 2. `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs doctor` and report `plugin.enabled`, `codex.available`, `sidecar.running`, and `cdp.available`;
-> 3. Do not kill or restart Antigravity if running inside an active Antigravity session; let me know I can use **Settings → Models** or **Orch Console → Settings** anytime for zero-restart hot updates.
+> 1. `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs install` (links and enables the Antigravity plugin + `Orch 控制台` Sidecar and initializes user config; Antigravity loads the bundled plugin Skill automatically);
+> 2. `npx -y skills add linziyanleo/agy-orch --skill agy-orch -g -y` (globally installs the `agy-orch` Skill for other local AI Agents such as Claude Code / Codex / Cursor);
+> 3. `node ~/.gemini/antigravity/agy-orch-repo/scripts/install.mjs doctor` and report `plugin.enabled`, `codex.available`, `sidecar.running`, and `cdp.available`;
+> 4. Do not kill or restart Antigravity if running inside an active Antigravity session; let me know I can use **Settings → Models** or **Orch Console → Settings** anytime for zero-restart hot updates.
 
 ## Inside the Orch Console
 
