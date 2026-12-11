@@ -145,26 +145,17 @@ test("installer: clone, doctor, read-only check, dirty guard, fast-forward and s
   await once(listener, "listening");
   const { port } = listener.address() as { port: number };
   await new Promise((resolve) => listener.close(resolve));
-  let stopping = false;
-  let current: ReturnType<typeof spawn>;
-  let retired = 0;
-  function launch() {
-    current = spawn(process.execPath, [path.join(f.plugin, "sidecars/agy_orch_panel/main.mjs")], {
-      cwd: f.home, env: { ...f.env, ANTIGRAVITY_SIDECAR_WEB_PORT: String(port) }, stdio: "ignore",
-    });
-    current.once("exit", (code) => {
-      if (!stopping && code === 0) {
-        retired++;
-        launch();
-      }
-    });
-  }
-  launch();
+  // Launch main.mjs ONCE with NO external respawn loop: main.mjs must self-supervise
+  // Blue-Green worker hot-swaps on the exact same port while staying alive (matching real Antigravity).
+  const supervisor = spawn(process.execPath, [path.join(f.plugin, "sidecars/agy_orch_panel/main.mjs")], {
+    cwd: f.home, env: { ...f.env, ANTIGRAVITY_SIDECAR_WEB_PORT: String(port) }, stdio: "ignore",
+  });
+  let supervisorExited = false;
+  supervisor.once("exit", () => { supervisorExited = true; });
   async function stop() {
-    stopping = true;
-    if (current.exitCode !== null || current.signalCode !== null) return;
-    const exited = once(current, "exit");
-    current.kill("SIGTERM");
+    if (supervisor.exitCode !== null || supervisor.signalCode !== null) return;
+    const exited = once(supervisor, "exit");
+    supervisor.kill("SIGTERM");
     await exited;
   }
   const instanceDir = path.join(f.state, "panel-instances");
@@ -173,15 +164,27 @@ test("installer: clone, doctor, read-only check, dirty guard, fast-forward and s
     return entry ? readJson(path.join(instanceDir, entry)) : undefined;
   };
   try {
-    await waitFor(getInstance);
+    const firstInstance = await waitFor(getInstance);
     assert.deepEqual((await f.run(["status"])).sidecar, { running: true, ports: [port] });
+    // Verify index.html appends ?v=<assetVersion> cache-busters to static assets
+    const initialHtml = await (await fetch(`http://127.0.0.1:${port}/global`)).text();
+    assert.match(initialHtml, /\/app\.js\?v=[0-9a-f]{12}/);
+    assert.match(initialHtml, /\/styles\.css\?v=[0-9a-f]{12}/);
+
     const upgrade = await f.run(["upgrade"]);
     assert.equal(upgrade.beforeCommit, original);
     assert.equal(upgrade.afterCommit, updated);
     assert.equal(upgrade.sidecars[0].status, "restarted");
-    assert.equal(retired, 1);
-    const instance = await waitFor(getInstance);
-    const apiCommit = f.advance("host-update.txt");
+    assert.equal(supervisorExited, false, "supervisor must stay alive on the same port across hot-reload");
+    const instance = await waitFor(async () => {
+      const ready = await getInstance();
+      return ready?.bootId !== firstInstance.bootId ? ready : undefined;
+    });
+
+    // Advance upstream with an actual plugin.json version bump to prove the swapped worker loads fresh disk code
+    const pkg = readJson(path.join(f.source, "plugin.json"));
+    pkg.version = "0.1.99-hot";
+    const apiCommit = f.advance("plugin.json", `${JSON.stringify(pkg, null, 2)}\n`);
     const response = await fetch(`http://127.0.0.1:${port}/api/system/hot-update`, {
       method: "POST", body: "{}",
       headers: { Origin: "null", "X-Sidecar-Token": instance.token, "Content-Type": "application/json" },
@@ -191,11 +194,15 @@ test("installer: clone, doctor, read-only check, dirty guard, fast-forward and s
     assert.equal(result.git.localHead, apiCommit);
     assert.equal(result.restarting, true);
     assert.equal(result.previousBootId, instance.bootId);
-    await waitFor(async () => {
+    const reloaded = await waitFor(async () => {
       const ready = await getInstance();
       return ready?.bootId !== instance.bootId ? ready : undefined;
     });
-    assert.equal(retired, 2);
+    assert.equal(supervisorExited, false, "supervisor must stay alive after API hot-update");
+    assert.equal(reloaded.port, port);
+    const healthAfter = await (await fetch(`http://127.0.0.1:${port}/api/health`)).json();
+    assert.equal(healthAfter.bootId, reloaded.bootId);
+    assert.equal(healthAfter.sidecarVersion, "0.1.99-hot");
   } finally {
     await stop();
   }
@@ -234,6 +241,102 @@ test("installer: local auto-detection preserves the source and --copy has an ind
   await f.run(["uninstall"]);
   assert.equal(fs.existsSync(f.source), true);
   assert.equal(fs.existsSync(f.plugin), false);
+});
+
+test("non-dev machine hot-update: non-git plugin copy (agy plugin install) syncs from upstream and hot-swaps worker", async (t) => {
+  const f = setupInstaller(t);
+  // Simulate `agy plugin install` copying plugin files WITHOUT a .git directory
+  fs.mkdirSync(path.dirname(f.plugin), { recursive: true });
+  for (const item of ["package.json", "plugin.json", "bin", "scripts", "skills", "sidecars"]) {
+    fs.cpSync(path.join(f.source, item), path.join(f.plugin, item), { recursive: true });
+  }
+  assert.equal(fs.existsSync(path.join(f.plugin, ".git")), false);
+
+  // Advance upstream with new plugin version & web asset change
+  const pkg = readJson(path.join(f.source, "plugin.json"));
+  pkg.version = "0.2.0-remote";
+  write(path.join(f.source, "plugin.json"), `${JSON.stringify(pkg, null, 2)}\n`);
+  write(path.join(f.source, "sidecars/agy_orch_panel/web/app.js"), "// remote hot update marker\n");
+  f.git(f.source, "add", "plugin.json", "sidecars/agy_orch_panel/web/app.js");
+  f.git(f.source, "commit", "-m", "remote release 0.2.0");
+  f.git(f.source, "push");
+  const remoteHead = f.git(f.source, "rev-parse", "HEAD");
+
+  const listener = http.createServer();
+  listener.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const { port } = listener.address() as { port: number };
+  await new Promise((resolve) => listener.close(resolve));
+
+  const supervisor = spawn(process.execPath, [path.join(f.plugin, "sidecars/agy_orch_panel/main.mjs")], {
+    cwd: f.home,
+    env: {
+      ...f.env,
+      ANTIGRAVITY_SIDECAR_WEB_PORT: String(port),
+      AGY_ORCH_UPDATE_REPO: f.bare,
+      AGY_ORCH_UPDATE_BRANCH: "releases/test",
+    },
+    stdio: "ignore",
+  });
+  t.after(async () => {
+    if (supervisor.exitCode === null && supervisor.signalCode === null) {
+      const exited = once(supervisor, "exit");
+      supervisor.kill("SIGTERM");
+      await exited;
+    }
+  });
+
+  const instanceDir = path.join(f.state, "panel-instances");
+  const getInstance = async () => {
+    const entry = fs.existsSync(instanceDir) && fs.readdirSync(instanceDir).find((name) => name.endsWith(".json"));
+    return entry ? readJson(path.join(instanceDir, entry)) : undefined;
+  };
+
+  const first = await waitFor(getInstance);
+  const headers = { Origin: "null", "X-Sidecar-Token": first.token, "Content-Type": "application/json" };
+
+  // 1. Check remote update without .git
+  const statusRes = await fetch(`http://127.0.0.1:${port}/api/system/update-status?fetch=1`, { headers });
+  assert.equal(statusRes.status, 200);
+  const statusData = await statusRes.json();
+  assert.equal(statusData.git.isGitRepo, false);
+  assert.equal(statusData.git.updateMode, "archive-sync");
+  assert.equal(statusData.git.remoteHead, remoteHead);
+  assert.equal(statusData.git.hasRemoteUpdate, true);
+
+  // 2. Trigger one-click hot-update over API -> syncs files & swaps worker in place
+  const updRes = await fetch(`http://127.0.0.1:${port}/api/system/hot-update`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  });
+  assert.equal(updRes.status, 200);
+  const updData = await updRes.json();
+  assert.equal(updData.ok, true);
+  assert.equal(updData.pulled, true);
+  assert.equal(updData.restarting, true);
+  assert.equal(updData.git.localHead, remoteHead);
+
+  const next = await waitFor(async () => {
+    const cur = await getInstance();
+    return cur?.bootId !== first.bootId ? cur : undefined;
+  });
+  assert.equal(supervisor.exitCode, null);
+  assert.equal(next.port, port);
+
+  // 3. Verify updated backend version + fresh frontend bundle + cache-busted HTML are live immediately
+  const health = await (await fetch(`http://127.0.0.1:${port}/api/health`)).json();
+  assert.equal(health.sidecarVersion, "0.2.0-remote");
+  const appJs = await (await fetch(`http://127.0.0.1:${port}/app.js`)).text();
+  assert.match(appJs, /remote hot update marker/);
+  const html = await (await fetch(`http://127.0.0.1:${port}/global`)).text();
+  assert.match(html, new RegExp(`/app\\.js\\?v=${health.assetVersion}`));
+
+  // 4. Subsequent update check reports up to date
+  const afterRes = await fetch(`http://127.0.0.1:${port}/api/system/update-status?fetch=1`, { headers });
+  const afterData = await afterRes.json();
+  assert.equal(afterData.git.localHead, remoteHead);
+  assert.equal(afterData.git.hasRemoteUpdate, false);
 });
 
 test("roles API: live model catalog, token scope, CORS and atomic partial updates", async (t) => {

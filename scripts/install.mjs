@@ -55,13 +55,96 @@ async function git(cwd, args, timeout = 10_000) {
   return stdout.trimEnd();
 }
 
+const RELEASE_META_FILE = ".agy-orch-release.json";
+
+function readReleaseMeta(pluginRoot) {
+  try {
+    const meta = readJson(path.join(pluginRoot, RELEASE_META_FILE), null);
+    return meta && typeof meta === "object" ? meta : null;
+  } catch {
+    return null;
+  }
+}
+
+function defaultUpdateRepo() {
+  return process.env.AGY_ORCH_UPDATE_REPO?.trim() || DEFAULT_REPO;
+}
+
+function defaultUpdateBranch() {
+  return process.env.AGY_ORCH_UPDATE_BRANCH?.trim() || "main";
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+function copyFileAtomic(from, to) {
+  const entry = lstat(from);
+  if (!entry) return;
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  if (entry.isSymbolicLink()) {
+    const linkTarget = fs.readlinkSync(from);
+    const temp = `${to}.${randomUUID()}.tmp`;
+    try {
+      fs.symlinkSync(linkTarget, temp);
+      fs.renameSync(temp, to);
+    } finally {
+      fs.rmSync(temp, { force: true });
+    }
+    return;
+  }
+  if (!entry.isFile()) return;
+  const temp = `${to}.${randomUUID()}.tmp`;
+  try {
+    fs.copyFileSync(from, temp);
+    fs.chmodSync(temp, entry.mode & 0o777);
+    fs.renameSync(temp, to);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+}
+
 export async function inspectGitUpdateStatus(root, { fetchRemote = false } = {}) {
   const pluginRoot = fs.existsSync(root) ? fs.realpathSync(root) : root;
   const base = { pluginRoot, isGitRepo: fs.existsSync(path.join(pluginRoot, ".git")),
-    branch: null, localHead: null, remoteHead: null, remoteName: null, remoteBranch: null,
+    updateMode: "git", branch: null, localHead: null, remoteHead: null, remoteName: null, remoteBranch: null,
     upstreamRef: null, aheadCount: null, behindCount: null, dirty: false, hasRemoteUpdate: false,
     checkedAt: new Date().toISOString() };
-  if (!base.isGitRepo) return base;
+  if (!base.isGitRepo) {
+    if (!fs.existsSync(pluginRoot) || !pluginAt(pluginRoot)) return base;
+    const meta = readReleaseMeta(pluginRoot);
+    const repoUrl = (typeof meta?.repo === "string" && meta.repo.trim()) || defaultUpdateRepo();
+    const branch = (typeof meta?.branch === "string" && meta.branch.trim()) || defaultUpdateBranch();
+    const localHead = typeof meta?.commit === "string" && /^[0-9a-f]{7,40}$/i.test(meta.commit) ? meta.commit : null;
+    const archiveBase = {
+      ...base,
+      updateMode: "archive-sync",
+      branch,
+      localHead,
+      remoteName: "origin",
+      remoteBranch: branch,
+      upstreamRef: `origin/${branch}`,
+      remoteUrl: repoUrl,
+    };
+    if (!fetchRemote) return archiveBase;
+    try {
+      const out = await git(os.tmpdir(), ["ls-remote", "--exit-code", "--refs", "--", repoUrl, `refs/heads/${branch}`], 15_000);
+      const remoteHead = out.split("\t")[0] || null;
+      return {
+        ...archiveBase,
+        remoteHead,
+        hasRemoteUpdate: Boolean(remoteHead && localHead !== remoteHead),
+      };
+    } catch (err) {
+      return { ...archiveBase, fetchError: err.stderr?.trim() || err.message };
+    }
+  }
   const [head, branch, status, upstreamRef] = await Promise.all([
     git(pluginRoot, ["rev-parse", "HEAD"]),
     git(pluginRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"]).catch(() => null),
@@ -69,35 +152,115 @@ export async function inspectGitUpdateStatus(root, { fetchRemote = false } = {})
     git(pluginRoot, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).catch(() => null),
   ]);
   Object.assign(base, { localHead: head, branch, dirty: Boolean(status), upstreamRef });
-  if (!upstreamRef || !branch) return base;
-  const tracking = await git(pluginRoot, ["for-each-ref",
-    "--format=%(upstream:remotename)%09%(upstream:remoteref)", `refs/heads/${branch}`]);
-  const [remoteName, remoteRef] = tracking.split("\t");
+  if (!branch) return base;
+  let remoteName = null;
+  let remoteRef = null;
+  if (upstreamRef) {
+    const tracking = await git(pluginRoot, ["for-each-ref",
+      "--format=%(upstream:remotename)%09%(upstream:remoteref)", `refs/heads/${branch}`]);
+    [remoteName, remoteRef] = tracking.split("\t");
+  } else {
+    const hasOrigin = await git(pluginRoot, ["remote", "get-url", "origin"]).then(() => true, () => false);
+    if (hasOrigin) {
+      remoteName = "origin";
+      remoteRef = `refs/heads/${branch}`;
+      base.upstreamRef = `origin/${branch}`;
+    }
+  }
   if (!remoteName || !remoteRef?.startsWith("refs/heads/")) return base;
-  Object.assign(base, { remoteName, remoteBranch: remoteRef.slice("refs/heads/".length) });
+  const remoteBranch = remoteRef.slice("refs/heads/".length);
+  Object.assign(base, { remoteName, remoteBranch });
   let remoteHead;
   try {
     remoteHead = fetchRemote
       ? (await git(pluginRoot, ["ls-remote", "--exit-code", "--refs", "--", remoteName, remoteRef], 15_000)).split("\t")[0]
-      : await git(pluginRoot, ["rev-parse", "@{u}"]);
+      : await git(pluginRoot, ["rev-parse", upstreamRef ? "@{u}" : `refs/remotes/${remoteName}/${remoteBranch}`]).catch(() => null);
   } catch (err) {
     return { ...base, fetchError: err.stderr?.trim() || err.message };
   }
+  if (!remoteHead) return base;
   const counts = await git(pluginRoot, ["rev-list", "--left-right", "--count", `HEAD...${remoteHead}`]).catch(() => "");
   const [aheadCount, behindCount] = counts ? counts.split(/\s+/).map(Number) : [null, null];
   return { ...base, remoteHead, aheadCount, behindCount,
     hasRemoteUpdate: behindCount == null ? head !== remoteHead : behindCount > 0 };
 }
 
+async function syncNonGitInstall(before, { canPull }) {
+  if (!canPull()) throw fail("ACTIVE_WORK_IN_PROGRESS", "当前有活跃的对话或待审批操作。");
+  const repoUrl = before.remoteUrl || defaultUpdateRepo();
+  const branch = before.branch || defaultUpdateBranch();
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orch-sync-"));
+  try {
+    try {
+      await git(os.tmpdir(), ["clone", "--depth", "1", "--branch", branch, "--", repoUrl, temp], 60_000);
+    } catch (err) {
+      throw fail("PULL_FAILED", err.stderr?.trim() || err.message);
+    }
+    if (!pluginAt(temp)) {
+      throw fail("PULL_FAILED", "远端仓库缺少完整的 agy-orch 插件文件。");
+    }
+    if (!canPull()) throw fail("ACTIVE_WORK_IN_PROGRESS", "当前有活跃的对话或待审批操作。");
+    const newHead = await git(temp, ["rev-parse", "HEAD"]);
+    const trackedRaw = await git(temp, ["ls-files", "-z"]);
+    const nextFiles = [...new Set(trackedRaw.split("\0").filter(Boolean))];
+    const nextSet = new Set(nextFiles);
+    const prevMeta = readReleaseMeta(before.pluginRoot);
+    const prevFiles = Array.isArray(prevMeta?.files) ? prevMeta.files : [];
+    const realRoot = fs.realpathSync(before.pluginRoot);
+
+    for (const rel of nextFiles) {
+      const target = path.resolve(realRoot, rel);
+      if (target !== realRoot && !target.startsWith(`${realRoot}${path.sep}`)) continue;
+      copyFileAtomic(path.join(temp, rel), target);
+    }
+    for (const rel of prevFiles) {
+      if (typeof rel !== "string" || nextSet.has(rel)) continue;
+      const target = path.resolve(realRoot, rel);
+      if (target.startsWith(`${realRoot}${path.sep}`)) {
+        fs.rmSync(target, { force: true });
+      }
+    }
+    writeJsonAtomic(path.join(realRoot, RELEASE_META_FILE), {
+      repo: repoUrl,
+      branch,
+      commit: newHead,
+      updatedAt: new Date().toISOString(),
+      files: nextFiles,
+    });
+    const after = {
+      ...(await inspectGitUpdateStatus(realRoot)),
+      remoteHead: newHead,
+      hasRemoteUpdate: false,
+    };
+    return {
+      before,
+      after,
+      pulled: before.localHead !== newHead,
+      pullOutput: `Synced ${branch} @ ${newHead.slice(0, 12)} (${nextFiles.length} files)`,
+    };
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+}
+
 export async function pullUpdate(root, { force = false, canPull = () => true } = {}) {
   const before = await inspectGitUpdateStatus(root);
-  if (!before.isGitRepo) throw fail("NOT_GIT_REPO", "插件目录不是 Git 仓库。");
-  if (!before.remoteName) throw fail("NO_UPSTREAM", "当前分支没有配置上游跟踪分支。");
+  if (!before.isGitRepo) {
+    if (before.updateMode === "archive-sync") {
+      return syncNonGitInstall(before, { canPull });
+    }
+    throw fail("NOT_GIT_REPO", "插件目录不是 Git 仓库。");
+  }
+  if (!before.remoteName || !before.remoteBranch) throw fail("NO_UPSTREAM", "当前分支没有配置上游跟踪分支。");
   if (before.dirty && !force) throw fail("DIRTY_WORKTREE", "工作区有未提交改动，请先处理改动或使用 --force。");
-  if (!canPull()) throw fail("ACTIVE_WORK_IN_PROGRESS", "当前有活跃的 Codex 对话或待审批操作。");
+  if (!canPull()) throw fail("ACTIVE_WORK_IN_PROGRESS", "当前有活跃的对话或待审批操作。");
   let pullOutput;
   try {
-    pullOutput = await git(before.pluginRoot, ["-c", "pull.autostash=false", "pull", "--ff-only"], 30_000);
+    pullOutput = await git(
+      before.pluginRoot,
+      ["-c", "pull.autostash=false", "pull", "--ff-only", "--", before.remoteName, before.remoteBranch],
+      30_000,
+    );
   } catch (err) {
     throw fail("PULL_FAILED", err.stderr?.trim() || err.message);
   }
@@ -162,6 +325,11 @@ async function findPanels(root) {
       const file = path.join(dir, name);
       const entry = lstat(file);
       if (!entry?.isFile() || (entry.mode & 0o077) !== 0) return null;
+      const pid = Number(name.slice(0, -5));
+      if (!isPidAlive(pid)) {
+        fs.rmSync(file, { force: true });
+        return null;
+      }
       const instance = readJson(file);
       if (instance.pluginRoot !== realRoot || !Number.isInteger(instance.port)
           || instance.port < 1 || instance.port > 65535 || typeof instance.token !== "string") return null;
@@ -185,9 +353,11 @@ async function reloadPanels(root) {
       if (!data.restarting) return { port, status: "frontend_only" };
       const deadline = Date.now() + 12_000;
       while (Date.now() < deadline) {
-        await delay(400);
-        const next = (await findPanels(root)).find((panel) => panel.port === port);
-        if (next && next.bootId !== instance.bootId) return { port, status: "restarted", bootId: next.bootId };
+        await delay(300);
+        const panels = await findPanels(root);
+        const next = panels.find((panel) => panel.port === port && panel.bootId !== instance.bootId)
+          || panels.find((panel) => panel.bootId !== instance.bootId);
+        if (next) return { port: next.port, status: "restarted", bootId: next.bootId };
       }
       return { port, status: "restart_pending" };
     } catch (err) {
@@ -388,7 +558,7 @@ async function main([command, ...args]) {
   const root = record.mode === "copy" && source === record.source && lstat(loc.plugin) ? loc.plugin : source;
   if (values.check) {
     const status = await inspectGitUpdateStatus(root, { fetchRemote: true });
-    if (!status.isGitRepo) throw fail("NOT_GIT_REPO", `No Git checkout at ${root}`);
+    if (!status.isGitRepo && status.updateMode !== "archive-sync") throw fail("NOT_GIT_REPO", `No Git checkout at ${root}`);
     if (!status.remoteName) throw fail("NO_UPSTREAM", "The checkout has no tracking upstream.");
     if (status.fetchError) throw fail("CHECK_FAILED", status.fetchError);
     return { check: true, git: status };

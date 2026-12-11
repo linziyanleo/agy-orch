@@ -1,11 +1,11 @@
 /**
  * Antigravity Native UI Plugin (Sidecar) entrypoint for agy-orch (Orch 控制台).
  *
- * - In Antigravity host runtime: binds 127.0.0.1:${ANTIGRAVITY_SIDECAR_WEB_PORT},
- *   serves official sidecar_sdk preload.js + /_sidecar/* bridges + Phase 1/2 REST APIs
- *   + zero-restart hot-update & hot-reload.
- * - In local standalone mode (`--standalone [--port N] [--open]`): serves the exact same
- *   UI & APIs on 127.0.0.1 with a local shim preload.js for quick browser verification.
+ * Runs as a lightweight, self-supervised Blue-Green reverse-proxy process that owns the
+ * public loopback port (`127.0.0.1:${ANTIGRAVITY_SIDECAR_WEB_PORT}` or standalone port)
+ * permanently while spawning `worker.mjs` in a fresh child process on every hot-update,
+ * hot-reload, or backend file change. This guarantees real zero-restart backend + frontend
+ * updates without relying on the host app to respawn an exited sidecar process.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -15,232 +15,160 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { getPanelInstanceDir, writeJsonAtomic } from "../../scripts/install.mjs";
-import { stopAllCatalogProbes } from "./acp-catalog.mjs";
-import { AcpSupervisor } from "./acp-supervisor.mjs";
-import { createApiHandler } from "./api-router.mjs";
-import { ArchiveStore } from "./archive-store.mjs";
-import { CodexSupervisor } from "./codex-supervisor.mjs";
-import { RunStore } from "./run-store.mjs";
-import { startSettingsBridge } from "./settings-bridge.mjs";
+
+export { createPanelServer, getWebAssetVersion, injectAssetVersion } from "./worker.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, "../..");
-const WEB_DIR = path.join(__dirname, "web");
+const WORKER_PATH = path.join(__dirname, "worker.mjs");
 const BIND_HOST = "127.0.0.1";
 
-const STATIC_ASSETS = {
-  "/styles.css": { file: "styles.css", type: "text/css; charset=utf-8" },
-  "/i18n.js": { file: "i18n.js", type: "application/javascript; charset=utf-8" },
-  "/app.js": { file: "app.js", type: "application/javascript; charset=utf-8" },
-  "/model-picker.js": { file: "model-picker.js", type: "application/javascript; charset=utf-8" },
-  "/role-form.js": { file: "role-form.js", type: "application/javascript; charset=utf-8" },
-  "/logo.png": { file: "logo.png", type: "image/png", binary: true },
-};
+const SKIP_WATCH_REL = new Set([
+  path.join("web", "app.js"),
+  path.join("web", "styles.css"),
+  path.join("web", "index.html"),
+  path.join("web", "logo.png"),
+]);
 
-function readWebAsset(filename, binary = false) {
-  return binary
-    ? fs.readFileSync(path.join(WEB_DIR, filename))
-    : fs.readFileSync(path.join(WEB_DIR, filename), "utf8");
-}
-
-function getWebAssetVersion() {
-  const parts = ["index.html", "styles.css", "i18n.js", "app.js", "model-picker.js", "role-form.js", "logo.png"].map((name) => {
+function collectWatchedFiles() {
+  const files = [];
+  const walk = (dir, baseRel = "", filterSkip = false) => {
+    let entries;
     try {
-      const st = fs.statSync(path.join(WEB_DIR, name));
-      return `${name}:${Math.floor(st.mtimeMs)}:${st.size}`;
+      entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch {
-      return `${name}:missing`;
+      return;
     }
-  });
-  return crypto.createHash("sha1").update(parts.join("|")).digest("hex").slice(0, 12);
-}
-
-function readPackageVersion() {
-  try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "plugin.json"), "utf8"));
-    return pkg.version || "0.1.0";
-  } catch {
-    return "0.1.0";
-  }
-}
-
-function resolveHostPreloadJs() {
-  try {
-    const sdkIndexUrl = import.meta.resolve("sidecar_sdk");
-    const sdkDir = path.dirname(fileURLToPath(sdkIndexUrl));
-    const preloadPath = path.join(sdkDir, "preload.js");
-    if (fs.existsSync(preloadPath)) {
-      return fs.readFileSync(preloadPath, "utf8");
-    }
-  } catch {
-    // not running with sidecar_sdk loader
-  }
-  return null;
-}
-
-function buildStandalonePreloadJs(token, defaultWorkspace) {
-  const safeToken = JSON.stringify(token);
-  const safeWorkspace = JSON.stringify(defaultWorkspace ? [`file://${defaultWorkspace}`] : []);
-  return `(function() {
-  const token = ${safeToken};
-  const workspaces = ${safeWorkspace};
-  const params = new URLSearchParams(window.location.search || "");
-  const conversationId = params.get("conversationId") || "";
-  function secureFetch(url, options = {}) {
-    const headers = new Headers(options.headers || {});
-    if (options.body && !headers.has("Content-Type")) {
-      headers.set("Content-Type", "application/json");
-    }
-    if (token) headers.set("X-Sidecar-Token", token);
-    return fetch(url, { ...options, headers });
-  }
-  window.sidecar = {
-    conversationId,
-    isStandalone: true,
-    fetch: secureFetch,
-    async getWorkspaceUris() { return [...workspaces]; },
-    onWorkspaceChange(cb) {
-      if (typeof cb === "function") queueMicrotask(() => cb([...workspaces]));
-      return () => {};
-    },
-    agent: {
-      async sendMessage(message) {
-        await navigator.clipboard.writeText(message);
-        return { ok: true, standalone: true, copied: true };
-      },
-      async startConversation() { return { ok: true, standalone: true }; },
-      async getConversationMetadata() { return { ok: true, standalone: true }; }
-    },
-    ui: {
-      toggleAuxPane() {},
-      toggleConversation() {},
-      closeConversation() {},
-      addArtifactComment() {},
-      replaceArtifactComment() {},
-      removeArtifactComment() {},
-      onArtifactCommentRemoved() { return () => {}; },
-      setTabTitle(title) { document.title = title || "Orch 控制台"; }
-    },
-    auth: {
-      requestCredentialRefresh() {}
+    for (const entry of entries) {
+      if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+      const full = path.join(dir, entry.name);
+      const rel = baseRel ? path.join(baseRel, entry.name) : entry.name;
+      if (entry.isDirectory()) {
+        walk(full, rel, filterSkip);
+      } else if (entry.isFile() && /\.(mjs|js|ts|json)$/.test(entry.name)) {
+        if (filterSkip && SKIP_WATCH_REL.has(rel)) continue;
+        files.push(full);
+      }
     }
   };
-})();\n`;
+  walk(__dirname, "", true);
+  walk(path.join(PLUGIN_ROOT, "skills", "agy-orch", "scripts", "runtime"));
+  files.push(path.join(PLUGIN_ROOT, "scripts", "install.mjs"));
+  files.push(path.join(PLUGIN_ROOT, "plugin.json"));
+  files.sort();
+  return files;
 }
 
-export function createPanelServer({
-  port = 0,
-  token = crypto.randomBytes(16).toString("hex"),
-  settingsToken = "",
-  isStandalone = false,
-  defaultConversationId = "",
-  defaultWorkspace = "",
-  codexBinaryPath,
-  agyBinaryPath = "",
-  onHotReload = null,
-} = {}) {
-  const archiveStore = new ArchiveStore();
-  const runStore = new RunStore({ archiveStore });
-  const sidecarVersion = readPackageVersion();
-  const codexSupervisor = new CodexSupervisor({ binaryPath: codexBinaryPath, clientVersion: sidecarVersion, archiveStore });
-  const acpSupervisor = new AcpSupervisor({ clientVersion: sidecarVersion, archiveStore });
-  const bootId = crypto.randomBytes(6).toString("hex");
-  const startedAt = new Date().toISOString();
+function readWatchedSignature() {
+  const files = collectWatchedFiles();
+  let newestMtime = 0;
+  const sig = files
+    .map((p) => {
+      try {
+        const st = fs.statSync(p);
+        if (st.mtimeMs > newestMtime) newestMtime = st.mtimeMs;
+        return `${p}:${Math.floor(st.mtimeMs)}:${st.size}`;
+      } catch {
+        return `${p}:missing`;
+      }
+    })
+    .join("|");
+  return { sig, newestMtime };
+}
 
-  const hostPreload = !isStandalone ? resolveHostPreloadJs() : null;
-  const preloadJs = hostPreload || buildStandalonePreloadJs(token, defaultWorkspace);
-
-  const handleApi = createApiHandler({
-    runStore,
-    codexSupervisor,
-    acpSupervisor,
-    token,
-    settingsToken,
-    sidecarVersion,
-    defaultConversationId,
-    isStandalone,
-    bootId,
-    startedAt,
-    pluginRoot: PLUGIN_ROOT,
-    agyBinaryPath,
-    getAssetVersion: getWebAssetVersion,
-    requestHotReload: onHotReload,
+function spawnWorkerProcess({ publicPort, token, settingsToken, isStandalone, defaultWorkspace }) {
+  const workerExecArgv = process.execArgv.filter((arg) => !/^--(inspect|debug)/.test(arg));
+  const child = spawn(process.execPath, [...workerExecArgv, WORKER_PATH], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      AGY_ORCH_SIDECAR_WORKER: "1",
+      AGY_ORCH_PUBLIC_PORT: String(publicPort),
+      AGY_ORCH_UI_TOKEN: token,
+      AGY_ORCH_SETTINGS_TOKEN: settingsToken,
+      AGY_ORCH_STANDALONE: isStandalone ? "1" : "0",
+      AGY_ORCH_DEFAULT_WORKSPACE: defaultWorkspace,
+    },
+    stdio: ["ignore", "inherit", "inherit", "ipc"],
   });
 
-  const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url || "/", `http://${BIND_HOST}`);
-    const pathname = url.pathname;
-
-    if (req.method === "GET") {
-      if (pathname === "/" || pathname === "/pane" || pathname === "/global" || pathname === "/index.html") {
-        res.writeHead(200, {
-          "Content-Type": "text/html; charset=utf-8",
-          "Cache-Control": "no-store",
-        });
-        res.end(readWebAsset("index.html"));
-        return;
+  const readyPromise = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error("Timed out waiting for sidecar worker to boot"));
+    }, 15_000);
+    const onMessage = (msg) => {
+      if (msg && msg.type === "ready" && Number.isInteger(msg.port) && msg.port > 0) {
+        cleanup();
+        resolve({ port: msg.port, bootId: String(msg.bootId || ""), pid: msg.pid || child.pid });
       }
-      if (pathname === "/preload.js") {
-        if (!hostPreload && req.headers["sec-fetch-site"] === "cross-site") {
-          res.writeHead(403).end();
-          return;
-        }
-        res.writeHead(200, {
-          "Content-Type": "application/javascript; charset=utf-8",
-          "Cache-Control": "no-store",
-          ...(!hostPreload ? { "Cross-Origin-Resource-Policy": "same-origin" } : {}),
-        });
-        res.end(preloadJs);
-        return;
-      }
-      if (STATIC_ASSETS[pathname]) {
-        const meta = STATIC_ASSETS[pathname];
-        res.writeHead(200, {
-          "Content-Type": meta.type,
-          "Cache-Control": "no-store",
-        });
-        res.end(readWebAsset(meta.file, Boolean(meta.binary)));
-        return;
-      }
-    }
-
-    if (pathname.startsWith("/api/") || pathname.startsWith("/_sidecar/")) {
-      const handled = await handleApi(req, res, url);
-      if (handled) return;
-    }
-
-    res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
-    res.end("Not found");
+    };
+    const onError = (err) => {
+      cleanup();
+      reject(err);
+    };
+    const onExit = (code, signal) => {
+      cleanup();
+      reject(new Error(`Sidecar worker exited before ready (code=${code}, signal=${signal})`));
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      child.off("message", onMessage);
+      child.off("error", onError);
+      child.off("exit", onExit);
+    };
+    child.on("message", onMessage);
+    child.once("error", onError);
+    child.once("exit", onExit);
   });
 
-  return {
-    server,
-    runStore,
-    codexSupervisor,
-    acpSupervisor,
-    token,
-    bootId,
-    async listen() {
-      await new Promise((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(port, BIND_HOST, () => {
-          server.removeListener("error", reject);
-          resolve();
-        });
-      });
-      const addr = server.address();
-      return typeof addr === "object" && addr ? addr.port : port;
-    },
-    async close() {
-      await Promise.all([
-        codexSupervisor.shutdown(),
-        acpSupervisor.shutdown(),
-        stopAllCatalogProbes(),
-      ]);
-      server.closeIdleConnections?.();
-      await new Promise((resolve) => server.close(() => resolve()));
-    },
-  };
+  return { child, readyPromise };
+}
+
+async function stopWorkerGracefully(worker) {
+  if (!worker?.child) return;
+  const { child } = worker;
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(termTimer);
+      clearTimeout(killTimer);
+      child.off("exit", finish);
+      resolve();
+    };
+    child.once("exit", finish);
+    try {
+      if (child.connected) child.send({ type: "shutdown" });
+      else child.kill("SIGTERM");
+    } catch {
+      try { child.kill("SIGTERM"); } catch { finish(); }
+    }
+    const termTimer = setTimeout(() => {
+      try { child.kill("SIGTERM"); } catch { /* ignore */ }
+    }, 1200);
+    const killTimer = setTimeout(() => {
+      try { child.kill("SIGKILL"); } catch { /* ignore */ }
+      finish();
+    }, 4000);
+    termTimer.unref?.();
+    killTimer.unref?.();
+  });
+}
+
+async function checkWorkerIdle(worker) {
+  if (!worker?.port) return false;
+  try {
+    const res = await fetch(`http://${BIND_HOST}:${worker.port}/api/health`, {
+      signal: AbortSignal.timeout(2000),
+    });
+    if (!res.ok) return false;
+    const data = await res.json();
+    return Boolean(data?.ok && !data?.hasActiveWork);
+  } catch {
+    return false;
+  }
 }
 
 const isDirectEntry =
@@ -249,7 +177,7 @@ const isDirectEntry =
 if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
   const isStandalone = process.argv.includes("--standalone") || !process.env.ANTIGRAVITY_SIDECAR_WEB_PORT;
   const portArgIdx = process.argv.indexOf("--port");
-  const port = isStandalone
+  const requestedPort = isStandalone
     ? portArgIdx >= 0
       ? Number(process.argv[portArgIdx + 1]) || 0
       : 0
@@ -257,45 +185,171 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
 
   const token = (!isStandalone && process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN) || crypto.randomBytes(16).toString("hex");
   const settingsToken = crypto.randomBytes(18).toString("base64url");
+  const defaultWorkspace = isStandalone ? process.cwd() : "";
 
   let shuttingDown = false;
-  let panel = null;
-  let stopSettingsBridge;
-  let instanceFile;
-  const gracefulExit = async (reason = "shutdown") => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    console.log(`[sidecar] retiring (${reason})`);
-    stopSettingsBridge?.();
+  let actualPort = requestedPort;
+  let activeWorker = null; // { child, port, bootId, pid, retiring }
+  let swapPromise = null;
+  let instanceFile = "";
+  let crashTimestamps = [];
+  let lastWatchedSig = readWatchedSignature().sig;
+
+  const persistInstanceFile = (bootId) => {
     try {
-      await panel?.close();
-      if (instanceFile) fs.rmSync(instanceFile, { force: true });
+      instanceFile = path.join(getPanelInstanceDir(), `${process.pid}.json`);
+      writeJsonAtomic(instanceFile, {
+        port: actualPort,
+        bootId,
+        pluginRoot: PLUGIN_ROOT,
+        token: settingsToken,
+      });
     } catch {
-      // ignore
+      instanceFile = "";
     }
-    process.exit(0);
   };
 
-  const defaultWorkspace = isStandalone ? process.cwd() : "";
-  panel = createPanelServer({
-    port,
-    token,
-    settingsToken,
-    isStandalone,
-    defaultConversationId: process.env.ANTIGRAVITY_CONVERSATION_ID || "",
-    defaultWorkspace,
-    onHotReload: () => {
-      void gracefulExit("hot-reload");
-    },
+  const attachWorkerHandlers = (worker) => {
+    worker.child.on("message", (msg) => {
+      if (msg && msg.type === "request-reload" && worker === activeWorker && !shuttingDown) {
+        void swapWorker(msg.reason || "hot-reload");
+      }
+    });
+    worker.child.once("exit", (code, signal) => {
+      if (shuttingDown || worker.retiring || worker !== activeWorker) return;
+      activeWorker = null;
+      console.error(`[sidecar] worker exited unexpectedly (code=${code}, signal=${signal})`);
+      const now = Date.now();
+      crashTimestamps = crashTimestamps.filter((ts) => now - ts < 30_000);
+      crashTimestamps.push(now);
+      if (crashTimestamps.length <= 5) {
+        setTimeout(() => {
+          if (!shuttingDown && !activeWorker) void swapWorker("crash-recovery");
+        }, Math.min(250 * crashTimestamps.length, 1500)).unref?.();
+      }
+    });
+  };
+
+  const swapWorker = (reason = "boot") => {
+    if (shuttingDown) return Promise.resolve(false);
+    if (swapPromise) return swapPromise;
+    swapPromise = (async () => {
+      const prev = activeWorker;
+      const { child, readyPromise } = spawnWorkerProcess({
+        publicPort: actualPort,
+        token,
+        settingsToken,
+        isStandalone,
+        defaultWorkspace,
+      });
+      let info;
+      try {
+        info = await readyPromise;
+      } catch (err) {
+        console.error(`[sidecar] failed to boot replacement worker (${reason}):`, err?.message || err);
+        try { child.kill("SIGKILL"); } catch { /* ignore */ }
+        return false;
+      }
+      if (shuttingDown) {
+        await stopWorkerGracefully({ child });
+        return false;
+      }
+      const next = { child, port: info.port, bootId: info.bootId, pid: info.pid, retiring: false };
+      attachWorkerHandlers(next);
+      activeWorker = next;
+      persistInstanceFile(next.bootId);
+      lastWatchedSig = readWatchedSignature().sig;
+      if (prev) {
+        prev.retiring = true;
+        console.log(`[sidecar] hot-swapped worker (${reason}): ${prev.bootId} -> ${next.bootId} (port ${actualPort})`);
+        await stopWorkerGracefully(prev);
+      }
+      try {
+        if (next.child.connected) next.child.send({ type: "activate", publicPort: actualPort });
+      } catch {
+        // ignore if already exiting
+      }
+      return true;
+    })().finally(() => {
+      swapPromise = null;
+    });
+    return swapPromise;
+  };
+
+  const waitForActiveWorker = async (timeoutMs = 8000) => {
+    if (activeWorker?.port) return activeWorker;
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline && !shuttingDown) {
+      if (activeWorker?.port) return activeWorker;
+      if (swapPromise) {
+        await Promise.race([swapPromise, new Promise((r) => setTimeout(r, 250))]);
+      } else {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
+    return activeWorker;
+  };
+
+  const proxyServer = http.createServer(async (req, res) => {
+    const target = activeWorker?.port ? activeWorker : await waitForActiveWorker();
+    if (!target?.port) {
+      if (!res.headersSent) {
+        res.writeHead(503, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(JSON.stringify({ ok: false, error: "Sidecar worker is restarting, please retry." }));
+      }
+      return;
+    }
+
+    const headers = { ...req.headers };
+    delete headers.connection;
+    const proxyReq = http.request(
+      {
+        host: BIND_HOST,
+        port: target.port,
+        method: req.method,
+        path: req.url,
+        headers,
+      },
+      (proxyRes) => {
+        if (!res.headersSent) {
+          res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+        }
+        proxyRes.pipe(res);
+      },
+    );
+
+    proxyReq.on("error", () => {
+      if (!res.headersSent) {
+        res.writeHead(502, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(JSON.stringify({ ok: false, error: "Sidecar worker temporarily unavailable." }));
+      } else {
+        res.destroy();
+      }
+    });
+
+    req.on("aborted", () => proxyReq.destroy());
+    res.on("close", () => {
+      if (!res.writableEnded) proxyReq.destroy();
+    });
+
+    req.pipe(proxyReq);
   });
 
-  const actualPort = await panel.listen();
-  try {
-    instanceFile = path.join(getPanelInstanceDir(), `${process.pid}.json`);
-    writeJsonAtomic(instanceFile, { port: actualPort, bootId: panel.bootId, pluginRoot: PLUGIN_ROOT, token: settingsToken });
-  } catch {
-    instanceFile = undefined;
+  await new Promise((resolve, reject) => {
+    proxyServer.once("error", reject);
+    proxyServer.listen(requestedPort, BIND_HOST, () => {
+      proxyServer.removeListener("error", reject);
+      resolve();
+    });
+  });
+  const addr = proxyServer.address();
+  actualPort = typeof addr === "object" && addr ? addr.port : requestedPort;
+
+  const booted = await swapWorker("initial-boot");
+  if (!booted) {
+    process.exit(1);
   }
+
   if (isStandalone) {
     const url = `http://${BIND_HOST}:${actualPort}/global`;
     console.log(`[agy-orch panel standalone] listening on ${url}`);
@@ -312,47 +366,43 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
     }
   } else {
     console.log(`[sidecar] listening on ${BIND_HOST}:${actualPort}`);
-    try {
-      stopSettingsBridge = startSettingsBridge({ port: actualPort, token: settingsToken, bootId: panel.bootId });
-    } catch {
-      // The panel remains usable without a host settings bridge.
-    }
-
-    // Zero-restart hot-retire when backend files change on disk (matches chuanban-token-analytics)
-    const watchedFiles = ["main.mjs", "api-router.mjs", "acp-client.mjs", "acp-catalog.mjs", "acp-supervisor.mjs", "agy-models.mjs", "archive-store.mjs", "backend-settings.mjs", "run-store.mjs", "codex-rpc.mjs", "codex-supervisor.mjs",
-      "settings-bridge.mjs", "settings-inject.js", "role-settings.mjs", "web/i18n.js", "web/model-picker.js", "web/role-form.js", "../../scripts/install.mjs"].map(
-      (f) => path.join(__dirname, f)
-    );
-    const readSig = () =>
-      watchedFiles
-        .map((p) => {
-          try {
-            const st = fs.statSync(p);
-            return `${Math.floor(st.mtimeMs)}:${st.size}`;
-          } catch {
-            return "missing";
-          }
-        })
-        .join("|");
-    const bootSig = readSig();
-    const timer = setInterval(() => {
-      const curSig = readSig();
-      if (curSig !== bootSig && !curSig.includes("missing") && !panel.codexSupervisor.hasActiveWork && !panel.acpSupervisor.hasActiveWork) {
-        const settled = watchedFiles.every((p) => {
-          try {
-            return Date.now() - fs.statSync(p).mtimeMs >= 300;
-          } catch {
-            return false;
-          }
-        });
-        if (settled) {
-          clearInterval(timer);
-          void gracefulExit("file-change");
-        }
+    // Dynamic zero-downtime hot-swap when backend files change on disk
+    const watchTimer = setInterval(async () => {
+      if (shuttingDown || swapPromise || !activeWorker) return;
+      const { sig, newestMtime } = readWatchedSignature();
+      if (sig === lastWatchedSig || sig.includes(":missing")) return;
+      if (Date.now() - newestMtime < 350) return;
+      if (await checkWorkerIdle(activeWorker)) {
+        await swapWorker("file-change");
       }
     }, 3000);
-    if (typeof timer.unref === "function") timer.unref();
+    watchTimer.unref?.();
   }
+
+  const gracefulExit = async (reason = "shutdown") => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[sidecar] shutting down (${reason})`);
+    try {
+      if (instanceFile) fs.rmSync(instanceFile, { force: true });
+    } catch {
+      // ignore
+    }
+    try {
+      proxyServer.closeIdleConnections?.();
+      await Promise.race([
+        new Promise((resolve) => proxyServer.close(() => resolve())),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
+      ]);
+    } catch {
+      // ignore
+    }
+    if (activeWorker) {
+      activeWorker.retiring = true;
+      await stopWorkerGracefully(activeWorker);
+    }
+    process.exit(0);
+  };
 
   process.on("SIGINT", () => void gracefulExit("SIGINT"));
   process.on("SIGTERM", () => void gracefulExit("SIGTERM"));

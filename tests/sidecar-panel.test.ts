@@ -379,7 +379,11 @@ test("sidecar panel: auth, Phase 1 runs/events/diff/dispose, and Phase 2 app-ser
   assert.deepEqual([...logoBytes.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
 
   const scripts = [...paneHtml.matchAll(/<script src="([^"]+)"/g)].map(match => match[1]);
-  assert.deepEqual(scripts.slice(-3), ["/model-picker.js", "/role-form.js", "/app.js"]);
+  assert.deepEqual(
+    scripts.slice(-3).map((src) => src.replace(/\?v=[0-9a-f]{12}$/, "")),
+    ["/model-picker.js", "/role-form.js", "/app.js"],
+  );
+  assert.ok(scripts.slice(-3).every((src) => /\?v=[0-9a-f]{12}$/.test(src)));
   const pickerAsset = await fetch(`${base}/model-picker.js`);
   assert.equal(pickerAsset.status, 200);
   assert.match(pickerAsset.headers.get("content-type") || "", /javascript/);

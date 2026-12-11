@@ -445,7 +445,7 @@ export function createApiHandler({
           assetVersion: getAssetVersion(),
           stateDir: getStateDir(),
           hasActiveWork: hasAnyActiveWork(),
-          canHotReload: typeof requestHotReload === "function" && !isStandalone,
+          canHotReload: typeof requestHotReload === "function",
           git,
         });
         return true;
@@ -461,7 +461,7 @@ export function createApiHandler({
           });
           return true;
         }
-        if (typeof requestHotReload !== "function" || isStandalone) {
+        if (typeof requestHotReload !== "function") {
           sendJson(res, 200, {
             ok: true,
             restarting: false,
@@ -490,13 +490,13 @@ export function createApiHandler({
         updateInProgress = true;
         try {
           const result = await pullUpdate(pluginRoot, { canPull: () => force || !hasAnyActiveWork() });
-          const restarting = Boolean(requestHotReload && !isStandalone && (force || !hasAnyActiveWork()));
+          const restarting = Boolean(requestHotReload && (force || !hasAnyActiveWork()));
           sendJson(res, 200, {
             ok: true,
             pulled: result.pulled,
             pullOutput: result.pullOutput,
             restarting,
-            reloadDeferred: Boolean(requestHotReload && !isStandalone && !restarting),
+            reloadDeferred: Boolean(requestHotReload && !restarting),
             previousBootId: bootId,
             git: result.after,
           });

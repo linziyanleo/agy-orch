@@ -64,6 +64,16 @@ const DEFAULT_POLICIES = [
   { id: "never", label: "never" },
 ];
 
+function hardReloadPanel(bustKey?: string) {
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set("_r", bustKey || String(Date.now()));
+    window.location.replace(url.toString());
+  } catch {
+    window.location.reload();
+  }
+}
+
 export class AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   state: { error: Error | null } = { error: null };
 
@@ -545,7 +555,7 @@ export function App() {
       setSummary(sum);
 
       if (initialBootIdRef.current && sum.bootId && sum.bootId !== initialBootIdRef.current) {
-        window.location.reload();
+        hardReloadPanel(sum.bootId);
         return;
       }
       if (
@@ -1236,16 +1246,22 @@ export function App() {
       setHotUpdateMsg(tr("msgWaitingRespawn"));
       const deadline = Date.now() + 18_000;
       while (Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 450));
+        await new Promise((r) => setTimeout(r, 350));
         try {
-          const health = await fetch("/api/health", { cache: "no-store" }).then((r) => r.json());
-          if (health?.ok && (!previousBootId || health.bootId !== previousBootId)) {
+          const health = await fetch(`/api/health?_t=${Date.now()}`, { cache: "no-store" }).then((r) => r.json());
+          const bootChanged = !previousBootId || (health?.bootId && health.bootId !== previousBootId);
+          const assetChangedNow =
+            Boolean(initialAssetVersionRef.current) &&
+            Boolean(health?.assetVersion) &&
+            health.assetVersion !== initialAssetVersionRef.current;
+          if (health?.ok && (bootChanged || assetChangedNow)) {
             setHotUpdateMsg(tr("msgReloadReady"));
-            setTimeout(() => window.location.reload(), 200);
+            const bust = String(health.bootId || health.assetVersion || Date.now());
+            setTimeout(() => hardReloadPanel(bust), 180);
             return;
           }
         } catch {
-          // expected while sidecar restarts
+          // expected while sidecar worker swaps
         }
       }
       setHotUpdating(false);
@@ -1267,7 +1283,7 @@ export function App() {
       if (out.restarting) {
         await waitForRespawn(out.previousBootId || initialBootIdRef.current);
       } else {
-        window.location.reload();
+        hardReloadPanel();
       }
     } catch (err) {
       setHotUpdating(false);
@@ -1299,7 +1315,7 @@ export function App() {
         toast.info(tr("msgReloadDeferred"));
         await loadUpdateStatus();
       } else {
-        window.location.reload();
+        hardReloadPanel();
       }
     } catch (err) {
       setHotUpdating(false);
@@ -1447,7 +1463,7 @@ export function App() {
               size="sm"
               material="tinted"
               className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
-              onClick={() => window.location.reload()}
+              onClick={() => hardReloadPanel()}
             >
               {tr("clickHotRefresh")}
             </GlassButton>
