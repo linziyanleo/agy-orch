@@ -40,6 +40,7 @@ import { Toast, ToastAction, ToastClose, ToastDescription, ToastRegion, ToastTit
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type FocusEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
+import { getLiquidGlassEnabled } from '../../lib/visual-mode.ts'
 import { getGlassEngine } from './engine'
 import { GlassButton } from './glass-button'
 import { bindGlassFocusElevation } from './glass-elevation'
@@ -250,7 +251,7 @@ function useFollow() {
     if (host) hosts.current.add(host)
     const s = state.current
     s.still = 0
-    if (s.running) return
+    if (s.running || !getLiquidGlassEnabled()) return
     const engine = getGlassEngine()
     if (!engine) return
     s.running = true
@@ -678,6 +679,7 @@ export function GlassToast({ children, icon, className = '', ...rest }: GlassToa
       {/* A soft shadow under the glass: the toast stands off the page. An outer box-shadow never paints inside its own box. */}
       <span
         aria-hidden
+        data-glass-shadow=""
         className="pointer-events-none absolute inset-0 rounded-[inherit]"
         style={{
           zIndex: -2,

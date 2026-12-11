@@ -40,6 +40,7 @@
 
 import { isValidElement, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 
+import { getLiquidGlassEnabled, useLiquidGlass } from '../../lib/visual-mode.ts'
 import { drawAround, drawDom } from './dom-snapshot'
 import { bindGlassFocusElevation, glassShadowScale } from './glass-elevation'
 import {
@@ -471,6 +472,7 @@ const followed = new WeakSet<Element>()
  * rest, the measuring stops. Call it when the move begins.
  */
 export function followGlass(root: Element) {
+  if (!getLiquidGlassEnabled()) return
   const engine = getGlassEngine()
   if (!engine || followed.has(root)) return
   followed.add(root)
@@ -521,6 +523,8 @@ export function GlassLayer({
   restHeight,
   optics,
 }: GlassLayerProps) {
+  const liquidGlass = useLiquidGlass()
+  const effectivelyDisabled = disabled || !liquidGlass
   const canvasRef = useRef<HTMLCanvasElement>(null)
   // The droplet mode changes without rebuilding the glass, so the change itself animates.
   const dropletRef = useRef(droplet)
@@ -557,7 +561,7 @@ export function GlassLayer({
     const canvas = canvasRef.current
     const host = canvas?.parentElement
     const ctx = canvas?.getContext('2d')
-    const engine = disabled ? null : getGlassEngine()
+    const engine = effectivelyDisabled ? null : getGlassEngine()
     if (!canvas || !host || !ctx || !engine) return
 
     const clear = material === 'clear'
@@ -1307,16 +1311,18 @@ export function GlassLayer({
       nodRef.current = null
       unlit()
     }
-  }, [material, backdrop, live, roomX, roomY, fixedWidth, except, trigger, disabled, swell, pull])
+  }, [material, backdrop, live, roomX, roomY, fixedWidth, except, trigger, effectivelyDisabled, swell, pull])
 
   return (
     <>
       <GlassStyles />
-      <canvas
-        ref={canvasRef}
-        aria-hidden
-        style={{ position: 'absolute', zIndex: -1, maxWidth: 'none', pointerEvents: 'none', width: 0, height: 0 }}
-      />
+      {!effectivelyDisabled && (
+        <canvas
+          ref={canvasRef}
+          aria-hidden
+          style={{ position: 'absolute', zIndex: -1, maxWidth: 'none', pointerEvents: 'none', width: 0, height: 0 }}
+        />
+      )}
     </>
   )
 }

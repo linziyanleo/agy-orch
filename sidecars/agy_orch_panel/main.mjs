@@ -28,6 +28,7 @@ const SKIP_WATCH_REL = new Set([
   path.join("web", "styles.css"),
   path.join("web", "index.html"),
   path.join("web", "logo.png"),
+  path.join("web", "logo-mono.svg"),
 ]);
 
 function collectWatchedFiles() {

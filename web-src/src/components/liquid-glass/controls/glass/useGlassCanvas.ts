@@ -2,19 +2,23 @@
 
 import { useCallback, useEffect, useRef } from 'react'
 
+import { useLiquidGlass } from '../../../../lib/visual-mode.ts'
 import type { GlassViewHandle, GlassViewSpec, GlassViewStats } from './runtime'
 
 /**
  * Registers a canvas with the shared glass renderer. The spec is read fresh every
  * frame, so callers keep animation state in refs and simply return a new spec.
  */
-export function useGlassCanvas(spec: GlassViewSpec) {
+export function useGlassCanvas(spec: GlassViewSpec, enabled = true) {
+  const liquidGlass = useLiquidGlass()
+  const active = enabled && liquidGlass
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const specRef = useRef(spec)
   specRef.current = spec
   const handle = useRef<GlassViewHandle | null>(null)
 
   useEffect(() => {
+    if (!active) return
     const canvas = canvasRef.current
     if (!canvas) return
     let disposed = false
@@ -32,11 +36,11 @@ export function useGlassCanvas(spec: GlassViewSpec) {
       handle.current?.dispose()
       handle.current = null
     }
-  }, [])
+  }, [active])
 
   // Any React render (new props, theme, size) repaints once.
   useEffect(() => {
-    handle.current?.invalidate()
+    if (active) handle.current?.invalidate()
   })
 
   const invalidate = useCallback(() => handle.current?.invalidate(), [])

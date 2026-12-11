@@ -4,8 +4,9 @@
 // Needs @ui-sdk/core and @ui-sdk/react.
 
 import { Switch as SwitchControl } from '@ui-sdk/react/switch'
-import { useEffect, useId, useRef, type PointerEvent } from 'react'
+import { useEffect, useId, useRef, useState, type PointerEvent } from 'react'
 
+import { useLiquidGlass } from '../../../lib/visual-mode.ts'
 import { bindGlassFocusElevation, type GlassFocusController } from '../glass-elevation'
 import { drawTrack, scaleOptics } from './glass/draw'
 import { PRESS, pressedLens, saturate, sliderOptics, stepSpring, type Spring } from './glass/physics'
@@ -16,6 +17,7 @@ export type SwitchProps = {
   checked?: boolean
   onChange?: (checked: boolean) => void
   label?: string
+  ariaLabel?: string
   description?: string
   theme?: Theme
   /** Colour of the track while on: a hex, rgb() or named colour, not a CSS variable. Defaults to the kit's blue. */
@@ -44,6 +46,7 @@ export function Switch({
   checked = false,
   onChange,
   label = 'Notifications',
+  ariaLabel,
   description,
   theme,
   color,
@@ -56,7 +59,9 @@ export function Switch({
   knobBounce = 0.3,
 }: SwitchProps) {
   const id = useId()
+  const liquidGlass = useLiquidGlass()
   const [on, setOn] = useSyncedState(checked, onChange)
+  const [flatDragPos, setFlatDragPos] = useState<number | null>(null)
   const unit = heights[size] / TRACK.h
   const w = TRACK.w * unit
   const h = TRACK.h * unit
@@ -122,9 +127,10 @@ export function Switch({
         frostEdge: '#e9ebef',
       }
     },
-  })
+  }, liquidGlass)
 
   useEffect(() => {
+    if (!liquidGlass) return
     const ctrlEl = canvasRef.current?.parentElement
     if (!ctrlEl) return
     const ctrl = bindGlassFocusElevation(ctrlEl, {
@@ -139,7 +145,7 @@ export function Switch({
       focusCtrlRef.current = null
       ctrl.destroy()
     }
-  }, [invalidate])
+  }, [invalidate, liquidGlass])
 
   useEffect(() => {
     focusCtrlRef.current?.sync()
@@ -160,7 +166,9 @@ export function Switch({
     const dx = localX(e) - d.startX
     if (!d.moved && Math.abs(dx) < 3) return
     d.moved = true
-    sim.current.dragPos = saturate(d.startPos + dx / (travel * unit))
+    const nextPos = saturate(d.startPos + dx / (travel * unit))
+    sim.current.dragPos = nextPos
+    if (!liquidGlass) setFlatDragPos(nextPos)
   }
   const onPointerUp = (e: PointerEvent<HTMLButtonElement>) => {
     const d = drag.current
@@ -168,6 +176,7 @@ export function Switch({
     drag.current = null
     const s = sim.current
     s.pressed = false
+    if (!liquidGlass) setFlatDragPos(null)
     if (!d) return
     // Taken by the browser (a scroll, a system gesture): nothing is toggled.
     if (e.type === 'pointercancel') {
@@ -183,9 +192,16 @@ export function Switch({
     setOn(next)
   }
 
+  const flatPos = flatDragPos ?? (on ? 1 : 0)
+  const flatInset = 3
+  const flatKnobH = Math.max(12, Math.round(h - flatInset * 2))
+  const flatKnobW = Math.round(Math.min(w - flatInset * 2 - 4, Math.max(flatKnobH, h * 1.04)))
+  const flatTravelPx = Math.max(0, w - flatKnobW - flatInset * 2)
+
   const control = (
     <SwitchControl
       id={id}
+      aria-label={!label ? ariaLabel : undefined}
       checked={on}
       // Pointer presses toggle on pointerup; keyboard and label clicks only arrive here.
       onCheckedChange={(next, details) => {
@@ -199,20 +215,46 @@ export function Switch({
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
+      data-flat-switch={!liquidGlass ? '' : undefined}
       className={`relative shrink-0 cursor-pointer touch-none rounded-full disabled:cursor-not-allowed disabled:opacity-40 ${focusRing}`}
       style={{ width: w, height: h }}
     >
-      <canvas
-        ref={canvasRef}
-        aria-hidden="true"
-        className="pointer-events-none absolute"
-        style={{
-          left: -MARGIN.x * unit,
-          top: -MARGIN.top * unit,
-          width: (TRACK.w + MARGIN.x * 2) * unit,
-          height: (TRACK.h + MARGIN.top + MARGIN.bottom) * unit,
-        }}
-      />
+      {liquidGlass ? (
+        <canvas
+          ref={canvasRef}
+          aria-hidden="true"
+          className="pointer-events-none absolute"
+          style={{
+            left: -MARGIN.x * unit,
+            top: -MARGIN.top * unit,
+            width: (TRACK.w + MARGIN.x * 2) * unit,
+            height: (TRACK.h + MARGIN.top + MARGIN.bottom) * unit,
+          }}
+        />
+      ) : (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 rounded-full border transition-colors duration-150"
+          style={{
+            backgroundColor: flatPos > 0.5 ? (color ?? 'var(--lg-fg)') : 'var(--lg-muted)',
+            borderColor: flatPos > 0.5 ? (color ?? 'var(--lg-fg)') : 'var(--lg-border-strong)',
+          }}
+        >
+          <span
+            className="absolute rounded-full border transition-transform duration-150"
+            style={{
+              top: flatInset - 1,
+              left: flatInset - 1,
+              width: flatKnobW,
+              height: flatKnobH,
+              backgroundColor: flatPos > 0.5 ? 'var(--lg-bg)' : 'var(--lg-surface)',
+              borderColor: flatPos > 0.5 ? 'transparent' : 'var(--lg-border-strong)',
+              transform: `translate3d(${(flatPos * flatTravelPx).toFixed(2)}px, 0, 0)`,
+              transition: flatDragPos !== null ? 'none' : undefined,
+            }}
+          />
+        </span>
+      )}
     </SwitchControl>
   )
 

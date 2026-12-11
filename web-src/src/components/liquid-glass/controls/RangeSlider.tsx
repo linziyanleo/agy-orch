@@ -8,6 +8,7 @@ import { Field, FieldLabel } from '@ui-sdk/react/field'
 import { Slider, SliderThumb, SliderTrack } from '@ui-sdk/react/slider'
 import { useEffect, useRef, type PointerEvent } from 'react'
 
+import { useLiquidGlass } from '../../../lib/visual-mode.ts'
 import { bindGlassFocusElevation } from '../glass-elevation'
 import { drawTrack, scaleOptics } from './glass/draw'
 import { PRESS, pressedLens, sliderOptics, stepSpring, saturate, type Spring } from './glass/physics'
@@ -80,6 +81,7 @@ export function RangeSlider({
   pressSpeed = PRESS.omega,
   pressBounce = 1 - PRESS.zeta,
 }: RangeSliderProps) {
+  const liquidGlass = useLiquidGlass()
   const [current, setCurrent] = useSyncedState(value, onChange)
   const [areaRef, { width: areaW }] = useElementSize<HTMLDivElement>()
 
@@ -152,9 +154,10 @@ export function RangeSlider({
         frostEdge: '#e9ebef',
       }
     },
-  })
+  }, liquidGlass)
 
   useEffect(() => {
+    if (!liquidGlass) return
     const trackEl = areaRef.current
     if (!trackEl) return
     const ctrl = bindGlassFocusElevation(trackEl, {
@@ -164,7 +167,7 @@ export function RangeSlider({
       },
     })
     return () => ctrl.destroy()
-  }, [invalidate])
+  }, [invalidate, liquidGlass])
 
   const setFraction = (f: number) => {
     const raw = min + saturate(f) * (max - min)
@@ -177,12 +180,20 @@ export function RangeSlider({
     e.currentTarget.setPointerCapture(e.pointerId)
     sim.current.pressed = true
     const x = localX(e)
-    const { lens, x: gx } = glassCenter()
     let start = fraction
-    // Clicked the track rather than the glass: jump there, then drag relative to it.
-    if (Math.abs(x / unit - gx) > lens.hx + 8) {
-      start = x / areaW
-      setFraction(start)
+    if (liquidGlass) {
+      const { lens, x: gx } = glassCenter()
+      // Clicked the track rather than the glass: jump there, then drag relative to it.
+      if (Math.abs(x / unit - gx) > lens.hx + 8) {
+        start = x / areaW
+        setFraction(start)
+      }
+    } else if (areaW > 0) {
+      const thumbX = fraction * areaW
+      if (Math.abs(x - thumbX) > Math.max(12, trackHeights[size])) {
+        start = x / areaW
+        setFraction(start)
+      }
     }
     drag.current = { id: e.pointerId, startX: x, startFraction: start, before: current, moved: false }
     e.preventDefault()
@@ -228,20 +239,51 @@ export function RangeSlider({
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerUp}
+          data-flat-slider={!liquidGlass ? '' : undefined}
           className="relative flex-1 cursor-grab touch-pan-y [-webkit-tap-highlight-color:transparent] rounded-full select-none active:cursor-grabbing has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-4 has-[:focus-visible]:outline-[#3291FF]"
           style={{ height: areaH }}
         >
-          <canvas
-            ref={canvasRef}
-            aria-hidden="true"
-            className="pointer-events-none absolute"
-            style={{
-              left: -MARGIN.x * unit,
-              top: areaH / 2 - MARGIN.top * unit,
-              width: areaW + MARGIN.x * 2 * unit,
-              height: (MARGIN.top + MARGIN.bottom) * unit,
-            }}
-          />
+          {liquidGlass ? (
+            <canvas
+              ref={canvasRef}
+              aria-hidden="true"
+              className="pointer-events-none absolute"
+              style={{
+                left: -MARGIN.x * unit,
+                top: areaH / 2 - MARGIN.top * unit,
+                width: areaW + MARGIN.x * 2 * unit,
+                height: (MARGIN.top + MARGIN.bottom) * unit,
+              }}
+            />
+          ) : (
+            <span aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-1/2 block -translate-y-1/2">
+              <span
+                className="relative block w-full overflow-hidden rounded-full"
+                style={{
+                  height: Math.max(4, Math.round(trackHeights[size] * 0.45)),
+                  backgroundColor: 'var(--lg-border-strong)',
+                }}
+              >
+                <span
+                  className="block h-full rounded-full"
+                  style={{
+                    width: `${(fraction * 100).toFixed(3)}%`,
+                    backgroundColor: color ?? 'var(--lg-fg)',
+                  }}
+                />
+              </span>
+              <span
+                className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border-[1.5px]"
+                style={{
+                  left: `${(fraction * 100).toFixed(3)}%`,
+                  width: Math.max(14, trackHeights[size] + 4),
+                  height: Math.max(14, trackHeights[size] + 4),
+                  backgroundColor: 'var(--lg-surface)',
+                  borderColor: color ?? 'var(--lg-fg)',
+                }}
+              />
+            </span>
+          )}
           {/* The thumb carries the input that takes focus; the canvas draws the glass. */}
           <SliderThumb className="pointer-events-none size-px" />
         </SliderTrack>

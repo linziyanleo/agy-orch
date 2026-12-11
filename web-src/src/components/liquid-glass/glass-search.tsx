@@ -41,6 +41,7 @@
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList, createCommandController } from '@ui-sdk/react/command'
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 
+import { getLiquidGlassEnabled } from '../../lib/visual-mode.ts'
 import { getGlassEngine, stepSpring, type GlassTempo, type Spring } from './engine'
 import { GlassLayer, useGlassTempo, type GlassMaterial, type GlassOptics } from './glass-layer'
 
@@ -435,7 +436,7 @@ export function GlassSearch({
       return moving
     }
     let done = false
-    const engine = getGlassEngine()
+    const engine = getLiquidGlassEnabled() ? getGlassEngine() : null
     if (engine) {
       const release = engine.drive((dt) => !done && advance(dt))
       return () => {

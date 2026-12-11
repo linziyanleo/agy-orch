@@ -59,6 +59,7 @@
 
 import { Children, createContext, useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from 'react'
 
+import { useLiquidGlass } from '../../lib/visual-mode.ts'
 import { drawAround, drawDom } from './dom-snapshot'
 import { GLOW, GLOW_SMALL, GOOEY, HANDED_ON, MENU, MORPH, MORPH_GLOW, MORPH_GLOW_SMALL, QUICK, SPRINGS, TEMPO_CSS, clamp, getGlassEngine, lerp, mixRgb, rgbCss, smooth, stepSpring, surfaceColorOf, tempoOf, type GlassEngine, type GlassTempo, type GlassLens, type GlassView, type Rgb, type Spring } from './engine'
 import { bindGlassFocusElevation, glassShadowScale } from './glass-elevation'
@@ -1677,13 +1678,23 @@ const canvasStyle = { position: 'absolute', zIndex: -1, maxWidth: 'none', pointe
 
 /** The surface's share of the glass: the first child of the popup's content. */
 export function GlassPopupSurface({ popup: morph }: { popup: GlassPopup }) {
+  const liquidGlass = useLiquidGlass()
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const holdRef = useRef<HTMLSpanElement>(null)
   const shadowRef = useRef<HTMLSpanElement>(null)
-  useEffect(() => morph.setPanel(canvasRef.current, holdRef.current, shadowRef.current), [morph])
+  useEffect(() => {
+    if (!liquidGlass) {
+      const el = holdRef.current?.parentElement
+      if (el) el.dataset.glassOff = ''
+      return () => {
+        if (el) delete el.dataset.glassOff
+      }
+    }
+    return morph.setPanel(canvasRef.current, holdRef.current, shadowRef.current)
+  }, [morph, liquidGlass])
   return (
     <>
-      <canvas ref={canvasRef} aria-hidden style={canvasStyle} />
+      {liquidGlass && <canvas ref={canvasRef} aria-hidden style={canvasStyle} />}
       <span ref={holdRef} aria-hidden data-glass-hold="" />
       <span ref={shadowRef} aria-hidden data-glass-card-shadow="" />
     </>
@@ -1692,15 +1703,19 @@ export function GlassPopupSurface({ popup: morph }: { popup: GlassPopup }) {
 
 /** The anchor's share of the glass: the first child of the control that opens the popup. */
 export function GlassPopupAnchor({ popup }: { popup: GlassPopup }) {
+  const liquidGlass = useLiquidGlass()
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  useEffect(() => popup.setTrigger(canvasRef.current), [popup])
+  useEffect(() => {
+    if (!liquidGlass) return
+    return popup.setTrigger(canvasRef.current)
+  }, [popup, liquidGlass])
   return (
     <>
       <GlassStyles />
       <style href="liquid-glass-popup" precedence="default">
         {CSS}
       </style>
-      <canvas ref={canvasRef} aria-hidden style={canvasStyle} />
+      {liquidGlass && <canvas ref={canvasRef} aria-hidden style={canvasStyle} />}
     </>
   )
 }

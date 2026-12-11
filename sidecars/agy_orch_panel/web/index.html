@@ -1,10 +1,20 @@
 <!doctype html>
-<html data-theme="light">
+<html data-theme="light" data-liquid-glass="on">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Orch Console</title>
   <link rel="icon" type="image/png" href="/logo.png" />
+  <script>
+    (() => {
+      try {
+        const v = localStorage.getItem("agy-orch.liquid-glass.v1");
+        document.documentElement.dataset.liquidGlass = v === "off" ? "off" : "on";
+      } catch {
+        document.documentElement.dataset.liquidGlass = "on";
+      }
+    })();
+  </script>
   <script src="/preload.js"></script>
   <link rel="stylesheet" href="/styles.css" />
 </head>

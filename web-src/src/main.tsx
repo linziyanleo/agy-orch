@@ -1,8 +1,12 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { COHESION } from "./components/liquid-glass/engine";
+import { getLiquidGlassEnabled } from "./lib/visual-mode";
 import "./styles.css";
 import { App, AppErrorBoundary } from "./App";
+
+// Ensure <html data-liquid-glass="on" | "off"> is synced before React mounts.
+getLiquidGlassEnabled();
 
 // Disable cross-button COHESION merging: engine.ts matches any two viewport-visible
 // GlassButtons in 2D screen coordinates regardless of modal Top-Layer / floating z-index,

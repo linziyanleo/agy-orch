@@ -2,6 +2,7 @@
 
 import gsap from 'gsap'
 import { useEffect, useRef, type RefObject } from 'react'
+import { useLiquidGlass } from '../../lib/visual-mode.ts'
 
 function clamp01(value: number): number {
   return value < 0 ? 0 : value > 1 ? 1 : value
@@ -197,9 +198,10 @@ export function useGlassFocusElevation(
   ref: RefObject<HTMLElement | null>,
   options?: UseGlassFocusElevationOptions,
 ) {
+  const liquidGlass = useLiquidGlass()
   const cssVar = options?.cssVar ?? '--glass-elev'
   const active = Boolean(options?.active)
-  const disabled = Boolean(options?.disabled)
+  const disabled = Boolean(options?.disabled) || !liquidGlass
 
   const resolveHostRef = useRef(options?.resolveHost)
   resolveHostRef.current = options?.resolveHost
@@ -215,6 +217,10 @@ export function useGlassFocusElevation(
     const el = ref.current
     const host = el ? (resolveHostRef.current ? resolveHostRef.current(el) : el) : null
     if (!host) return
+    if (!liquidGlass) {
+      host.style.removeProperty(cssVar)
+      return
+    }
 
     const ctrl = bindGlassFocusElevation(host, {
       active: activeRef.current,
@@ -232,7 +238,7 @@ export function useGlassFocusElevation(
       ctrl.destroy()
       host.style.removeProperty(cssVar)
     }
-  }, [ref, cssVar])
+  }, [ref, cssVar, liquidGlass])
 
   useEffect(() => {
     ctrlRef.current?.setActive(active)

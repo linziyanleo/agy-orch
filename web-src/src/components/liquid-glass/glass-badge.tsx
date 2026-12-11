@@ -15,6 +15,7 @@
 
 import { useEffect, useRef } from 'react'
 
+import { useLiquidGlass } from '../../lib/visual-mode.ts'
 import { drawAround, drawDom } from './dom-snapshot'
 import { bindGlassFocusElevation } from './glass-elevation'
 import { GlassStyles } from './glass-layer'
@@ -37,9 +38,11 @@ const HOVER_SPEED = 3.5
 const HOVER_ACCEL = 1.6
 
 export function GlassBadge({ children, dotColor, speed = 0.4, tint = 0.82, className = '' }: GlassBadgeProps) {
+  const liquidGlass = useLiquidGlass()
   const canvasRef = useRef<HTMLCanvasElement>(null)
 
   useEffect(() => {
+    if (!liquidGlass) return
     const canvas = canvasRef.current
     const host = canvas?.parentElement
     const ctx = canvas?.getContext('2d')
@@ -249,7 +252,7 @@ export function GlassBadge({ children, dotColor, speed = 0.4, tint = 0.82, class
       focusElev.destroy()
       delete host.dataset.glassReady
     }
-  }, [children, dotColor, speed, tint])
+  }, [children, dotColor, speed, tint, liquidGlass])
 
   return (
     <span
@@ -257,11 +260,13 @@ export function GlassBadge({ children, dotColor, speed = 0.4, tint = 0.82, class
       className={`pointer-events-none inline-flex h-[22px] w-16 items-center overflow-visible rounded-full bg-[#3291FF] text-xs leading-none font-semibold tracking-[-0.01em] [:where(&)]:text-white ${className}`}
     >
       <GlassStyles />
-      <canvas
-        ref={canvasRef}
-        aria-hidden
-        style={{ position: 'absolute', maxWidth: 'none', pointerEvents: 'none', width: 0, height: 0 }}
-      />
+      {liquidGlass && (
+        <canvas
+          ref={canvasRef}
+          aria-hidden
+          style={{ position: 'absolute', maxWidth: 'none', pointerEvents: 'none', width: 0, height: 0 }}
+        />
+      )}
       <span className="sr-only">{children}</span>
       {/* CSS fallback until the glass draws (and without WebGL2). */}
       <span

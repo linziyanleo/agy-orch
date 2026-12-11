@@ -36,6 +36,7 @@ const STATIC_ASSETS = {
   "/model-picker.js": { file: "model-picker.js", type: "application/javascript; charset=utf-8" },
   "/role-form.js": { file: "role-form.js", type: "application/javascript; charset=utf-8" },
   "/logo.png": { file: "logo.png", type: "image/png", binary: true },
+  "/logo-mono.svg": { file: "logo-mono.svg", type: "image/svg+xml; charset=utf-8" },
 };
 
 const VERSIONED_HTML_ASSETS = [
@@ -45,6 +46,7 @@ const VERSIONED_HTML_ASSETS = [
   "/role-form.js",
   "/app.js",
   "/logo.png",
+  "/logo-mono.svg",
   "/preload.js",
 ];
 
@@ -55,7 +57,7 @@ function readWebAsset(filename, binary = false) {
 }
 
 export function getWebAssetVersion() {
-  const parts = ["index.html", "styles.css", "i18n.js", "app.js", "model-picker.js", "role-form.js", "logo.png"].map((name) => {
+  const parts = ["index.html", "styles.css", "i18n.js", "app.js", "model-picker.js", "role-form.js", "logo.png", "logo-mono.svg"].map((name) => {
     try {
       const st = fs.statSync(path.join(WEB_DIR, name));
       return `${name}:${Math.floor(st.mtimeMs)}:${st.size}`;

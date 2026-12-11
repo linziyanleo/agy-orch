@@ -44,6 +44,7 @@
 import { Accordion, AccordionHeader, AccordionItem, AccordionPanel, AccordionTrigger, createAccordionController } from '@ui-sdk/react/accordion'
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 
+import { getLiquidGlassEnabled } from '../../lib/visual-mode.ts'
 import { getGlassEngine, type GlassTempo } from './engine'
 import { GlassButton, type GlassButtonProps } from './glass-button'
 import { GlassLayer, lightGlass, useGlassTempo, type GlassOptics } from './glass-layer'
@@ -245,7 +246,7 @@ function onFrames(advance: (dt: number) => boolean) {
     run() {
       if (running) return
       running = true
-      const engine = getGlassEngine()
+      const engine = getLiquidGlassEnabled() ? getGlassEngine() : null
       if (engine) release = engine.drive((dt) => (running = advance(dt)))
       else {
         last = performance.now()

@@ -39,6 +39,7 @@
 // COPY THIS FILE VERBATIM. MIT — https://github.com/bilalgursen/liquid-glass
 
 import { drawDom } from './dom-snapshot'
+import { getLiquidGlassEnabled } from '../../lib/visual-mode.ts'
 import { clamp, getGlassEngine, surfaceColorOf } from './engine'
 
 /**
@@ -501,6 +502,7 @@ function play(
 
 /** Whether the page can be gathered here and now: not under reduced motion, not on a hidden page, and with WebGL2. */
 export function canGather() {
+  if (!getLiquidGlassEnabled()) return false
   if (typeof window === 'undefined' || document.hidden) return false
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return false
   return !!getGlassEngine() && !!fieldOf()

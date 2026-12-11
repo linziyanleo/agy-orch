@@ -2,6 +2,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import {
   Cancel01Icon,
   Download01Icon,
+  Layers01Icon,
   Plug01Icon,
   PowerServiceIcon,
   Refresh01Icon,
@@ -14,6 +15,7 @@ import {
   GlassButtonGroupItem,
   GlassTabs,
 } from "@/components/liquid-glass";
+import { Switch } from "@/components/liquid-glass/controls/Switch";
 import {
   GlassDialog,
   GlassDialogContent,
@@ -21,6 +23,7 @@ import {
 } from "@/components/liquid-glass/glass-dialog";
 import { RoleSettingsPanel } from "@/components/RoleSettingsPanel";
 import { formatRelativeTime } from "@/lib/i18n";
+import { setLiquidGlassEnabled, useLiquidGlass } from "@/lib/visual-mode";
 import type { CapabilitiesData, SettingsTab, UiLang, UpdateStatusData } from "@/types";
 
 export interface SettingsDialogProps {
@@ -60,6 +63,7 @@ export function SettingsDialog({
   onAgentsChanged,
   tr,
 }: SettingsDialogProps) {
+  const liquidGlass = useLiquidGlass();
   const g = updateStatus?.git;
   const versionStr = `v${updateStatus?.sidecarVersion || capabilities?.sidecarVersion || "0.1.0"}`;
 
@@ -141,6 +145,51 @@ export function SettingsDialog({
                   <strong className="shimmer-text">{hotUpdateMsg || tr("msgPullingUpdate")}</strong>
                 </div>
               )}
+
+              {/* Card 0: Appearance & Rendering (Liquid Glass vs Flat Monochrome) */}
+              <section
+                data-testid="appearance-settings-card"
+                className="flex flex-col gap-3 rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface)] p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <HugeiconsIcon
+                      icon={Layers01Icon}
+                      className={`size-4 ${liquidGlass ? "text-[var(--lg-primary)]" : "text-[var(--lg-fg)]"}`}
+                    />
+                    <span className="text-[13.5px] font-semibold">{tr("appearanceTitle")}</span>
+                  </div>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                      liquidGlass
+                        ? "bg-[var(--lg-primary)]/12 text-[var(--lg-primary)]"
+                        : "border border-[var(--lg-border-strong)] bg-[var(--lg-muted)] text-[var(--lg-fg)]"
+                    }`}
+                  >
+                    {liquidGlass ? tr("liquidGlassModeOn") : tr("liquidGlassModeOff")}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <span className="text-[13px] font-medium text-[var(--lg-fg)]">
+                      {tr("liquidGlassLabel")}
+                    </span>
+                    <p className="m-0 text-[12px] leading-relaxed text-[var(--lg-muted-fg)]">
+                      {tr("liquidGlassDesc")}
+                    </p>
+                  </div>
+                  <div className="shrink-0">
+                    <Switch
+                      size="md"
+                      label=""
+                      ariaLabel={tr("liquidGlassLabel")}
+                      checked={liquidGlass}
+                      onChange={(checked) => setLiquidGlassEnabled(checked)}
+                    />
+                  </div>
+                </div>
+              </section>
 
               {/* Card 1: Unified Hot Update & Reload (status, check, hover-expanding update, hot reload & Git details) */}
               <section className="flex flex-col gap-3 rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface)] p-4">
