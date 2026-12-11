@@ -252,7 +252,7 @@ test("release-pack.mjs: builds clean tarball, SHA256SUMS.txt, and latest.json, a
   assert.equal(latest.channel, "stable");
   assert.equal(latest.version, "0.2.0");
   assert.equal(latest.tag, "v0.2.0");
-  assert.equal(latest.minNodeVersion, "24.0.0");
+  assert.equal(latest.minNodeVersion, "22.18.0");
   assert.ok(latest.minAntigravityVersion);
   assert.ok(latest.minInsidersBuild);
   assert.deepEqual(latest.changelog, [

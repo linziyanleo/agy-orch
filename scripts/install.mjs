@@ -29,50 +29,9 @@ export const COMPATIBILITY = Object.freeze({
   minInsidersBuild: "20261101000000",
 });
 
-function parseSemver(version) {
-  if (typeof version !== "string") return null;
-  const match = version.trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
-  if (!match) return null;
-  return {
-    major: Number(match[1]),
-    minor: Number(match[2]),
-    patch: Number(match[3]),
-    prerelease: match[4] ?? null,
-  };
-}
-
-function comparePrerelease(a, b) {
-  const pa = a.split(".");
-  const pb = b.split(".");
-  const len = Math.max(pa.length, pb.length);
-  for (let i = 0; i < len; i += 1) {
-    if (i >= pa.length) return -1;
-    if (i >= pb.length) return 1;
-    const ia = pa[i];
-    const ib = pb[i];
-    if (ia === ib) continue;
-    const na = /^\d+$/.test(ia);
-    const nb = /^\d+$/.test(ib);
-    if (na && nb) return Number(ia) - Number(ib);
-    if (na !== nb) return na ? -1 : 1;
-    return ia < ib ? -1 : 1;
-  }
-  return 0;
-}
-
 export function isNodeVersionSupported(version, min = COMPATIBILITY.minNodeVersion) {
-  const current = parseSemver(version);
-  const minimum = parseSemver(min);
-  if (!current || !minimum) return false;
-  if (current.major !== minimum.major) return current.major > minimum.major;
-  if (current.minor !== minimum.minor) return current.minor > minimum.minor;
-  if (current.patch !== minimum.patch) return current.patch > minimum.patch;
-  if (minimum.prerelease && !current.prerelease) return true;
-  if (!minimum.prerelease && current.prerelease) return false;
-  if (minimum.prerelease && current.prerelease) {
-    return comparePrerelease(current.prerelease, minimum.prerelease) >= 0;
-  }
-  return true;
+  const cmp = compareSemver(version, min);
+  return cmp !== null && cmp >= 0;
 }
 
 export function buildCompatibility(nodeVersion = process.version) {
