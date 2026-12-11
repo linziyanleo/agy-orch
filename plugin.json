@@ -1,7 +1,7 @@
 {
   "name": "agy-orch",
   "displayName": "agy-orch",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Call any CLI agent you need from Antigravity (Codex by default) to review plans, catch bugs, and run scoped fixes while skipping trivial edits and rejecting overdesign.",
   "logo": "assets/logo.png",
   "author": "Ziyan Lin",

@@ -1,6 +1,6 @@
 {
   "name": "agy-orch",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Lightweight local multi-agent orchestration runtime and skill for Antigravity/Gemini and Codex/extensible CLI agents",
   "license": "MIT",
   "author": "Ziyan Lin",

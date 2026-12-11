@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1 - 2026-12-12
+
+- Fix flat monochrome mode brand logo disappearing in sandboxed `plugin://` / `SafeContentFrame` webviews by rendering an inline `currentColor` monochrome SVG in `OrchLogo`, inlining the `.boot-mark` SVG mask data URI, and adding `Access-Control-Allow-Origin` / `Cross-Origin-Resource-Policy` headers for static logo assets in `worker.mjs`.
+- Add a color-preserving hover orbital and buoyancy animation for the flat monochrome `OrchLogo` matching the Liquid Glass mode rhythm without dimming opacity or changing color, with `prefers-reduced-motion` support.
+
 ## 0.2.0 - 2026-12-11
 
 - Remove host System Settings → Models card DOM injection (`settings-bridge.mjs` / `settings-inject.js`); keep all role, agent, and hot-update settings inside native Sidecar Orch Console and `scripts/install.mjs`.
