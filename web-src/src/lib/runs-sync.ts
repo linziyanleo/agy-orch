@@ -22,9 +22,22 @@ export interface HostMessageContext {
   workspaceUris?: string[];
 }
 
+export interface ConversationFetchSnapshot {
+  eventSeq: number;
+  fetchToken: number;
+  sidecarConv: string;
+  searchConv: string;
+}
+
+export interface WorkspaceFetchSnapshot {
+  eventSeq: number;
+  fetchToken: number;
+}
+
 export interface ConversationSyncResult {
   changed: boolean;
   scopeChanged: boolean;
+  stale?: boolean;
   previousConversationId: string;
   conversationId: string;
   runScope: RunScope;
@@ -32,6 +45,7 @@ export interface ConversationSyncResult {
 
 export interface WorkspaceSyncResult {
   changed: boolean;
+  stale?: boolean;
   workspaceUris: string[];
 }
 
@@ -254,6 +268,12 @@ export class RunsSyncController {
 
   #pushedConversationId: string | null;
   #sidecarConvAtPush: string;
+  #convEventSeq: number;
+  #nextConvFetchToken: number;
+  #appliedConvFetchToken: number;
+  #wsEventSeq: number;
+  #nextWsFetchToken: number;
+  #appliedWsFetchToken: number;
   #activePollPromise: Promise<void> | null;
 
   constructor({
@@ -283,6 +303,12 @@ export class RunsSyncController {
     this.disposed = false;
     this.#pushedConversationId = null;
     this.#sidecarConvAtPush = "";
+    this.#convEventSeq = 0;
+    this.#nextConvFetchToken = 0;
+    this.#appliedConvFetchToken = 0;
+    this.#wsEventSeq = 0;
+    this.#nextWsFetchToken = 0;
+    this.#appliedWsFetchToken = 0;
     this.#activePollPromise = null;
   }
 
@@ -295,25 +321,93 @@ export class RunsSyncController {
     this.pendingForcePoll = false;
   }
 
+  beginConversationFetch({
+    sidecar,
+    search = "",
+    hash = "",
+  }: {
+    sidecar?: Partial<SidecarBridge> | null;
+    search?: string;
+    hash?: string;
+  } = {}): ConversationFetchSnapshot {
+    return {
+      eventSeq: this.#convEventSeq,
+      fetchToken: ++this.#nextConvFetchToken,
+      sidecarConv: typeof sidecar?.conversationId === "string" ? sidecar.conversationId.trim() : "",
+      searchConv: parseConversationIdFromSearch(search, hash),
+    };
+  }
+
+  beginWorkspaceFetch(): WorkspaceFetchSnapshot {
+    return {
+      eventSeq: this.#wsEventSeq,
+      fetchToken: ++this.#nextWsFetchToken,
+    };
+  }
+
   syncConversationId({
     sidecar,
     search = "",
     hash = "",
     pushed,
+    fetchSnapshot,
   }: {
     sidecar?: Partial<SidecarBridge> | null;
     search?: string;
     hash?: string;
     pushed?: string | null;
+    fetchSnapshot?: ConversationFetchSnapshot;
   } = {}): ConversationSyncResult {
     const sidecarConv = typeof sidecar?.conversationId === "string" ? sidecar.conversationId.trim() : "";
     const searchConv = parseConversationIdFromSearch(search, hash);
 
-    if (pushed !== undefined) {
-      this.#pushedConversationId = typeof pushed === "string" ? pushed.trim() : "";
+    let effectivePushed = pushed;
+    let stale = false;
+    if (fetchSnapshot !== undefined) {
+      if (this.disposed) {
+        return {
+          changed: false,
+          scopeChanged: false,
+          stale: true,
+          previousConversationId: this.conversationId,
+          conversationId: this.conversationId,
+          runScope: this.runScope,
+        };
+      }
+      const hostMoved =
+        (Boolean(sidecarConv) && sidecarConv !== fetchSnapshot.sidecarConv) ||
+        (Boolean(searchConv) && searchConv !== fetchSnapshot.searchConv);
+      if (
+        fetchSnapshot.eventSeq !== this.#convEventSeq ||
+        fetchSnapshot.fetchToken < this.#appliedConvFetchToken ||
+        hostMoved
+      ) {
+        stale = true;
+        if (!hostMoved) {
+          return {
+            changed: false,
+            scopeChanged: false,
+            stale: true,
+            previousConversationId: this.conversationId,
+            conversationId: this.conversationId,
+            runScope: this.runScope,
+          };
+        }
+        effectivePushed = undefined;
+      } else {
+        this.#appliedConvFetchToken = fetchSnapshot.fetchToken;
+      }
+    }
+
+    if (effectivePushed !== undefined) {
+      if (fetchSnapshot === undefined) {
+        this.#convEventSeq += 1;
+      }
+      this.#pushedConversationId = typeof effectivePushed === "string" ? effectivePushed.trim() : "";
       this.#sidecarConvAtPush = sidecarConv;
     } else if (this.#pushedConversationId !== null) {
       if (sidecarConv && sidecarConv !== this.#sidecarConvAtPush) {
+        this.#convEventSeq += 1;
         this.#pushedConversationId = null;
         this.#sidecarConvAtPush = "";
       }
@@ -328,6 +422,9 @@ export class RunsSyncController {
     const prevScope = this.runScope;
     const changed = nextConv !== prevConv;
     if (changed) {
+      if (effectivePushed === undefined) {
+        this.#convEventSeq += 1;
+      }
       this.conversationId = nextConv;
       this.lastRunsPollKey = "";
     }
@@ -340,13 +437,29 @@ export class RunsSyncController {
     return {
       changed,
       scopeChanged: prevScope !== this.runScope,
+      ...(stale ? { stale: true } : {}),
       previousConversationId: prevConv,
       conversationId: this.conversationId,
       runScope: this.runScope,
     };
   }
 
-  applyWorkspaceUris(raw: unknown): WorkspaceSyncResult {
+  applyWorkspaceUris(
+    raw: unknown,
+    { fetchSnapshot }: { fetchSnapshot?: WorkspaceFetchSnapshot } = {},
+  ): WorkspaceSyncResult {
+    if (fetchSnapshot !== undefined) {
+      if (
+        this.disposed ||
+        fetchSnapshot.eventSeq !== this.#wsEventSeq ||
+        fetchSnapshot.fetchToken < this.#appliedWsFetchToken
+      ) {
+        return { changed: false, stale: true, workspaceUris: this.workspaceUris };
+      }
+      this.#appliedWsFetchToken = fetchSnapshot.fetchToken;
+    } else {
+      this.#wsEventSeq += 1;
+    }
     const next = normalizeWorkspaceUriList(raw);
     const changed = !sameStringArray(this.workspaceUris, next);
     this.workspaceUris = next;

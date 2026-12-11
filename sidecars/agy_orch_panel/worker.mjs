@@ -5,6 +5,7 @@
  * starts with a completely clean Node ESM module graph while `main.mjs` keeps the
  * public Antigravity TCP port bound with zero downtime.
  */
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -163,6 +164,8 @@ export function createPanelServer({
   codexBinaryPath = "",
   agyBinaryPath = "",
   onHotReload = null,
+  reloadCoordinator = null,
+  verifyWorkerBoot = null,
 } = {}) {
   const archiveStore = new ArchiveStore();
   const runStore = new RunStore({ archiveStore });
@@ -190,6 +193,8 @@ export function createPanelServer({
     agyBinaryPath,
     getAssetVersion: getWebAssetVersion,
     requestHotReload: onHotReload,
+    reloadCoordinator,
+    verifyWorkerBoot,
   });
 
   const server = http.createServer(async (req, res) => {
@@ -246,6 +251,9 @@ export function createPanelServer({
     acpSupervisor,
     token,
     bootId,
+    resetRetiring() {
+      handleApi.resetRetiring?.();
+    },
     async listen() {
       await new Promise((resolve, reject) => {
         server.once("error", reject);
@@ -275,6 +283,68 @@ const isWorkerDirectEntry =
   fs.existsSync(process.argv[1]) &&
   fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 
+function probeWorkerBoot({ isStandalone, token, settingsToken, defaultWorkspace }) {
+  return new Promise((resolve) => {
+    const workerExecArgv = process.execArgv.filter((arg) => !/^--(inspect|debug)/.test(arg));
+    const workerScript = path.join(PLUGIN_ROOT, "sidecars", "agy_orch_panel", "worker.mjs");
+    const child = spawn(process.execPath, [...workerExecArgv, workerScript], {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        AGY_ORCH_SIDECAR_WORKER: "1",
+        AGY_ORCH_PUBLIC_PORT: "0",
+        AGY_ORCH_UI_TOKEN: token,
+        AGY_ORCH_SETTINGS_TOKEN: settingsToken,
+        AGY_ORCH_STANDALONE: isStandalone ? "1" : "0",
+        AGY_ORCH_DEFAULT_WORKSPACE: defaultWorkspace,
+      },
+      stdio: ["ignore", "ignore", "pipe", "ipc"],
+    });
+    let stderr = "";
+    child.stderr?.on("data", (chunk) => {
+      if (stderr.length < 2048) stderr += String(chunk);
+    });
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        if (child.exitCode === null && child.signalCode === null) {
+          if (child.connected) child.send({ type: "shutdown" });
+          else child.kill("SIGTERM");
+        }
+      } catch {
+        try { child.kill("SIGKILL"); } catch { /* ignore */ }
+      }
+      const killTimer = setTimeout(() => {
+        try {
+          if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        } catch { /* ignore */ }
+      }, 2000);
+      killTimer.unref?.();
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      finish({ ok: false, error: "Timed out waiting for replacement sidecar worker probe" });
+    }, 12_000);
+    child.on("message", (msg) => {
+      if (msg && msg.type === "ready" && Number.isInteger(msg.port) && msg.port > 0) {
+        finish({ ok: true, bootId: String(msg.bootId || ""), pid: msg.pid || child.pid });
+      }
+    });
+    child.once("error", (err) => {
+      finish({ ok: false, error: err?.message || String(err) });
+    });
+    child.once("exit", (code, signal) => {
+      finish({
+        ok: false,
+        error: stderr.trim() || `Sidecar worker probe exited before ready (code=${code}, signal=${signal})`,
+      });
+    });
+  });
+}
+
 if (isWorkerDirectEntry) {
   const isStandalone = process.env.AGY_ORCH_STANDALONE === "1";
   const token = process.env.AGY_ORCH_UI_TOKEN || crypto.randomBytes(16).toString("hex");
@@ -282,6 +352,64 @@ if (isWorkerDirectEntry) {
   const defaultWorkspace = process.env.AGY_ORCH_DEFAULT_WORKSPACE || "";
 
   let shuttingDown = false;
+  const pendingPrepared = new Map();
+  const supportsProtocolV2 =
+    typeof process.send === "function" && process.env.AGY_ORCH_SUPERVISOR_PROTOCOL === "2";
+
+  const reloadCoordinator = supportsProtocolV2
+    ? {
+        prepare({ reason = "hot-reload", force = false } = {}) {
+          const requestId = crypto.randomBytes(8).toString("hex");
+          return new Promise((resolve) => {
+            const timer = setTimeout(() => {
+              pendingPrepared.delete(requestId);
+              resolve({
+                ok: false,
+                requestId,
+                error: "Timed out waiting for replacement sidecar worker to boot",
+              });
+            }, 18_000);
+            pendingPrepared.set(requestId, (msg) => {
+              clearTimeout(timer);
+              resolve({
+                ok: Boolean(msg?.ok),
+                requestId,
+                bootId: typeof msg?.bootId === "string" ? msg.bootId : "",
+                pid: msg?.pid || null,
+                error: typeof msg?.error === "string" && msg.error ? msg.error : "Replacement sidecar worker failed to boot",
+              });
+            });
+            try {
+              process.send({ type: "prepare-reload", requestId, reason, force: Boolean(force) });
+            } catch (err) {
+              clearTimeout(timer);
+              pendingPrepared.delete(requestId);
+              resolve({ ok: false, requestId, error: err?.message || String(err) });
+            }
+          });
+        },
+        commit(requestId) {
+          if (typeof process.send === "function" && requestId) {
+            try { process.send({ type: "commit-reload", requestId }); } catch { /* ignore */ }
+          }
+        },
+        abort(requestId) {
+          if (typeof process.send === "function" && requestId) {
+            try { process.send({ type: "abort-reload", requestId }); } catch { /* ignore */ }
+          }
+        },
+        syncWatchedSignature() {
+          if (typeof process.send === "function") {
+            try { process.send({ type: "sync-watched-sig" }); } catch { /* ignore */ }
+          }
+        },
+      }
+    : null;
+
+  const verifyWorkerBoot =
+    !supportsProtocolV2 && typeof process.send === "function"
+      ? () => probeWorkerBoot({ isStandalone, token, settingsToken, defaultWorkspace })
+      : null;
 
   const panel = createPanelServer({
     port: 0,
@@ -290,18 +418,24 @@ if (isWorkerDirectEntry) {
     isStandalone,
     defaultConversationId: process.env.ANTIGRAVITY_CONVERSATION_ID || "",
     defaultWorkspace,
-    onHotReload: () => {
+    onHotReload: ({ force = false, reason = "hot-reload" } = {}) => {
       if (typeof process.send === "function") {
-        process.send({ type: "request-reload", reason: "hot-reload" });
+        process.send({ type: "request-reload", reason, force: Boolean(force) });
       } else {
-        void gracefulShutdown("hot-reload");
+        void gracefulShutdown(reason);
       }
     },
+    reloadCoordinator,
+    verifyWorkerBoot,
   });
 
   const gracefulShutdown = async (reason = "shutdown") => {
     if (shuttingDown) return;
     shuttingDown = true;
+    for (const [id, resolver] of pendingPrepared.entries()) {
+      pendingPrepared.delete(id);
+      resolver({ ok: false, error: `Worker shutting down (${reason})` });
+    }
     try {
       await panel.close();
     } catch {
@@ -314,6 +448,14 @@ if (isWorkerDirectEntry) {
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "shutdown") {
       void gracefulShutdown("supervisor-shutdown");
+    } else if (msg.type === "prepare-reload-result" && typeof msg.requestId === "string") {
+      const resolver = pendingPrepared.get(msg.requestId);
+      if (resolver) {
+        pendingPrepared.delete(msg.requestId);
+        resolver(msg);
+      }
+    } else if (msg.type === "reload-result" && msg.ok === false) {
+      panel.resetRetiring();
     }
   });
 

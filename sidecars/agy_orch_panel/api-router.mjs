@@ -283,23 +283,56 @@ export function createApiHandler({
   agyBinaryPath = "",
   getAssetVersion = () => "",
   requestHotReload = null,
+  reloadCoordinator = null,
+  verifyWorkerBoot = null,
 }) {
   let updateInProgress = false;
   let retiring = false;
+  let retiringResetTimer = null;
+  let pendingWorkStarts = 0;
   let cachedReleaseStatus = null;
 
-  const hasAnyActiveWork = () => Boolean(codexSupervisor.hasActiveWork || acpSupervisor?.hasActiveWork);
+  const hasAnyActiveWork = () =>
+    Boolean(pendingWorkStarts > 0 || codexSupervisor.hasActiveWork || acpSupervisor?.hasActiveWork);
+  const isWorkerDraining = () => Boolean(updateInProgress || retiring);
   const hostProject = (conversationId) =>
     !isStandalone && (!conversationId || conversationId === defaultConversationId)
       ? process.env.ANTIGRAVITY_PROJECT_ID || ""
       : "";
 
-  function scheduleReload(force) {
+  function clearRetiring() {
+    retiring = false;
+    if (retiringResetTimer) {
+      clearTimeout(retiringResetTimer);
+      retiringResetTimer = null;
+    }
+  }
+
+  function armRetiringSafetyReset() {
+    if (retiringResetTimer) clearTimeout(retiringResetTimer);
+    retiringResetTimer = setTimeout(() => {
+      retiring = false;
+      retiringResetTimer = null;
+    }, 16_000);
+    retiringResetTimer.unref?.();
+  }
+
+  function scheduleReload(force, reason = "hot-reload") {
     retiring = true;
+    armRetiringSafetyReset();
     setTimeout(() => {
-      if (force || !hasAnyActiveWork()) requestHotReload({ force });
-      else retiring = false;
+      if (force || !hasAnyActiveWork()) requestHotReload({ force, reason });
+      else clearRetiring();
     }, 120);
+  }
+
+  function rejectIfDraining(res) {
+    if (!isWorkerDraining()) return false;
+    sendJson(res, 503, {
+      error: "Sidecar 正在执行热更新或热重载，请稍后重试。",
+      code: "SIDECAR_RELOADING",
+    });
+    return true;
   }
 
   function validateToken(req, url) {
@@ -321,7 +354,7 @@ export function createApiHandler({
     return false;
   }
 
-  return async function handleApiRequest(req, res, url) {
+  const handleApiRequest = async function handleApiRequest(req, res, url) {
     const method = req.method || "GET";
     const pathname = url.pathname;
     const allowedMethods = SETTINGS_METHODS.get(pathname);
@@ -422,6 +455,8 @@ export function createApiHandler({
 
       // --- System, Capabilities & Hot-Update ---
       if (pathname === "/api/health" && method === "GET") {
+        const runningWork = hasAnyActiveWork();
+        const reloading = Boolean(updateInProgress || retiring);
         sendJson(res, 200, {
           ok: true,
           uiLang: resolveHostUiLang(),
@@ -434,7 +469,9 @@ export function createApiHandler({
           nodeVersion: process.version,
           pluginRoot,
           stateDir: getStateDir(),
-          hasActiveWork: hasAnyActiveWork() || updateInProgress,
+          hasActiveWork: runningWork || reloading,
+          hasRunningWork: runningWork,
+          reloading,
           codexAppServer: codexSupervisor.getCapabilities(),
         });
         return true;
@@ -511,13 +548,59 @@ export function createApiHandler({
           });
           return true;
         }
+        if (reloadCoordinator) {
+          retiring = true;
+          const prep = await reloadCoordinator.prepare({ reason: "hot-reload", force });
+          if (!prep.ok) {
+            clearRetiring();
+            sendJson(res, 502, {
+              error: `热重载失败：新版本 Worker 启动失败（${prep.error}）`,
+              code: "HOT_RELOAD_FAILED",
+            });
+            return true;
+          }
+          if (!force && hasAnyActiveWork()) {
+            reloadCoordinator.abort(prep.requestId);
+            clearRetiring();
+            sendJson(res, 409, {
+              error: "当前有活跃的对话或待审批操作，请结束后再热重载，或勾选强制热重载。",
+              code: "ACTIVE_WORK_IN_PROGRESS",
+            });
+            return true;
+          }
+          armRetiringSafetyReset();
+          let committed = false;
+          const commitOnce = () => {
+            if (committed) return;
+            committed = true;
+            clearTimeout(fallbackTimer);
+            if (!force && hasAnyActiveWork()) {
+              reloadCoordinator.abort(prep.requestId);
+              clearRetiring();
+              return;
+            }
+            reloadCoordinator.commit(prep.requestId);
+          };
+          const fallbackTimer = setTimeout(commitOnce, 160);
+          res.once("finish", () => {
+            setTimeout(commitOnce, 20).unref?.();
+          });
+          sendJson(res, 200, {
+            ok: true,
+            restarting: true,
+            previousBootId: bootId,
+            nextBootId: prep.bootId || undefined,
+            message: "正在原地热重启 Sidecar 后端，无需重启 Antigravity 客户端…",
+          });
+          return true;
+        }
         sendJson(res, 200, {
           ok: true,
           restarting: true,
           previousBootId: bootId,
           message: "正在原地热重启 Sidecar 后端，无需重启 Antigravity 客户端…",
         });
-        scheduleReload(force);
+        scheduleReload(force, "hot-reload");
         return true;
       }
 
@@ -530,8 +613,29 @@ export function createApiHandler({
           return true;
         }
         updateInProgress = true;
+        let preparedReload = null;
         try {
           const canPull = () => force || !hasAnyActiveWork();
+          const prepareReplacementWorker = async () => {
+            const willRestart = Boolean(requestHotReload && (force || !hasAnyActiveWork()));
+            if (!willRestart || preparedReload) return;
+            if (reloadCoordinator) {
+              const prep = await reloadCoordinator.prepare({ reason: "hot-update", force });
+              if (!prep.ok) {
+                const err = new Error(`新版本 Sidecar Worker 启动失败，已自动回滚：${prep.error}`);
+                err.code = "HOT_RELOAD_FAILED";
+                throw err;
+              }
+              preparedReload = prep;
+            } else if (typeof verifyWorkerBoot === "function") {
+              const probe = await verifyWorkerBoot();
+              if (!probe.ok) {
+                const err = new Error(`新版本 Sidecar Worker 校验失败，已自动回滚：${probe.error}`);
+                err.code = "HOT_RELOAD_FAILED";
+                throw err;
+              }
+            }
+          };
           const hasExplicitReleaseEnv = Boolean(
             process.env.AGY_ORCH_UPDATE_MANIFEST_URL?.trim() || process.env.AGY_ORCH_LOOPBACK_UPDATE_ORIGIN?.trim(),
           );
@@ -540,21 +644,65 @@ export function createApiHandler({
           let result;
           if (preferRelease) {
             try {
-              result = await applyReleaseHotUpdate(pluginRoot, { canPull, force });
+              result = await applyReleaseHotUpdate(pluginRoot, {
+                canPull,
+                force,
+                onBeforeCommit: prepareReplacementWorker,
+              });
             } catch (err) {
               if (err.code === "NO_RELEASE_FOUND" && mode === "auto" && !hasExplicitReleaseEnv) {
-                result = await pullUpdate(pluginRoot, { canPull, force });
+                result = await pullUpdate(pluginRoot, {
+                  canPull,
+                  force,
+                  onBeforeCommit: prepareReplacementWorker,
+                });
               } else {
                 throw err;
               }
             }
           } else {
-            result = await pullUpdate(pluginRoot, { canPull, force });
+            result = await pullUpdate(pluginRoot, {
+              canPull,
+              force,
+              onBeforeCommit: prepareReplacementWorker,
+            });
           }
           cachedReleaseStatus = null;
-          const restarting = Boolean(requestHotReload && (force || !hasAnyActiveWork()));
+          const restarting = Boolean(preparedReload || (requestHotReload && (force || !hasAnyActiveWork())));
+          if (restarting && !preparedReload && reloadCoordinator) {
+            await prepareReplacementWorker();
+          }
+          if (restarting) {
+            retiring = true;
+            armRetiringSafetyReset();
+          }
           const latestPluginJson = readJsonQuiet(path.join(pluginRoot, "plugin.json"));
           const newVersion = result.newVersion || latestPluginJson?.version || sidecarVersion;
+          const nextBootId = preparedReload?.bootId || undefined;
+          if (restarting) {
+            const reqId = preparedReload?.requestId || null;
+            preparedReload = null;
+            let committed = false;
+            const commitOnce = () => {
+              if (committed) return;
+              committed = true;
+              clearTimeout(fallbackTimer);
+              if (!force && hasAnyActiveWork()) {
+                if (reqId && reloadCoordinator) reloadCoordinator.abort(reqId);
+                clearRetiring();
+                return;
+              }
+              if (reqId && reloadCoordinator) {
+                reloadCoordinator.commit(reqId);
+              } else {
+                scheduleReload(force, "hot-update");
+              }
+            };
+            const fallbackTimer = setTimeout(commitOnce, 160);
+            res.once("finish", () => {
+              setTimeout(commitOnce, 20).unref?.();
+            });
+          }
           sendJson(res, 200, {
             ok: true,
             mode: result.mode || result.after?.updateMode || "git",
@@ -569,12 +717,18 @@ export function createApiHandler({
             restarting,
             reloadDeferred: Boolean(requestHotReload && !restarting),
             previousBootId: bootId,
+            ...(nextBootId ? { nextBootId } : {}),
             release: result.release || null,
             git: result.git || result.after,
             syncedSkills: result.syncedSkills || [],
           });
-          if (restarting) scheduleReload(force);
         } catch (err) {
+          if (preparedReload && reloadCoordinator) {
+            reloadCoordinator.abort(preparedReload.requestId);
+            preparedReload = null;
+          }
+          reloadCoordinator?.syncWatchedSignature?.();
+          clearRetiring();
           const status = {
             NOT_GIT_REPO: 400,
             NO_UPSTREAM: 400,
@@ -588,11 +742,17 @@ export function createApiHandler({
             INVALID_RELEASE_MANIFEST: 502,
             INVALID_RELEASE_ARCHIVE: 502,
             RELEASE_FETCH_FAILED: 502,
+            HOT_RELOAD_FAILED: 502,
+            SKILL_SYNC_FAILED: 500,
             RELEASE_APPLY_FAILED: 500,
             PULL_FAILED: 502,
           }[err.code];
           if (!status) throw err;
-          sendJson(res, status, { error: err.message, code: err.code });
+          sendJson(res, status, {
+            error: err.message,
+            code: err.code,
+            ...(err.rolledBack ? { rolledBack: true } : {}),
+          });
         } finally {
           updateInProgress = false;
         }
@@ -884,7 +1044,9 @@ export function createApiHandler({
       }
 
       if (pathname === "/api/runs/start" && method === "POST") {
+        if (rejectIfDraining(res)) return true;
         const body = await readJsonBody(req);
+        if (rejectIfDraining(res)) return true;
         const command = ["delegate", "review-plan", "review-changes", "dispatch"].includes(body?.command)
           ? body.command
           : "delegate";
@@ -972,7 +1134,13 @@ export function createApiHandler({
           };
         }
 
-        const started = await runExecutionCommand(runOpts);
+        pendingWorkStarts += 1;
+        let started;
+        try {
+          started = await runExecutionCommand(runOpts);
+        } finally {
+          pendingWorkStarts -= 1;
+        }
         if (!started.ok || !started.run) {
           sendJson(res, 400, {
             error: started.error?.failure_message || "启动任务失败",
@@ -1177,43 +1345,64 @@ export function createApiHandler({
       }
 
       if (pathname === "/api/codex/threads" && method === "POST") {
+        if (rejectIfDraining(res)) return true;
         const body = await readJsonBody(req);
+        if (rejectIfDraining(res)) return true;
         const backendName = typeof body?.backend === "string" && body.backend.trim() ? body.backend.trim() : "codex";
         const useAcp =
           backendName !== "codex" ||
           body?.protocol === "acp" ||
           (!codexSupervisor.getCapabilities().available && Boolean(acpSupervisor));
-        if (useAcp) {
-          if (!acpSupervisor) {
-            sendJson(res, 503, { error: "ACP Supervisor 未启用", code: "ACP_UNAVAILABLE" });
+        pendingWorkStarts += 1;
+        try {
+          if (useAcp) {
+            if (!acpSupervisor) {
+              sendJson(res, 503, { error: "ACP Supervisor 未启用", code: "ACP_UNAVAILABLE" });
+              return true;
+            }
+            const thread = await acpSupervisor.createThread({ ...body, backend: backendName });
+            sendJson(res, 201, { thread });
             return true;
           }
-          const thread = await acpSupervisor.createThread({ ...body, backend: backendName });
+          const thread = await codexSupervisor.createThread(body);
           sendJson(res, 201, { thread });
           return true;
+        } finally {
+          pendingWorkStarts -= 1;
         }
-        const thread = await codexSupervisor.createThread(body);
-        sendJson(res, 201, { thread });
-        return true;
       }
 
       if (pathname === "/api/codex/threads/resume-from-run" && method === "POST") {
+        if (rejectIfDraining(res)) return true;
         const body = await readJsonBody(req);
-        const thread = await codexSupervisor.resumeFromRun(body);
-        sendJson(res, 200, { thread });
-        return true;
+        if (rejectIfDraining(res)) return true;
+        pendingWorkStarts += 1;
+        try {
+          const thread = await codexSupervisor.resumeFromRun(body);
+          sendJson(res, 200, { thread });
+          return true;
+        } finally {
+          pendingWorkStarts -= 1;
+        }
       }
 
       const approvalMatch = /^\/api\/codex\/threads\/([^/]+)\/approvals\/([^/]+)$/.exec(pathname);
       if (approvalMatch && method === "POST") {
+        if (rejectIfDraining(res)) return true;
         const threadId = decodeURIComponent(approvalMatch[1]);
         const approvalId = decodeURIComponent(approvalMatch[2]);
         const body = await readJsonBody(req);
-        const out = acpSupervisor?.hasThread(threadId)
-          ? await acpSupervisor.respondApproval(threadId, approvalId, body)
-          : await codexSupervisor.respondApproval(threadId, approvalId, body);
-        sendJson(res, 200, out);
-        return true;
+        if (rejectIfDraining(res)) return true;
+        pendingWorkStarts += 1;
+        try {
+          const out = acpSupervisor?.hasThread(threadId)
+            ? await acpSupervisor.respondApproval(threadId, approvalId, body)
+            : await codexSupervisor.respondApproval(threadId, approvalId, body);
+          sendJson(res, 200, out);
+          return true;
+        } finally {
+          pendingWorkStarts -= 1;
+        }
       }
 
       const threadMatch = /^\/api\/codex\/threads\/([^/]+)(?:\/(turns|steer|interrupt|export-summary|archive))?$/.exec(pathname);
@@ -1244,23 +1433,37 @@ export function createApiHandler({
         }
 
         if (sub === "turns" && method === "POST") {
+          if (rejectIfDraining(res)) return true;
           const body = await readJsonBody(req);
-          const out = isAcpThread
-            ? await acpSupervisor.startTurn(threadId, body)
-            : await codexSupervisor.startTurn(threadId, body);
-          sendJson(res, 200, out);
-          return true;
+          if (rejectIfDraining(res)) return true;
+          pendingWorkStarts += 1;
+          try {
+            const out = isAcpThread
+              ? await acpSupervisor.startTurn(threadId, body)
+              : await codexSupervisor.startTurn(threadId, body);
+            sendJson(res, 200, out);
+            return true;
+          } finally {
+            pendingWorkStarts -= 1;
+          }
         }
 
         if (sub === "steer" && method === "POST") {
+          if (rejectIfDraining(res)) return true;
           const body = await readJsonBody(req);
+          if (rejectIfDraining(res)) return true;
           if (isAcpThread) {
             sendJson(res, 409, { error: "当前 ACP 会话不支持运行中插话，请等待本轮结束或先急停", code: "STEER_UNSUPPORTED" });
             return true;
           }
-          const out = await codexSupervisor.steerTurn(threadId, body);
-          sendJson(res, 200, out);
-          return true;
+          pendingWorkStarts += 1;
+          try {
+            const out = await codexSupervisor.steerTurn(threadId, body);
+            sendJson(res, 200, out);
+            return true;
+          } finally {
+            pendingWorkStarts -= 1;
+          }
         }
 
         if (sub === "interrupt" && method === "POST") {
@@ -1301,4 +1504,6 @@ export function createApiHandler({
       return true;
     }
   };
+  handleApiRequest.resetRetiring = clearRetiring;
+  return handleApiRequest;
 }

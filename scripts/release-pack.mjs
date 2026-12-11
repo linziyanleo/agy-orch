@@ -216,7 +216,18 @@ function computeFileSha256(filePath) {
   return hash.digest("hex");
 }
 
-function buildReleaseNotesMarkdown({ version, tag, changelog, sectionMarkdown, filename, sha256, bytes }) {
+function buildReleaseNotesMarkdown({
+  version,
+  tag,
+  changelog,
+  sectionMarkdown,
+  filename,
+  sha256,
+  bytes,
+  minNodeVersion = DEFAULT_MIN_NODE,
+  minAntigravityVersion = DEFAULT_MIN_ANTIGRAVITY,
+  minInsidersBuild = DEFAULT_MIN_INSIDERS_BUILD,
+}) {
   const lines = [`## agy-orch ${tag}`, ""];
   if (sectionMarkdown) {
     lines.push(sectionMarkdown);
@@ -232,6 +243,8 @@ function buildReleaseNotesMarkdown({ version, tag, changelog, sectionMarkdown, f
     `- Bundle: \`${filename}\` (${bytes} bytes)`,
     `- SHA-256: \`${sha256}\``,
     `- Manifest: \`latest.json\` (schema v1, version \`${version}\`)`,
+    `- Min Node.js: \`>= ${minNodeVersion}\``,
+    `- Min Antigravity: \`>= ${minAntigravityVersion}\` (Insiders \`>= ${minInsidersBuild}\`)`,
     "",
   );
   return lines.join("\n");
@@ -345,7 +358,18 @@ export async function packRelease({
       fs.mkdirSync(path.dirname(notesPath), { recursive: true });
       fs.writeFileSync(
         notesPath,
-        buildReleaseNotesMarkdown({ version, tag, changelog, sectionMarkdown, filename, sha256, bytes }),
+        buildReleaseNotesMarkdown({
+          version,
+          tag,
+          changelog,
+          sectionMarkdown,
+          filename,
+          sha256,
+          bytes,
+          minNodeVersion: resolvedMinNode,
+          minAntigravityVersion: resolvedMinAgy,
+          minInsidersBuild: resolvedMinInsiders,
+        }),
         "utf8",
       );
     }

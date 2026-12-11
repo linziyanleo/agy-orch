@@ -35,6 +35,8 @@ import {
   extractHostContextFromMessage,
   readLiveConversationId,
   RunsSyncController,
+  type ConversationFetchSnapshot,
+  type WorkspaceFetchSnapshot,
 } from "@/lib/runs-sync";
 import { useLiquidTheme } from "@/lib/theme";
 import type {
@@ -357,12 +359,13 @@ export function App() {
   };
 
   const syncHostConversationId = useCallback(
-    (opts: { pushed?: string | null; triggerPoll?: boolean } = {}) => {
+    (opts: { pushed?: string | null; fetchSnapshot?: ConversationFetchSnapshot; triggerPoll?: boolean } = {}) => {
       const res = syncCtrl.syncConversationId({
         sidecar: getSidecar(),
         search: typeof window !== "undefined" ? window.location.search : "",
         hash: typeof window !== "undefined" ? window.location.hash : "",
         ...(opts.pushed !== undefined ? { pushed: opts.pushed } : {}),
+        ...(opts.fetchSnapshot !== undefined ? { fetchSnapshot: opts.fetchSnapshot } : {}),
       });
       if (res.changed) {
         setConversationId(res.conversationId);
@@ -388,8 +391,14 @@ export function App() {
   );
 
   const applyWorkspaceUris = useCallback(
-    (rawUris: unknown, { triggerPoll = false }: { triggerPoll?: boolean } = {}) => {
-      const res = syncCtrl.applyWorkspaceUris(rawUris);
+    (
+      rawUris: unknown,
+      { fetchSnapshot, triggerPoll = false }: { fetchSnapshot?: WorkspaceFetchSnapshot; triggerPoll?: boolean } = {},
+    ) => {
+      const res = syncCtrl.applyWorkspaceUris(rawUris, fetchSnapshot ? { fetchSnapshot } : undefined);
+      if (res.stale) {
+        return res;
+      }
       if (res.changed) {
         setWorkspaceUris(res.workspaceUris);
       }
@@ -792,18 +801,26 @@ export function App() {
       syncHostConversationId({ triggerPoll: false });
       try {
         if (typeof bootSidecar.getConversationId === "function") {
+          const convSnap = syncCtrl.beginConversationFetch({
+            sidecar: bootSidecar,
+            search: typeof window !== "undefined" ? window.location.search : "",
+            hash: typeof window !== "undefined" ? window.location.hash : "",
+          });
           const conv = await bootSidecar.getConversationId();
           if (typeof conv === "string" && conv.trim()) {
-            syncHostConversationId({ pushed: conv.trim(), triggerPoll: false });
+            syncHostConversationId({ pushed: conv.trim(), fetchSnapshot: convSnap, triggerPoll: false });
           }
         }
       } catch {
         // ignore
       }
       try {
-        const uris = await bootSidecar.getWorkspaceUris?.();
-        if (Array.isArray(uris)) {
-          applyWorkspaceUris(uris, { triggerPoll: false });
+        if (typeof bootSidecar.getWorkspaceUris === "function") {
+          const wsSnap = syncCtrl.beginWorkspaceFetch();
+          const uris = await bootSidecar.getWorkspaceUris();
+          if (Array.isArray(uris)) {
+            applyWorkspaceUris(uris, { fetchSnapshot: wsSnap, triggerPoll: false });
+          }
         }
       } catch {
         // ignore
@@ -923,10 +940,19 @@ export function App() {
       const convSync = syncHostConversationId({ triggerPoll: false });
       let convDetected = convSync.changed;
       if (scope === "conversation" && !syncCtrl.conversationId && typeof liveSidecar.getConversationId === "function") {
+        const convSnap = syncCtrl.beginConversationFetch({
+          sidecar: liveSidecar,
+          search: typeof window !== "undefined" ? window.location.search : "",
+          hash: typeof window !== "undefined" ? window.location.hash : "",
+        });
         try {
           const fetchedConv = await liveSidecar.getConversationId();
           if (typeof fetchedConv === "string" && fetchedConv.trim()) {
-            const pushedRes = syncHostConversationId({ pushed: fetchedConv.trim(), triggerPoll: false });
+            const pushedRes = syncHostConversationId({
+              pushed: fetchedConv.trim(),
+              fetchSnapshot: convSnap,
+              triggerPoll: false,
+            });
             if (pushedRes.changed) convDetected = true;
           }
         } catch {
@@ -934,10 +960,11 @@ export function App() {
         }
       }
       if (syncCtrl.workspaceUris.length === 0 && typeof liveSidecar.getWorkspaceUris === "function") {
+        const wsSnap = syncCtrl.beginWorkspaceFetch();
         try {
           const uris = await liveSidecar.getWorkspaceUris();
           if (Array.isArray(uris) && uris.length > 0) {
-            applyWorkspaceUris(uris, { triggerPoll: false });
+            applyWorkspaceUris(uris, { fetchSnapshot: wsSnap, triggerPoll: false });
           }
         } catch {
           // ignore

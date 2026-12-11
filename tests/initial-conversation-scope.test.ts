@@ -524,3 +524,113 @@ test("frontend sync: late conversationId from sidecar/URL/postMessage auto-switc
   assert.deepEqual(shown.map((r) => r.runId), ["run-existing-conv"]);
   assert.equal(shown[0].matchSource, "conversation");
 });
+
+test("frontend sync: stale async getConversationId/getWorkspaceUris never overwrite newer host-pushed events", async (t) => {
+  // 1. Exact Codex repro: user clicks "当前会话" while async getConversationId() is in flight,
+  // host pushes conversation B, then older getConversationId() resolves with A -> B MUST stay active
+  // and subsequent polls MUST keep querying B (returning B's existing runs).
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-stale-conv-race-"));
+  const stateDir = path.join(tmpRoot, "state");
+  const runsDir = path.join(stateDir, "runs");
+  const prevState = process.env.AGY_ORCH_STATE_DIR;
+  process.env.AGY_ORCH_STATE_DIR = stateDir;
+  t.after(() => {
+    if (prevState === undefined) delete process.env.AGY_ORCH_STATE_DIR;
+    else process.env.AGY_ORCH_STATE_DIR = prevState;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  writeRunJson(runsDir, {
+    run_id: "run-conv-B",
+    task_id: "task-B",
+    conversation_id: "conv-B",
+    command: "dispatch",
+    backend: "codex",
+    cwd: tmpRoot,
+    effective_cwd: tmpRoot,
+    execution_status: "completed",
+    started_at: "2026-12-11T06:00:00.000Z",
+  });
+
+  const panel = createPanelServer({ port: 0, isStandalone: true });
+  const port = await panel.listen();
+  t.after(() => panel.close());
+  const base = `http://127.0.0.1:${port}`;
+  const headers = { "X-Sidecar-Token": panel.token };
+
+  const ctrl = new RunsSyncController({ conversationId: "" });
+  ctrl.setRunFilter("conversation", "all");
+
+  // Start async getConversationId() while conversationId is still empty
+  const slowGetter = deferred<string>();
+  const snapA = ctrl.beginConversationFetch({ sidecar: { conversationId: "" } });
+
+  // Before slowGetter returns, host pushes conv-B via onConversationChange / postMessage
+  const pushedB = ctrl.syncConversationId({ sidecar: { conversationId: "" }, pushed: "conv-B" });
+  assert.equal(pushedB.changed, true);
+  assert.equal(ctrl.conversationId, "conv-B");
+
+  // Now slowGetter resolves late with stale conv-A
+  slowGetter.resolve("conv-A");
+  const lateA = ctrl.syncConversationId({
+    sidecar: { conversationId: "" },
+    pushed: await slowGetter.promise,
+    fetchSnapshot: snapA,
+  });
+  assert.equal(lateA.changed, false);
+  assert.equal(lateA.stale, true);
+  assert.equal(ctrl.conversationId, "conv-B", "stale getConversationId() must not overwrite pushed conv-B");
+
+  // Subsequent poll / refresh MUST query conv-B and return B's existing run
+  const queriedUrls: string[] = [];
+  let shown: RunSummary[] = [];
+  const res = await ctrl.refreshRuns({
+    fetchJson: async (relUrl) => {
+      queriedUrls.push(relUrl);
+      const r = await fetch(`${base}${relUrl}`, { headers });
+      assert.equal(r.status, 200);
+      return (await r.json()) as RunsListResponse;
+    },
+    force: true,
+    onApply: ({ filteredList }) => {
+      shown = filteredList;
+    },
+  });
+  assert.equal(res.applied, true);
+  assert.ok(queriedUrls.every((u) => u.includes("conversationId=conv-B")));
+  assert.deepEqual(shown.map((r) => r.runId), ["run-conv-B"]);
+
+  // 2. Concurrent async getConversationId() calls resolving out of order: newer fetch wins
+  const ctrl2 = new RunsSyncController({ conversationId: "" });
+  const snap1 = ctrl2.beginConversationFetch({ sidecar: { conversationId: "" } });
+  const snap2 = ctrl2.beginConversationFetch({ sidecar: { conversationId: "" } });
+  const res2 = ctrl2.syncConversationId({ sidecar: { conversationId: "" }, pushed: "conv-newer", fetchSnapshot: snap2 });
+  assert.equal(res2.changed, true);
+  assert.equal(ctrl2.conversationId, "conv-newer");
+  const res1 = ctrl2.syncConversationId({ sidecar: { conversationId: "" }, pushed: "conv-older", fetchSnapshot: snap1 });
+  assert.equal(res1.changed, false);
+  assert.equal(res1.stale, true);
+  assert.equal(ctrl2.conversationId, "conv-newer");
+
+  // 3. Synchronous sidecar.conversationId advance while async getConversationId() is in flight
+  const ctrl3 = new RunsSyncController({ conversationId: "" });
+  const snap3 = ctrl3.beginConversationFetch({ sidecar: { conversationId: "" } });
+  const res3 = ctrl3.syncConversationId({
+    sidecar: { conversationId: "conv-live-sync" },
+    pushed: "conv-stale-async",
+    fetchSnapshot: snap3,
+  });
+  assert.equal(res3.changed, true);
+  assert.equal(res3.stale, true);
+  assert.equal(ctrl3.conversationId, "conv-live-sync");
+
+  // 4. Stale async getWorkspaceUris() must not overwrite newer onWorkspaceChange push
+  const ctrl4 = new RunsSyncController({ conversationId: "conv-1" });
+  const wsSnap = ctrl4.beginWorkspaceFetch();
+  const wsPush = ctrl4.applyWorkspaceUris(["file:///repo/new"]);
+  assert.equal(wsPush.changed, true);
+  const wsLate = ctrl4.applyWorkspaceUris(["file:///repo/old"], { fetchSnapshot: wsSnap });
+  assert.equal(wsLate.changed, false);
+  assert.equal(wsLate.stale, true);
+  assert.deepEqual(ctrl4.workspaceUris, ["file:///repo/new"]);
+});

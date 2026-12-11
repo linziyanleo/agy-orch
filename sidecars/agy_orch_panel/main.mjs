@@ -84,6 +84,7 @@ function spawnWorkerProcess({ publicPort, token, settingsToken, isStandalone, de
     env: {
       ...process.env,
       AGY_ORCH_SIDECAR_WORKER: "1",
+      AGY_ORCH_SUPERVISOR_PROTOCOL: "2",
       AGY_ORCH_PUBLIC_PORT: String(publicPort),
       AGY_ORCH_UI_TOKEN: token,
       AGY_ORCH_SETTINGS_TOKEN: settingsToken,
@@ -158,18 +159,28 @@ async function stopWorkerGracefully(worker) {
   });
 }
 
-async function checkWorkerIdle(worker) {
-  if (!worker?.port) return false;
+async function fetchWorkerHealth(worker) {
+  if (!worker?.port) return null;
   try {
     const res = await fetch(`http://${BIND_HOST}:${worker.port}/api/health`, {
       signal: AbortSignal.timeout(2000),
     });
-    if (!res.ok) return false;
-    const data = await res.json();
-    return Boolean(data?.ok && !data?.hasActiveWork);
+    if (!res.ok) return null;
+    return await res.json();
   } catch {
-    return false;
+    return null;
   }
+}
+
+async function checkWorkerIdle(worker) {
+  const data = await fetchWorkerHealth(worker);
+  return Boolean(data?.ok && !data?.hasActiveWork);
+}
+
+async function checkWorkerHasRunningWork(worker) {
+  const data = await fetchWorkerHealth(worker);
+  if (!data?.ok) return false;
+  return Boolean(data.hasRunningWork ?? data.hasActiveWork);
 }
 
 const isDirectEntry =
@@ -191,6 +202,7 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
   let shuttingDown = false;
   let actualPort = requestedPort;
   let activeWorker = null; // { child, port, bootId, pid, retiring }
+  let stagedSwap = null; // { requestId, worker, prev, reason, force, commitTimer }
   let swapPromise = null;
   let instanceFile = "";
   let crashTimestamps = [];
@@ -210,10 +222,158 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
     }
   };
 
+  const sendWorkerMessage = (worker, payload) => {
+    try {
+      if (worker?.child?.connected) worker.child.send(payload);
+    } catch {
+      // ignore if worker exited
+    }
+  };
+
+  const abortStagedSwap = async (requestId = null) => {
+    if (!stagedSwap) return;
+    if (requestId && stagedSwap.requestId !== requestId) return;
+    const swap = stagedSwap;
+    stagedSwap = null;
+    if (swap.commitTimer) clearTimeout(swap.commitTimer);
+    swap.worker.retiring = true;
+    await stopWorkerGracefully(swap.worker);
+    lastWatchedSig = readWatchedSignature().sig;
+  };
+
+  const commitStagedSwap = (requestId) => {
+    if (shuttingDown || !stagedSwap || stagedSwap.requestId !== requestId) {
+      return Promise.resolve(false);
+    }
+    const swap = stagedSwap;
+    stagedSwap = null;
+    if (swap.commitTimer) clearTimeout(swap.commitTimer);
+    const runCommit = (async () => {
+      if (shuttingDown || swap.worker.child.exitCode !== null || swap.worker.child.signalCode !== null) {
+        return false;
+      }
+      if (!swap.force && swap.prev && swap.prev === activeWorker && (await checkWorkerHasRunningWork(swap.prev))) {
+        console.warn(`[sidecar] aborted staged swap (${swap.reason}): active work detected on current worker`);
+        swap.worker.retiring = true;
+        await stopWorkerGracefully(swap.worker);
+        return false;
+      }
+      const prev = activeWorker;
+      attachWorkerHandlers(swap.worker);
+      activeWorker = swap.worker;
+      persistInstanceFile(swap.worker.bootId);
+      lastWatchedSig = readWatchedSignature().sig;
+      if (prev) {
+        prev.retiring = true;
+        console.log(`[sidecar] hot-swapped worker (${swap.reason}): ${prev.bootId} -> ${swap.worker.bootId} (port ${actualPort})`);
+        await stopWorkerGracefully(prev);
+      }
+      sendWorkerMessage(swap.worker, { type: "activate", publicPort: actualPort });
+      return true;
+    })().finally(() => {
+      if (swapPromise === runCommit) swapPromise = null;
+    });
+    swapPromise = runCommit;
+    return runCommit;
+  };
+
+  const prepareStagedSwap = (requestingWorker, { requestId, reason = "hot-reload", force = false } = {}) => {
+    if (!requestId) return Promise.resolve(false);
+    if (shuttingDown || swapPromise || stagedSwap || requestingWorker !== activeWorker) {
+      sendWorkerMessage(requestingWorker, {
+        type: "prepare-reload-result",
+        requestId,
+        ok: false,
+        error: "Another sidecar worker reload is already in progress.",
+      });
+      return Promise.resolve(false);
+    }
+    const runPrepare = (async () => {
+      const { child, readyPromise } = spawnWorkerProcess({
+        publicPort: actualPort,
+        token,
+        settingsToken,
+        isStandalone,
+        defaultWorkspace,
+      });
+      let info;
+      try {
+        info = await readyPromise;
+      } catch (err) {
+        const message = err?.message || String(err);
+        console.error(`[sidecar] failed to boot staged replacement worker (${reason}):`, message);
+        try { child.kill("SIGKILL"); } catch { /* ignore */ }
+        lastWatchedSig = readWatchedSignature().sig;
+        sendWorkerMessage(requestingWorker, {
+          type: "prepare-reload-result",
+          requestId,
+          ok: false,
+          error: message,
+        });
+        return false;
+      }
+      if (shuttingDown || requestingWorker !== activeWorker) {
+        await stopWorkerGracefully({ child });
+        return false;
+      }
+      const next = { child, port: info.port, bootId: info.bootId, pid: info.pid, retiring: false };
+      child.once("exit", () => {
+        if (stagedSwap?.worker === next) {
+          if (stagedSwap.commitTimer) clearTimeout(stagedSwap.commitTimer);
+          stagedSwap = null;
+        }
+      });
+      const commitTimer = setTimeout(() => {
+        if (stagedSwap?.requestId === requestId) {
+          void commitStagedSwap(requestId);
+        }
+      }, 5000);
+      commitTimer.unref?.();
+      stagedSwap = {
+        requestId,
+        worker: next,
+        prev: requestingWorker,
+        reason,
+        force: Boolean(force),
+        commitTimer,
+      };
+      sendWorkerMessage(requestingWorker, {
+        type: "prepare-reload-result",
+        requestId,
+        ok: true,
+        bootId: next.bootId,
+        pid: next.pid,
+      });
+      return true;
+    })().finally(() => {
+      if (swapPromise === runPrepare) swapPromise = null;
+    });
+    swapPromise = runPrepare;
+    return runPrepare;
+  };
+
   const attachWorkerHandlers = (worker) => {
     worker.child.on("message", (msg) => {
-      if (msg && msg.type === "request-reload" && worker === activeWorker && !shuttingDown) {
-        void swapWorker(msg.reason || "hot-reload");
+      if (!msg || typeof msg !== "object" || worker !== activeWorker || shuttingDown) return;
+      if (msg.type === "prepare-reload") {
+        void prepareStagedSwap(worker, msg);
+      } else if (msg.type === "commit-reload") {
+        void commitStagedSwap(msg.requestId);
+      } else if (msg.type === "abort-reload") {
+        void abortStagedSwap(msg.requestId);
+      } else if (msg.type === "sync-watched-sig") {
+        lastWatchedSig = readWatchedSignature().sig;
+      } else if (msg.type === "request-reload") {
+        void swapWorker(msg.reason || "hot-reload", { force: Boolean(msg.force) }).then((ok) => {
+          if (!ok && worker === activeWorker) {
+            sendWorkerMessage(worker, {
+              type: "reload-result",
+              requestId: msg.requestId || null,
+              ok: false,
+              error: "Replacement worker failed to boot or active work prevented reload.",
+            });
+          }
+        });
       }
     });
     worker.child.once("exit", (code, signal) => {
@@ -231,8 +391,8 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
     });
   };
 
-  const swapWorker = (reason = "boot") => {
-    if (shuttingDown) return Promise.resolve(false);
+  const swapWorker = (reason = "boot", { force = false } = {}) => {
+    if (shuttingDown || stagedSwap) return Promise.resolve(false);
     if (swapPromise) return swapPromise;
     swapPromise = (async () => {
       const prev = activeWorker;
@@ -255,6 +415,13 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
         await stopWorkerGracefully({ child });
         return false;
       }
+      if (prev && !force && reason !== "boot" && reason !== "initial-boot" && reason !== "crash-recovery") {
+        if (await checkWorkerHasRunningWork(prev)) {
+          console.warn(`[sidecar] deferred worker swap (${reason}): active work detected on current worker`);
+          await stopWorkerGracefully({ child });
+          return false;
+        }
+      }
       const next = { child, port: info.port, bootId: info.bootId, pid: info.pid, retiring: false };
       attachWorkerHandlers(next);
       activeWorker = next;
@@ -265,11 +432,7 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
         console.log(`[sidecar] hot-swapped worker (${reason}): ${prev.bootId} -> ${next.bootId} (port ${actualPort})`);
         await stopWorkerGracefully(prev);
       }
-      try {
-        if (next.child.connected) next.child.send({ type: "activate", publicPort: actualPort });
-      } catch {
-        // ignore if already exiting
-      }
+      sendWorkerMessage(next, { type: "activate", publicPort: actualPort });
       return true;
     })().finally(() => {
       swapPromise = null;
@@ -369,7 +532,7 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
     console.log(`[sidecar] listening on ${BIND_HOST}:${actualPort}`);
     // Dynamic zero-downtime hot-swap when backend files change on disk
     const watchTimer = setInterval(async () => {
-      if (shuttingDown || swapPromise || !activeWorker) return;
+      if (shuttingDown || swapPromise || stagedSwap || !activeWorker) return;
       const { sig, newestMtime } = readWatchedSignature();
       if (sig === lastWatchedSig || sig.includes(":missing")) return;
       if (Date.now() - newestMtime < 350) return;
@@ -397,6 +560,9 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
       ]);
     } catch {
       // ignore
+    }
+    if (stagedSwap) {
+      await abortStagedSwap();
     }
     if (activeWorker) {
       activeWorker.retiring = true;

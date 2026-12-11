@@ -13,9 +13,11 @@ import { promisify } from "node:util";
 import {
   applyReleaseHotUpdate,
   compareSemver,
+  inspectGitUpdateStatus,
   inspectReleaseUpdateStatus,
 } from "../scripts/install.mjs";
 import { packRelease } from "../scripts/release-pack.mjs";
+import { createPanelServer } from "../sidecars/agy_orch_panel/worker.mjs";
 
 const exec = promisify(execFile);
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
@@ -812,4 +814,402 @@ test("live Sidecar Blue-Green Release hot-update (git symlink install): dirty gu
   assert.equal(fs.existsSync(path.join(checkoutDir, "skills/agy-orch/references/v2-temp.md")), false);
   assert.equal(fs.existsSync(path.join(checkoutDir, "skills/agy-orch/references/v3-added.md")), true);
   assert.match(fs.readFileSync(path.join(skillCopyDir, "SKILL.md"), "utf8"), /release-0\.3\.0-git-skill/);
+});
+
+test("release API fallback handles HTTP 503 and preserves/enforces minNodeVersion via notes and extracted package.json", async (t) => {
+  const base = tempDir(t, "agy-api-fallback-");
+  const installedDir = path.join(base, "installed");
+  const releaseSrc = path.join(base, "release-src");
+  const distDir = path.join(base, "dist");
+
+  copyPluginTree(installedDir);
+  setRepoVersion(installedDir, "0.1.0");
+  copyPluginTree(releaseSrc);
+  setRepoVersion(releaseSrc, "0.2.0", { changelogBullets: ["Requires newer Node."] });
+  // Declare engines.node >=24.0.0 in the release bundle
+  const relPkg = readJson(path.join(releaseSrc, "package.json"));
+  relPkg.engines = { ...(relPkg.engines || {}), node: ">=24.0.0" };
+  writeFile(path.join(releaseSrc, "package.json"), `${JSON.stringify(relPkg, null, 2)}\n`);
+
+  const server = await startLoopbackReleaseServer(t);
+  const notesPath = path.join(distDir, "RELEASE_NOTES.md");
+  const packed = await packRelease({
+    root: releaseSrc,
+    outDir: distDir,
+    skipWebBuild: true,
+    baseUrl: `${server.origin}/releases/download/v0.2.0`,
+    releaseUrl: `${server.origin}/releases/tag/v0.2.0`,
+    notesOut: notesPath,
+  });
+  const tarBuf = fs.readFileSync(packed.tarballPath);
+  const shaSumsText = fs.readFileSync(packed.shaSumsPath, "utf8");
+  const notesBody = fs.readFileSync(notesPath, "utf8");
+  const manifestUrl = `${server.origin}/releases/latest/download/latest.json`;
+
+  // 1. latest.json returns 503 -> falls back to GitHub Releases API and preserves minNodeVersion from release notes
+  server.setRelease({
+    manifest: null,
+    manifestStatus: 503,
+    tarballBuffer: tarBuf,
+    tarballFilename: packed.manifest.releaseBundle.filename,
+    shaSumsText,
+    apiPayload: {
+      tag_name: "v0.2.0",
+      html_url: `${server.origin}/releases/tag/v0.2.0`,
+      published_at: "2026-12-11T00:00:00Z",
+      body: notesBody,
+      assets: [
+        {
+          name: packed.manifest.releaseBundle.filename,
+          size: tarBuf.byteLength,
+          browser_download_url: packed.manifest.releaseBundle.url,
+        },
+        {
+          name: "SHA256SUMS.txt",
+          browser_download_url: `${server.origin}/releases/download/v0.2.0/SHA256SUMS.txt`,
+        },
+      ],
+    },
+  });
+
+  const statusOn22 = await inspectReleaseUpdateStatus(installedDir, {
+    fetchRemote: true,
+    manifestUrl,
+    nodeVersion: "v22.18.0",
+  });
+  assert.equal(statusOn22.source, "github-api");
+  assert.equal(statusOn22.hasRemoteUpdate, true);
+  assert.equal(statusOn22.minNodeVersion, "24.0.0");
+  assert.equal(statusOn22.compatible, false);
+  assert.match(statusOn22.incompatReason || "", /24\.0\.0/);
+
+  const statusOn24 = await inspectReleaseUpdateStatus(installedDir, {
+    fetchRemote: true,
+    manifestUrl,
+    nodeVersion: "v24.0.0",
+  });
+  assert.equal(statusOn24.source, "github-api");
+  assert.equal(statusOn24.compatible, true);
+
+  // 2. Even if GitHub API release body omits Node requirement entirely, applyReleaseHotUpdate
+  // inspects extracted package.json engines.node BEFORE modifying installed files.
+  server.setRelease({
+    manifest: null,
+    manifestStatus: 404,
+    tarballBuffer: tarBuf,
+    tarballFilename: packed.manifest.releaseBundle.filename,
+    shaSumsText,
+    apiPayload: {
+      tag_name: "v0.2.0",
+      html_url: `${server.origin}/releases/tag/v0.2.0`,
+      published_at: "2026-12-11T00:00:00Z",
+      body: "- Minimal notes without version info",
+      assets: [
+        {
+          name: packed.manifest.releaseBundle.filename,
+          size: tarBuf.byteLength,
+          browser_download_url: packed.manifest.releaseBundle.url,
+        },
+        {
+          name: "SHA256SUMS.txt",
+          browser_download_url: `${server.origin}/releases/download/v0.2.0/SHA256SUMS.txt`,
+        },
+      ],
+    },
+  });
+  await assert.rejects(
+    () => applyReleaseHotUpdate(installedDir, { manifestUrl, nodeVersion: "v22.18.0" }),
+    (err: { code?: string }) => err.code === "INCOMPATIBLE_RUNTIME",
+  );
+  assert.equal(readJson(path.join(installedDir, "plugin.json")).version, "0.1.0");
+});
+
+test("git archive-overlay preserves cumulative removedFiles across consecutive upgrades without false DIRTY_WORKTREE", async (t) => {
+  const base = tempDir(t, "agy-cumul-removed-");
+  const checkoutDir = path.join(base, "repo");
+  const home = path.join(base, "home");
+  fs.mkdirSync(home, { recursive: true });
+
+  // Git checkout at v0.1.0 tracking legacy-tracked.md
+  copyPluginTree(checkoutDir);
+  setRepoVersion(checkoutDir, "0.1.0", {
+    extraFiles: { "skills/agy-orch/references/legacy-tracked.md": "tracked at v0.1.0\n" },
+  });
+  const gitEnv = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" };
+  execFileSync("git", ["init", "-q", "--initial-branch=main"], { cwd: checkoutDir, env: gitEnv });
+  execFileSync("git", ["config", "user.email", "release-test@example.test"], { cwd: checkoutDir, env: gitEnv });
+  execFileSync("git", ["config", "user.name", "Release Test"], { cwd: checkoutDir, env: gitEnv });
+  execFileSync("git", ["add", "."], { cwd: checkoutDir, env: gitEnv });
+  execFileSync("git", ["commit", "-q", "-m", "v0.1.0"], { cwd: checkoutDir, env: gitEnv });
+
+  const server = await startLoopbackReleaseServer(t);
+  const manifestUrl = `${server.origin}/releases/latest/download/latest.json`;
+
+  async function buildAndServe(version: string, includeLegacy: boolean) {
+    const src = path.join(base, `src-${version}`);
+    const dist = path.join(base, `dist-${version}`);
+    copyPluginTree(src);
+    setRepoVersion(src, version, {
+      extraFiles: includeLegacy ? { "skills/agy-orch/references/legacy-tracked.md": `legacy in ${version}\n` } : {},
+    });
+    const packed = await packRelease({
+      root: src,
+      outDir: dist,
+      skipWebBuild: true,
+      baseUrl: `${server.origin}/releases/download/v${version}`,
+      releaseUrl: `${server.origin}/releases/tag/v${version}`,
+    });
+    server.setRelease({
+      manifest: packed.manifest,
+      tarballBuffer: fs.readFileSync(packed.tarballPath),
+      tarballFilename: packed.manifest.releaseBundle.filename,
+    });
+  }
+
+  // v0.1.0 -> v0.2.0 (legacy-tracked.md still present)
+  await buildAndServe("0.2.0", true);
+  await applyReleaseHotUpdate(checkoutDir, { manifestUrl });
+  assert.equal((await inspectGitUpdateStatus(checkoutDir)).dirty, false);
+
+  // v0.2.0 -> v0.3.0 (legacy-tracked.md deleted in v0.3.0)
+  await buildAndServe("0.3.0", false);
+  await applyReleaseHotUpdate(checkoutDir, { manifestUrl });
+  assert.equal(fs.existsSync(path.join(checkoutDir, "skills/agy-orch/references/legacy-tracked.md")), false);
+  assert.equal((await inspectGitUpdateStatus(checkoutDir)).dirty, false);
+
+  // v0.3.0 -> v0.4.0 (legacy-tracked.md stays absent in v0.4.0)
+  await buildAndServe("0.4.0", false);
+  await applyReleaseHotUpdate(checkoutDir, { manifestUrl });
+  assert.equal((await inspectGitUpdateStatus(checkoutDir)).dirty, false);
+
+  // v0.4.0 -> v0.5.0 MUST succeed without false DIRTY_WORKTREE!
+  await buildAndServe("0.5.0", false);
+  const resV5 = await applyReleaseHotUpdate(checkoutDir, { manifestUrl });
+  assert.equal(resV5.newVersion, "0.5.0");
+  assert.equal((await inspectGitUpdateStatus(checkoutDir)).dirty, false);
+});
+
+test("live Sidecar hot-update rolls back cleanly on broken replacement worker or skill sync failure and stays retryable", async (t) => {
+  const base = tempDir(t, "agy-rollback-live-");
+  const home = path.join(base, "home");
+  const pluginDir = path.join(home, ".gemini/config/plugins/agy-orch");
+  const configDir = path.join(home, ".config/agy-orch");
+  const stateDir = path.join(home, ".local/state/agy-orch");
+  const skillCopyDir = path.join(home, ".agents/skills/agy-orch");
+
+  copyPluginTree(pluginDir);
+  setRepoVersion(pluginDir, "0.1.0", { skillMarker: "orig-skill-0.1.0" });
+  fs.mkdirSync(path.dirname(skillCopyDir), { recursive: true });
+  fs.cpSync(path.join(pluginDir, "skills/agy-orch"), skillCopyDir, { recursive: true });
+
+  const server = await startLoopbackReleaseServer(t);
+
+  // Build broken v0.2.0 bundle (valid SHA-256, but worker.mjs throws immediately on boot)
+  const brokenSrc = path.join(base, "broken-src");
+  const brokenDist = path.join(base, "broken-dist");
+  copyPluginTree(brokenSrc);
+  setRepoVersion(brokenSrc, "0.2.0", { skillMarker: "broken-skill-0.2.0" });
+  writeFile(path.join(brokenSrc, "sidecars/agy_orch_panel/worker.mjs"), 'throw new Error("simulated broken worker boot");\n');
+  const brokenPacked = await packRelease({
+    root: brokenSrc,
+    outDir: brokenDist,
+    skipWebBuild: true,
+    baseUrl: `${server.origin}/releases/download/v0.2.0`,
+    releaseUrl: `${server.origin}/releases/tag/v0.2.0`,
+  });
+
+  // Build valid v0.2.0 bundle for subsequent retry
+  const goodSrc = path.join(base, "good-src");
+  const goodDist = path.join(base, "good-dist");
+  copyPluginTree(goodSrc);
+  setRepoVersion(goodSrc, "0.2.0", { appMarker: "good-0.2.0-web", skillMarker: "good-skill-0.2.0" });
+  const goodPacked = await packRelease({
+    root: goodSrc,
+    outDir: goodDist,
+    skipWebBuild: true,
+    baseUrl: `${server.origin}/releases/download/v0.2.0`,
+    releaseUrl: `${server.origin}/releases/tag/v0.2.0`,
+  });
+
+  const port = await getFreePort();
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    XDG_CONFIG_HOME: path.join(home, ".config"),
+    AGY_ORCH_CONFIG_DIR: configDir,
+    AGY_ORCH_STATE_DIR: stateDir,
+    ANTIGRAVITY_SIDECAR_WEB_PORT: String(port),
+    ANTIGRAVITY_SIDECAR_UI_TOKEN: "",
+    AGY_ORCH_PANEL_NO_LISTEN: "",
+    AGY_ORCH_LOOPBACK_UPDATE_ORIGIN: server.origin,
+  };
+
+  const supervisor = spawn(process.execPath, [path.join(pluginDir, "sidecars/agy_orch_panel/main.mjs")], {
+    cwd: home,
+    env,
+    stdio: "ignore",
+  });
+  t.after(async () => {
+    if (supervisor.exitCode === null && supervisor.signalCode === null) {
+      const exited = once(supervisor, "exit");
+      supervisor.kill("SIGTERM");
+      await exited;
+    }
+  });
+
+  const instanceDir = path.join(stateDir, "panel-instances");
+  const getInstance = async () => {
+    const entry = fs.existsSync(instanceDir) && fs.readdirSync(instanceDir).find((name) => name.endsWith(".json"));
+    return entry ? readJson(path.join(instanceDir, entry)) : undefined;
+  };
+
+  const first = await waitFor(getInstance);
+  const headers = { Origin: "null", "X-Sidecar-Token": first.token, "Content-Type": "application/json" };
+
+  // 1. Broken worker bundle MUST fail with 502 HOT_RELOAD_FAILED, roll back disk + skills, and stay retryable
+  server.setRelease({
+    manifest: brokenPacked.manifest,
+    tarballBuffer: fs.readFileSync(brokenPacked.tarballPath),
+    tarballFilename: brokenPacked.manifest.releaseBundle.filename,
+  });
+  const badRes = await fetch(`http://127.0.0.1:${port}/api/system/hot-update`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  });
+  assert.equal(badRes.status, 502);
+  const badData = await badRes.json();
+  assert.equal(badData.code, "HOT_RELOAD_FAILED");
+  assert.equal(badData.rolledBack, true);
+  assert.equal(readJson(path.join(pluginDir, "plugin.json")).version, "0.1.0");
+  assert.match(fs.readFileSync(path.join(skillCopyDir, "SKILL.md"), "utf8"), /orig-skill-0\.1\.0/);
+  assert.doesNotMatch(fs.readFileSync(path.join(skillCopyDir, "SKILL.md"), "utf8"), /broken-skill-0\.2\.0/);
+  const healthAfterBad = await (await fetch(`http://127.0.0.1:${port}/api/health`)).json();
+  assert.equal(healthAfterBad.bootId, first.bootId);
+  assert.equal(healthAfterBad.sidecarVersion, "0.1.0");
+
+  // 2. Skill sync failure MUST fail with 500 SKILL_SYNC_FAILED, roll back disk, and NOT let watchTimer swap to 0.2.0
+  server.setRelease({
+    manifest: goodPacked.manifest,
+    tarballBuffer: fs.readFileSync(goodPacked.tarballPath),
+    tarballFilename: goodPacked.manifest.releaseBundle.filename,
+  });
+  if (typeof process.getuid === "function" && process.getuid() !== 0) {
+    fs.chmodSync(skillCopyDir, 0o555);
+    try {
+      const skillFailRes = await fetch(`http://127.0.0.1:${port}/api/system/hot-update`, {
+        method: "POST",
+        headers,
+        body: "{}",
+      });
+      assert.equal(skillFailRes.status, 500);
+      const skillFailData = await skillFailRes.json();
+      assert.equal(skillFailData.code, "SKILL_SYNC_FAILED");
+      assert.equal(skillFailData.rolledBack, true);
+      assert.equal(readJson(path.join(pluginDir, "plugin.json")).version, "0.1.0");
+    } finally {
+      fs.chmodSync(skillCopyDir, 0o755);
+    }
+    const healthAfterSkillFail = await (await fetch(`http://127.0.0.1:${port}/api/health`)).json();
+    assert.equal(healthAfterSkillFail.bootId, first.bootId);
+    assert.equal(healthAfterSkillFail.sidecarVersion, "0.1.0");
+  }
+
+  // 3. Retry with good v0.2.0 bundle MUST succeed (never stuck in 409 ACTIVE_WORK_IN_PROGRESS)
+  const retryRes = await fetch(`http://127.0.0.1:${port}/api/system/hot-update`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  });
+  assert.equal(retryRes.status, 200);
+  const retryData = await retryRes.json();
+  assert.equal(retryData.ok, true);
+  assert.equal(retryData.newVersion, "0.2.0");
+  assert.equal(retryData.restarting, true);
+
+  const swapped = await waitFor(async () => {
+    const cur = await getInstance();
+    return cur?.bootId !== first.bootId ? cur : undefined;
+  });
+  assert.equal(supervisor.exitCode, null);
+  assert.equal(swapped.port, port);
+  const healthFinal = await (await fetch(`http://127.0.0.1:${port}/api/health`)).json();
+  assert.equal(healthFinal.sidecarVersion, "0.2.0");
+  assert.match(fs.readFileSync(path.join(skillCopyDir, "SKILL.md"), "utf8"), /good-skill-0\.2\.0/);
+});
+
+test("draining worker rejects new work (turns/threads/runs) with 503 SIDECAR_RELOADING during reload window", async (t) => {
+  let resolvePrepare!: (res: { ok: boolean; requestId: string; error?: string }) => void;
+  const prepareStarted = new Promise<void>((resolve) => {
+    const orig = resolve;
+    (globalThis as Record<string, unknown>).__prepReady = orig;
+  });
+
+  const panel = createPanelServer({
+    port: 0,
+    isStandalone: true,
+    onHotReload: () => {},
+    reloadCoordinator: {
+      prepare: async () => {
+        ((globalThis as Record<string, unknown>).__prepReady as () => void)();
+        return await new Promise((resolve) => {
+          resolvePrepare = resolve;
+        });
+      },
+      commit: () => {},
+      abort: () => {},
+      syncWatchedSignature: () => {},
+    },
+  });
+  const port = await panel.listen();
+  t.after(() => {
+    delete (globalThis as Record<string, unknown>).__prepReady;
+    return panel.close();
+  });
+
+  const base = `http://127.0.0.1:${port}`;
+  const headers = { "X-Sidecar-Token": panel.token, "Content-Type": "application/json" };
+
+  // Start hot-reload; worker enters draining/retiring state while replacement worker is booting
+  const reloadPromise = fetch(`${base}/api/system/hot-reload`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  });
+  await prepareStarted;
+
+  const [turnRes, threadRes, runRes] = await Promise.all([
+    fetch(`${base}/api/codex/threads/t-1/turns`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ text: "hello during reload" }),
+    }),
+    fetch(`${base}/api/codex/threads`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ cwd: process.cwd() }),
+    }),
+    fetch(`${base}/api/runs/start`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ command: "dispatch", prompt: "test during reload", cwd: process.cwd() }),
+    }),
+  ]);
+
+  assert.equal(turnRes.status, 503);
+  assert.equal((await turnRes.json()).code, "SIDECAR_RELOADING");
+  assert.equal(threadRes.status, 503);
+  assert.equal((await threadRes.json()).code, "SIDECAR_RELOADING");
+  assert.equal(runRes.status, 503);
+  assert.equal((await runRes.json()).code, "SIDECAR_RELOADING");
+
+  // Simulate replacement boot failure -> hot-reload returns 502 and worker clears retiring state cleanly
+  resolvePrepare({ ok: false, requestId: "req-1", error: "simulated boot failure" });
+  const reloadRes = await reloadPromise;
+  assert.equal(reloadRes.status, 502);
+  assert.equal((await reloadRes.json()).code, "HOT_RELOAD_FAILED");
+
+  const health = await (await fetch(`${base}/api/health`)).json();
+  assert.equal(health.reloading, false);
 });

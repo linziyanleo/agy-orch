@@ -478,7 +478,92 @@ function collectSkillFiles(baseDir, relDir = "") {
   return out;
 }
 
-export function syncInstalledSkills(pluginRoot, home = os.homedir()) {
+function readMinNodeFromPackage(pluginRoot) {
+  try {
+    const pkg = readJson(path.join(pluginRoot, "package.json"), null);
+    const raw = pkg?.engines?.node;
+    if (typeof raw !== "string" || !raw.trim()) return null;
+    const semverMatch = raw.match(/(\d+\.\d+\.\d+)/);
+    if (semverMatch) return semverMatch[1];
+    const majorOnly = raw.match(/(\d+)/);
+    return majorOnly ? `${majorOnly[1]}.0.0` : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeVersionLiteral(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  const cleaned = raw.trim().replace(/^v/i, "");
+  if (parseSemver(cleaned)) return cleaned;
+  if (/^\d+$/.test(cleaned)) return `${cleaned}.0.0`;
+  if (/^\d+\.\d+$/.test(cleaned)) return `${cleaned}.0`;
+  return null;
+}
+
+function parseCompatibilityFromReleaseBody(body) {
+  if (typeof body !== "string" || !body.trim()) {
+    return { minNodeVersion: null, minAntigravityVersion: null, minInsidersBuild: null };
+  }
+  let minNodeVersion = null;
+  const nodePatterns = [
+    /min(?:imum)?\s+node(?:\.js)?\s*[:=]\s*`?(?:>=?\s*)?v?(\d+(?:\.\d+(?:\.\d+)?)?)`?/i,
+    /minNodeVersion["']?\s*[:=]\s*["'`]?(?:>=?\s*)?v?(\d+(?:\.\d+(?:\.\d+)?)?)["'`]?/i,
+    /\bnode(?:\.js)?\s*>=\s*`?v?(\d+(?:\.\d+(?:\.\d+)?)?)`?/i,
+  ];
+  for (const re of nodePatterns) {
+    const m = re.exec(body);
+    if (m) {
+      minNodeVersion = normalizeVersionLiteral(m[1]);
+      if (minNodeVersion) break;
+    }
+  }
+  let minAntigravityVersion = null;
+  const agyPatterns = [
+    /min(?:imum)?\s+antigravity\s*[:=]\s*`?(?:>=?\s*)?v?(\d+\.\d+\.\d+)`?/i,
+    /minAntigravityVersion["']?\s*[:=]\s*["'`]?(?:>=?\s*)?v?(\d+\.\d+\.\d+)["'`]?/i,
+  ];
+  for (const re of agyPatterns) {
+    const m = re.exec(body);
+    if (m) {
+      minAntigravityVersion = normalizeVersionLiteral(m[1]);
+      if (minAntigravityVersion) break;
+    }
+  }
+  let minInsidersBuild = null;
+  const insMatch = /insiders(?:\s+build)?\s*(?:>=|[:=])\s*`?(?:>=?\s*)?(\d{14})`?/i.exec(body);
+  if (insMatch) {
+    minInsidersBuild = insMatch[1];
+  }
+  return { minNodeVersion, minAntigravityVersion, minInsidersBuild };
+}
+
+function rollbackSkillSnapshots(snapshots) {
+  for (const snap of snapshots) {
+    try {
+      const originalSet = new Set(snap.originalFiles);
+      for (const rel of collectSkillFiles(snap.targetDir)) {
+        if (originalSet.has(rel)) continue;
+        const target = path.resolve(snap.targetDir, rel);
+        if (target.startsWith(`${snap.targetDir}${path.sep}`)) {
+          fs.rmSync(target, { force: true });
+          pruneEmptyParents(path.dirname(target), snap.targetDir);
+        }
+      }
+      for (const rel of snap.originalFiles) {
+        const backupFile = path.join(snap.backupPath, rel);
+        const target = path.resolve(snap.targetDir, rel);
+        if (lstat(backupFile) && target.startsWith(`${snap.targetDir}${path.sep}`)) {
+          copyFileAtomic(backupFile, target);
+        }
+      }
+    } catch {
+      // continue rolling back remaining skill targets
+    }
+  }
+}
+
+function syncInstalledSkillsInternal(pluginRoot, home = os.homedir(), { backupDir = "", snapshots = null } = {}) {
   const realPluginRoot = fs.existsSync(pluginRoot) ? fs.realpathSync(pluginRoot) : path.resolve(pluginRoot);
   const sourceSkillDir = path.join(realPluginRoot, "skills", "agy-orch");
   if (!fs.existsSync(path.join(sourceSkillDir, "SKILL.md"))) return [];
@@ -495,6 +580,7 @@ export function syncInstalledSkills(pluginRoot, home = os.homedir()) {
   const sourceSet = new Set(sourceFiles);
   const seen = new Set();
   const synced = [];
+  let snapIdx = 0;
 
   for (const candidate of candidates) {
     if (!fs.existsSync(candidate)) continue;
@@ -520,21 +606,39 @@ export function syncInstalledSkills(pluginRoot, home = os.homedir()) {
       continue;
     }
 
-    for (const rel of sourceFiles) {
-      const to = path.resolve(realTarget, rel);
-      if (to !== realTarget && !to.startsWith(`${realTarget}${path.sep}`)) continue;
-      copyFileAtomic(path.join(sourceSkillDir, rel), to);
-    }
-    for (const rel of collectSkillFiles(realTarget)) {
-      if (sourceSet.has(rel)) continue;
-      const stale = path.resolve(realTarget, rel);
-      if (stale.startsWith(`${realTarget}${path.sep}`)) {
-        fs.rmSync(stale, { force: true });
+    if (backupDir && Array.isArray(snapshots)) {
+      const originalFiles = collectSkillFiles(realTarget);
+      const backupPath = path.join(backupDir, `skill-${snapIdx++}`);
+      fs.mkdirSync(backupPath, { recursive: true });
+      for (const rel of originalFiles) {
+        copyFileAtomic(path.join(realTarget, rel), path.join(backupPath, rel));
       }
+      snapshots.push({ targetDir: realTarget, backupPath, originalFiles });
+    }
+
+    try {
+      for (const rel of sourceFiles) {
+        const to = path.resolve(realTarget, rel);
+        if (to !== realTarget && !to.startsWith(`${realTarget}${path.sep}`)) continue;
+        copyFileAtomic(path.join(sourceSkillDir, rel), to);
+      }
+      for (const rel of collectSkillFiles(realTarget)) {
+        if (sourceSet.has(rel)) continue;
+        const stale = path.resolve(realTarget, rel);
+        if (stale.startsWith(`${realTarget}${path.sep}`)) {
+          fs.rmSync(stale, { force: true });
+        }
+      }
+    } catch (err) {
+      throw fail("SKILL_SYNC_FAILED", `同步全局技能目录失败 (${realTarget}): ${err?.message || err}`);
     }
     synced.push({ path: realTarget, mode: "synced", files: sourceFiles.length });
   }
   return synced;
+}
+
+export function syncInstalledSkills(pluginRoot, home = os.homedir()) {
+  return syncInstalledSkillsInternal(pluginRoot, home);
 }
 
 export async function inspectGitUpdateStatus(root, { fetchRemote = false } = {}) {
@@ -612,11 +716,13 @@ export async function inspectGitUpdateStatus(root, { fetchRemote = false } = {})
     hasRemoteUpdate: behindCount == null ? head !== remoteHead : behindCount > 0 };
 }
 
-async function syncNonGitInstall(before, { canPull }) {
+async function syncNonGitInstall(before, { canPull, onBeforeCommit = null }) {
   if (!canPull()) throw fail("ACTIVE_WORK_IN_PROGRESS", "当前有活跃的对话或待审批操作。");
   const repoUrl = before.remoteUrl || defaultUpdateRepo();
   const branch = before.branch || defaultUpdateBranch();
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orch-sync-"));
+  const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orch-sync-backup-"));
+  const skillBackupDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orch-skill-backup-"));
   try {
     try {
       await git(os.tmpdir(), ["clone", "--depth", "1", "--branch", branch, "--", repoUrl, temp], 60_000);
@@ -634,32 +740,105 @@ async function syncNonGitInstall(before, { canPull }) {
     const prevMeta = readReleaseMeta(before.pluginRoot);
     const prevFiles = Array.isArray(prevMeta?.files) ? prevMeta.files : [];
     const realRoot = fs.realpathSync(before.pluginRoot);
+    const metaPath = path.join(realRoot, RELEASE_META_FILE);
+    const hadPrevMeta = Boolean(lstat(metaPath));
+    const staleFiles = prevFiles.filter((rel) => typeof rel === "string" && !nextSet.has(rel));
 
-    for (const rel of nextFiles) {
+    const backedUpFiles = [];
+    const backedUpSet = new Set();
+    const createdFiles = [];
+    for (const rel of [...new Set([...nextFiles, ...staleFiles])]) {
       const target = path.resolve(realRoot, rel);
       if (target !== realRoot && !target.startsWith(`${realRoot}${path.sep}`)) continue;
-      copyFileAtomic(path.join(temp, rel), target);
-    }
-    for (const rel of prevFiles) {
-      if (typeof rel !== "string" || nextSet.has(rel)) continue;
-      const target = path.resolve(realRoot, rel);
-      if (target.startsWith(`${realRoot}${path.sep}`)) {
-        fs.rmSync(target, { force: true });
+      const entry = lstat(target);
+      if (entry && (entry.isFile() || entry.isSymbolicLink())) {
+        copyFileAtomic(target, path.join(backupDir, rel));
+        backedUpFiles.push(rel);
+        backedUpSet.add(rel);
       }
     }
-    writeJsonAtomic(path.join(realRoot, RELEASE_META_FILE), {
-      repo: repoUrl,
-      branch,
-      commit: newHead,
-      updatedAt: new Date().toISOString(),
-      files: nextFiles,
-    });
+    if (hadPrevMeta) {
+      copyFileAtomic(metaPath, path.join(backupDir, RELEASE_META_FILE));
+    }
+
+    const modifiedFiles = new Set();
+    const skillSnapshots = [];
+    let syncedSkills = [];
+    try {
+      for (const rel of nextFiles) {
+        const target = path.resolve(realRoot, rel);
+        if (target !== realRoot && !target.startsWith(`${realRoot}${path.sep}`)) continue;
+        if (!backedUpSet.has(rel)) createdFiles.push(rel);
+        copyFileAtomic(path.join(temp, rel), target);
+        modifiedFiles.add(rel);
+      }
+      for (const rel of staleFiles) {
+        const target = path.resolve(realRoot, rel);
+        if (target.startsWith(`${realRoot}${path.sep}`)) {
+          modifiedFiles.add(rel);
+          fs.rmSync(target, { force: true });
+          pruneEmptyParents(path.dirname(target), realRoot);
+        }
+      }
+      writeJsonAtomic(metaPath, {
+        repo: repoUrl,
+        branch,
+        commit: newHead,
+        updatedAt: new Date().toISOString(),
+        files: nextFiles,
+      });
+      syncedSkills = syncInstalledSkillsInternal(realRoot, os.homedir(), {
+        backupDir: skillBackupDir,
+        snapshots: skillSnapshots,
+      });
+      if (typeof onBeforeCommit === "function") {
+        await onBeforeCommit({ pluginRoot: realRoot, appliedVia: "archive-sync" });
+      }
+    } catch (applyErr) {
+      rollbackSkillSnapshots(skillSnapshots);
+      for (const rel of createdFiles) {
+        try {
+          const target = path.resolve(realRoot, rel);
+          if (target.startsWith(`${realRoot}${path.sep}`)) {
+            fs.rmSync(target, { force: true });
+            pruneEmptyParents(path.dirname(target), realRoot);
+          }
+        } catch {
+          // continue rollback
+        }
+      }
+      for (const rel of backedUpFiles) {
+        if (!modifiedFiles.has(rel)) continue;
+        try {
+          const backupFile = path.join(backupDir, rel);
+          const target = path.resolve(realRoot, rel);
+          if (lstat(backupFile)) copyFileAtomic(backupFile, target);
+        } catch {
+          // continue rollback
+        }
+      }
+      try {
+        if (hadPrevMeta && lstat(path.join(backupDir, RELEASE_META_FILE))) {
+          copyFileAtomic(path.join(backupDir, RELEASE_META_FILE), metaPath);
+        } else {
+          fs.rmSync(metaPath, { force: true });
+        }
+      } catch {
+        // ignore
+      }
+      const wrapped = fail(
+        applyErr.code || "PULL_FAILED",
+        `${applyErr.message || "Sync failed"} (rolled back cleanly)`,
+      );
+      wrapped.rolledBack = true;
+      throw wrapped;
+    }
+
     const after = {
       ...(await inspectGitUpdateStatus(realRoot)),
       remoteHead: newHead,
       hasRemoteUpdate: false,
     };
-    const syncedSkills = syncInstalledSkills(realRoot);
     return {
       before,
       after,
@@ -669,14 +848,16 @@ async function syncNonGitInstall(before, { canPull }) {
     };
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
+    fs.rmSync(backupDir, { recursive: true, force: true });
+    fs.rmSync(skillBackupDir, { recursive: true, force: true });
   }
 }
 
-export async function pullUpdate(root, { force = false, canPull = () => true } = {}) {
+export async function pullUpdate(root, { force = false, canPull = () => true, onBeforeCommit = null } = {}) {
   const before = await inspectGitUpdateStatus(root);
   if (!before.isGitRepo) {
     if (before.updateMode === "archive-sync") {
-      return syncNonGitInstall(before, { canPull });
+      return syncNonGitInstall(before, { canPull, onBeforeCommit });
     }
     throw fail("NOT_GIT_REPO", "插件目录不是 Git 仓库。");
   }
@@ -694,8 +875,40 @@ export async function pullUpdate(root, { force = false, canPull = () => true } =
     throw fail("PULL_FAILED", err.stderr?.trim() || err.message);
   }
   const after = await inspectGitUpdateStatus(root);
-  const syncedSkills = syncInstalledSkills(after.pluginRoot);
-  return { before, after, pulled: before.localHead !== after.localHead, pullOutput, syncedSkills };
+  const pulled = before.localHead !== after.localHead;
+  const skillBackupDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orch-skill-backup-"));
+  const skillSnapshots = [];
+  try {
+    const syncedSkills = syncInstalledSkillsInternal(after.pluginRoot, os.homedir(), {
+      backupDir: skillBackupDir,
+      snapshots: skillSnapshots,
+    });
+    if (typeof onBeforeCommit === "function") {
+      await onBeforeCommit({ pluginRoot: after.pluginRoot, appliedVia: "git-pull" });
+    }
+    return { before, after, pulled, pullOutput, syncedSkills };
+  } catch (applyErr) {
+    rollbackSkillSnapshots(skillSnapshots);
+    let rolledBack = false;
+    if (pulled && before.localHead && !before.dirty) {
+      try {
+        await git(before.pluginRoot, ["reset", "--hard", before.localHead], 15_000);
+        rolledBack = true;
+      } catch {
+        // leave rolledBack false if git reset failed
+      }
+    } else if (!pulled) {
+      rolledBack = true;
+    }
+    const wrapped = fail(
+      applyErr.code || "PULL_FAILED",
+      rolledBack ? `${applyErr.message || "Update failed"} (rolled back cleanly)` : applyErr.message || "Update failed",
+    );
+    wrapped.rolledBack = rolledBack;
+    throw wrapped;
+  } finally {
+    fs.rmSync(skillBackupDir, { recursive: true, force: true });
+  }
 }
 
 function parseChangelogBody(body) {
@@ -776,7 +989,7 @@ function normalizeLatestJsonManifest(raw, manifestUrl) {
   };
 }
 
-async function fetchGithubApiReleaseFallback(apiUrl, { loopbackOrigin }) {
+async function fetchGithubApiReleaseFallback(apiUrl, { loopbackOrigin, failedManifestUrl = "" }) {
   const res = await fetchWhitelisted(apiUrl, {
     loopbackOrigin,
     kind: "manifest",
@@ -800,11 +1013,44 @@ async function fetchGithubApiReleaseFallback(apiUrl, { loopbackOrigin }) {
     throw fail("INVALID_RELEASE_MANIFEST", `Invalid SemVer tag from GitHub Releases API: "${tag}".`);
   }
   const assets = Array.isArray(apiData.assets) ? apiData.assets : [];
+
+  // If the release attaches latest.json at a tag-specific asset URL distinct from the failed latest/download URL,
+  // try reading its structured compatibility/checksum metadata.
+  let assetManifest = null;
+  const latestAsset = assets.find((a) => typeof a?.name === "string" && a.name === "latest.json");
+  if (
+    latestAsset &&
+    typeof latestAsset.browser_download_url === "string" &&
+    latestAsset.browser_download_url.trim() &&
+    latestAsset.browser_download_url.trim() !== failedManifestUrl
+  ) {
+    try {
+      const mRes = await fetchWhitelisted(latestAsset.browser_download_url.trim(), {
+        loopbackOrigin,
+        kind: "manifest",
+        timeoutMs: 12_000,
+        maxBytes: MAX_MANIFEST_BYTES,
+        headers: { Accept: "application/json" },
+      });
+      if (mRes.ok) {
+        const parsed = normalizeLatestJsonManifest(
+          JSON.parse(mRes.buffer.toString("utf8")),
+          latestAsset.browser_download_url.trim(),
+        );
+        if (parsed.latestVersion === versionStr) {
+          assetManifest = parsed;
+        }
+      }
+    } catch {
+      // fall back to release API assets + release body metadata below
+    }
+  }
+
   const tarAsset =
     assets.find((a) => typeof a?.name === "string" && a.name === `agy-orch-${tag}.tar.gz`) ||
     assets.find((a) => typeof a?.name === "string" && /^agy-orch-.*\.tar\.gz$/i.test(a.name));
-  let sha256 = null;
-  if (tarAsset && typeof tarAsset.digest === "string") {
+  let sha256 = assetManifest?.releaseBundle?.sha256 || null;
+  if (!sha256 && tarAsset && typeof tarAsset.digest === "string") {
     const dm = /^sha256:([0-9a-f]{64})$/i.exec(tarAsset.digest.trim());
     if (dm) sha256 = dm[1].toLowerCase();
   }
@@ -830,26 +1076,29 @@ async function fetchGithubApiReleaseFallback(apiUrl, { loopbackOrigin }) {
     tarAsset && typeof tarAsset.browser_download_url === "string"
       ? {
           filename: tarAsset.name,
-          bytes: typeof tarAsset.size === "number" && tarAsset.size > 0 ? tarAsset.size : null,
+          bytes: typeof tarAsset.size === "number" && tarAsset.size > 0 ? tarAsset.size : assetManifest?.releaseBundle?.bytes || null,
           sha256,
           url: tarAsset.browser_download_url,
         }
-      : null;
+      : assetManifest?.releaseBundle || null;
+
+  const bodyCompat = parseCompatibilityFromReleaseBody(apiData.body);
+  const parsedChangelog = parseChangelogBody(apiData.body);
 
   return {
     latestVersion: versionStr,
     tag,
-    channel: apiData.prerelease ? "prerelease" : "stable",
-    releasedAt: typeof apiData.published_at === "string" ? apiData.published_at : null,
-    minNodeVersion: null,
-    minAntigravityVersion: null,
-    minInsidersBuild: null,
-    changelog: parseChangelogBody(apiData.body),
+    channel: assetManifest?.channel || (apiData.prerelease ? "prerelease" : "stable"),
+    releasedAt: typeof apiData.published_at === "string" ? apiData.published_at : assetManifest?.releasedAt || null,
+    minNodeVersion: assetManifest?.minNodeVersion || bodyCompat.minNodeVersion,
+    minAntigravityVersion: assetManifest?.minAntigravityVersion || bodyCompat.minAntigravityVersion,
+    minInsidersBuild: assetManifest?.minInsidersBuild || bodyCompat.minInsidersBuild,
+    changelog: parsedChangelog.length > 0 ? parsedChangelog : assetManifest?.changelog || [],
     releaseBundle,
     releaseUrl:
       typeof apiData.html_url === "string" && apiData.html_url.trim()
         ? apiData.html_url.trim()
-        : `https://github.com/${OFFICIAL_REPO_SLUG}/releases/tag/${tag}`,
+        : assetManifest?.releaseUrl || `https://github.com/${OFFICIAL_REPO_SLUG}/releases/tag/${tag}`,
     source: "github-api",
     manifestUrl: apiUrl,
   };
@@ -901,15 +1150,22 @@ export async function inspectReleaseUpdateStatus(
 
   try {
     let parsedManifest = null;
-    const res = await fetchWhitelisted(cfg.manifestUrl, {
-      loopbackOrigin: cfg.loopbackOrigin,
-      kind: "manifest",
-      timeoutMs: 15_000,
-      maxBytes: MAX_MANIFEST_BYTES,
-      headers: { Accept: "application/json" },
-    });
+    let res = null;
+    let primaryErr = null;
+    try {
+      res = await fetchWhitelisted(cfg.manifestUrl, {
+        loopbackOrigin: cfg.loopbackOrigin,
+        kind: "manifest",
+        timeoutMs: 15_000,
+        maxBytes: MAX_MANIFEST_BYTES,
+        headers: { Accept: "application/json" },
+      });
+    } catch (err) {
+      if (err?.code === "UNTRUSTED_UPDATE_URL") throw err;
+      primaryErr = err;
+    }
 
-    if (res.ok) {
+    if (res?.ok) {
       let jsonData;
       try {
         jsonData = JSON.parse(res.buffer.toString("utf8"));
@@ -917,17 +1173,34 @@ export async function inspectReleaseUpdateStatus(
         throw fail("INVALID_RELEASE_MANIFEST", "Invalid JSON in latest.json.");
       }
       parsedManifest = normalizeLatestJsonManifest(jsonData, cfg.manifestUrl);
-    } else if (res.status === 404) {
-      parsedManifest = await fetchGithubApiReleaseFallback(cfg.fallbackApiUrl, {
-        loopbackOrigin: cfg.loopbackOrigin,
-      });
+    } else if (primaryErr || res?.status === 404 || res?.status === 429 || (res && res.status >= 500)) {
+      const primaryStatus = res?.status ?? null;
+      try {
+        parsedManifest = await fetchGithubApiReleaseFallback(cfg.fallbackApiUrl, {
+          loopbackOrigin: cfg.loopbackOrigin,
+          failedManifestUrl: cfg.manifestUrl,
+        });
+      } catch (fallbackErr) {
+        if (primaryErr) throw primaryErr;
+        if (primaryStatus && primaryStatus !== 404) {
+          throw fail(
+            "RELEASE_FETCH_FAILED",
+            `Release manifest returned HTTP ${primaryStatus} and API fallback failed (${fallbackErr.message})`,
+          );
+        }
+        throw fallbackErr;
+      }
       if (!parsedManifest) {
-        return {
-          ...base,
-          source: "none",
-          manifestUrl: cfg.manifestUrl,
-          fetchError: null,
-        };
+        if (primaryStatus === 404) {
+          return {
+            ...base,
+            source: "none",
+            manifestUrl: cfg.manifestUrl,
+            fetchError: null,
+          };
+        }
+        if (primaryErr) throw primaryErr;
+        throw fail("RELEASE_FETCH_FAILED", `Release manifest returned HTTP ${primaryStatus}`);
       }
     } else {
       throw fail("RELEASE_FETCH_FAILED", `Release manifest returned HTTP ${res.status}`);
@@ -1060,7 +1333,7 @@ function pruneEmptyParents(startDir, stopDir) {
 
 export async function applyReleaseHotUpdate(
   root,
-  { canPull = () => true, manifestUrl = "", force = false, nodeVersion = process.version } = {},
+  { canPull = () => true, manifestUrl = "", force = false, nodeVersion = process.version, onBeforeCommit = null } = {},
 ) {
   const realRoot = fs.existsSync(root) ? fs.realpathSync(root) : path.resolve(root);
   if (!pluginAt(realRoot)) {
@@ -1161,6 +1434,7 @@ export async function applyReleaseHotUpdate(
   // 2. Extract to temp directory and verify plugin integrity
   const tempWork = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orch-release-"));
   const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orch-backup-"));
+  const skillBackupDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orch-skill-backup-"));
   try {
     const tarballPath = path.join(tempWork, "bundle.tar.gz");
     const extractDir = path.join(tempWork, "extract");
@@ -1173,6 +1447,14 @@ export async function applyReleaseHotUpdate(
         `归档包内版本号 (${extractedVersion}) 与清单声明 (${release.latestVersion}) 不一致。`,
       );
     }
+    const extractedMinNode = readMinNodeFromPackage(payloadRoot);
+    if (extractedMinNode && !satisfiesMinVersion(nodeVersion, extractedMinNode)) {
+      const cleanCurrentNode = String(nodeVersion).replace(/^v/i, "");
+      throw fail(
+        "INCOMPATIBLE_RUNTIME",
+        `需要 Node.js >= ${extractedMinNode}（当前版本 ${cleanCurrentNode}）/ Requires Node.js >= ${extractedMinNode} (current: ${cleanCurrentNode})`,
+      );
+    }
 
     if (!canPull()) {
       throw fail("ACTIVE_WORK_IN_PROGRESS", "当前有活跃的对话或待审批操作。");
@@ -1181,23 +1463,38 @@ export async function applyReleaseHotUpdate(
     const beforeGit = await inspectGitUpdateStatus(realRoot, { fetchRemote: false });
     const prevMeta = readReleaseMeta(realRoot);
     const prevFiles = Array.isArray(prevMeta?.files) ? prevMeta.files.filter((f) => typeof f === "string") : [];
+    const prevRemoved = Array.isArray(prevMeta?.removedFiles)
+      ? prevMeta.removedFiles.filter((f) => typeof f === "string")
+      : [];
     const nextSet = new Set(nextFiles);
     const staleFiles = prevFiles.filter(
       (rel) => !nextSet.has(rel) && rel !== RELEASE_META_FILE && !rel.startsWith(".git/") && rel !== ".git",
     );
 
+    const metaPath = path.join(realRoot, RELEASE_META_FILE);
+    const hadPrevMeta = Boolean(lstat(metaPath));
+    if (hadPrevMeta) {
+      copyFileAtomic(metaPath, path.join(backupDir, RELEASE_META_FILE));
+    }
+
     let appliedVia = "release-bundle";
+    const backedUpFiles = [];
+    const backedUpSet = new Set();
+    const createdFiles = [];
+    const modifiedFiles = new Set();
+    const skillSnapshots = [];
+    let syncedSkills = [];
+
     // For clean real GitHub checkouts (non-loopback), prefer clean git ff-only to the verified tag when available.
-    if (isGitRepo && !cfg.loopbackOrigin && !force && (await tryFastForwardGitToTag(realRoot, release.tag, release.latestVersion))) {
+    const usedGitTag =
+      isGitRepo &&
+      !cfg.loopbackOrigin &&
+      !force &&
+      (await tryFastForwardGitToTag(realRoot, release.tag, release.latestVersion));
+
+    if (usedGitTag) {
       appliedVia = "git-tag";
     } else {
-      // 3. Atomic backup -> replace -> verify -> rollback on any error
-      const metaPath = path.join(realRoot, RELEASE_META_FILE);
-      const hadPrevMeta = Boolean(lstat(metaPath));
-      const backedUpFiles = [];
-      const backedUpSet = new Set();
-      const createdFiles = [];
-
       const affected = [...new Set([...nextFiles, ...staleFiles])];
       for (const rel of affected) {
         const target = path.resolve(realRoot, rel);
@@ -1214,12 +1511,11 @@ export async function applyReleaseHotUpdate(
           backedUpSet.add(rel);
         }
       }
-      if (hadPrevMeta) {
-        copyFileAtomic(metaPath, path.join(backupDir, RELEASE_META_FILE));
-      }
+    }
 
-      const modifiedFiles = new Set();
-      try {
+    // 3. Atomic apply + metadata write + skill sync + replacement-worker verification -> complete rollback on any error
+    try {
+      if (appliedVia === "release-bundle") {
         for (const rel of nextFiles) {
           const src = path.join(payloadRoot, rel);
           const target = path.resolve(realRoot, rel);
@@ -1240,8 +1536,61 @@ export async function applyReleaseHotUpdate(
         if (!pluginAt(realRoot) || readInstalledVersion(realRoot) !== release.latestVersion) {
           throw fail("RELEASE_APPLY_FAILED", "热更新写入后完整性校验失败，已自动回滚。");
         }
-      } catch (applyErr) {
-        // Complete rollback of all modified/created files from backup
+      }
+
+      const fileDigests = {};
+      for (const rel of nextFiles) {
+        const full = path.join(realRoot, rel);
+        if (fs.existsSync(full) && lstat(full)?.isFile()) {
+          fileDigests[rel] = sha256File(full);
+        }
+      }
+
+      const cumulativeRemovedFiles =
+        appliedVia === "git-tag"
+          ? []
+          : [...new Set([...prevRemoved, ...staleFiles])].filter((rel) => !nextSet.has(rel)).sort();
+
+      writeJsonAtomic(metaPath, {
+        schemaVersion: 1,
+        version: release.latestVersion,
+        tag: release.tag,
+        channel: release.channel || "stable",
+        sha256: actualSha256,
+        bytes: download.buffer.byteLength,
+        filename: release.releaseBundle.filename,
+        releaseUrl: release.releaseUrl,
+        releasedAt: release.releasedAt,
+        appliedVia,
+        updatedAt: new Date().toISOString(),
+        files: nextFiles,
+        removedFiles: cumulativeRemovedFiles,
+        fileDigests,
+      });
+
+      syncedSkills = syncInstalledSkillsInternal(realRoot, os.homedir(), {
+        backupDir: skillBackupDir,
+        snapshots: skillSnapshots,
+      });
+
+      if (typeof onBeforeCommit === "function") {
+        await onBeforeCommit({
+          pluginRoot: realRoot,
+          previousVersion,
+          newVersion: release.latestVersion,
+          tag: release.tag,
+          appliedVia,
+        });
+      }
+    } catch (applyErr) {
+      rollbackSkillSnapshots(skillSnapshots);
+      if (appliedVia === "git-tag" && beforeGit.localHead) {
+        try {
+          await git(realRoot, ["reset", "--hard", beforeGit.localHead], 15_000);
+        } catch {
+          // continue restoring metadata
+        }
+      } else {
         for (const rel of createdFiles) {
           try {
             const target = path.resolve(realRoot, rel);
@@ -1265,50 +1614,24 @@ export async function applyReleaseHotUpdate(
             // continue rolling back remaining files
           }
         }
-        try {
-          if (hadPrevMeta && lstat(path.join(backupDir, RELEASE_META_FILE))) {
-            copyFileAtomic(path.join(backupDir, RELEASE_META_FILE), metaPath);
-          } else {
-            fs.rmSync(metaPath, { force: true });
-          }
-        } catch {
-          // ignore
+      }
+      try {
+        if (hadPrevMeta && lstat(path.join(backupDir, RELEASE_META_FILE))) {
+          copyFileAtomic(path.join(backupDir, RELEASE_META_FILE), metaPath);
+        } else {
+          fs.rmSync(metaPath, { force: true });
         }
-        const wrapped = fail(
-          applyErr.code || "RELEASE_APPLY_FAILED",
-          `${applyErr.message || "Release apply failed"} (rolled back cleanly)`,
-        );
-        wrapped.rolledBack = true;
-        throw wrapped;
+      } catch {
+        // ignore
       }
+      const wrapped = fail(
+        applyErr.code || "RELEASE_APPLY_FAILED",
+        `${applyErr.message || "Release apply failed"} (rolled back cleanly)`,
+      );
+      wrapped.rolledBack = true;
+      throw wrapped;
     }
 
-    const fileDigests = {};
-    for (const rel of nextFiles) {
-      const full = path.join(realRoot, rel);
-      if (fs.existsSync(full) && lstat(full)?.isFile()) {
-        fileDigests[rel] = sha256File(full);
-      }
-    }
-
-    writeJsonAtomic(path.join(realRoot, RELEASE_META_FILE), {
-      schemaVersion: 1,
-      version: release.latestVersion,
-      tag: release.tag,
-      channel: release.channel || "stable",
-      sha256: actualSha256,
-      bytes: download.buffer.byteLength,
-      filename: release.releaseBundle.filename,
-      releaseUrl: release.releaseUrl,
-      releasedAt: release.releasedAt,
-      appliedVia,
-      updatedAt: new Date().toISOString(),
-      files: nextFiles,
-      removedFiles: staleFiles,
-      fileDigests,
-    });
-
-    const syncedSkills = syncInstalledSkills(realRoot);
     const afterGitRaw = await inspectGitUpdateStatus(realRoot, { fetchRemote: false });
     const afterGit = {
       ...afterGitRaw,
@@ -1344,6 +1667,7 @@ export async function applyReleaseHotUpdate(
   } finally {
     fs.rmSync(tempWork, { recursive: true, force: true });
     fs.rmSync(backupDir, { recursive: true, force: true });
+    fs.rmSync(skillBackupDir, { recursive: true, force: true });
   }
 }
 
@@ -1385,12 +1709,12 @@ export function getPanelInstanceDir() {
   return path.resolve(state, "panel-instances");
 }
 
-async function panelRequest(instance, endpoint, body) {
+async function panelRequest(instance, endpoint, body, { timeoutMs = 2500 } = {}) {
   const response = await fetch(`http://127.0.0.1:${instance.port}${endpoint}`, {
     headers: { "X-Sidecar-Token": instance.token, "Content-Type": "application/json" },
     ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
     redirect: "error",
-    signal: AbortSignal.timeout(2500),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   return { response, data: await response.json() };
 }
@@ -1426,7 +1750,7 @@ async function reloadPanels(root) {
   return Promise.all(instances.map(async (instance) => {
     const { port } = instance;
     try {
-      const { response, data } = await panelRequest(instance, "/api/system/hot-reload", {});
+      const { response, data } = await panelRequest(instance, "/api/system/hot-reload", {}, { timeoutMs: 20_000 });
       if (data.code === "ACTIVE_WORK_IN_PROGRESS") return { port, status: "active_work" };
       if (!response.ok) return { port, status: "failed", error: data.error };
       if (!data.restarting) return { port, status: "frontend_only" };
