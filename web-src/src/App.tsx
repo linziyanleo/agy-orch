@@ -20,6 +20,7 @@ import { FindingsPanel, type DispositionDraft } from "@/components/FindingsPanel
 import { ModalsSection } from "@/components/ModalsSection";
 import { ModelPickerDialog } from "@/components/ModelPickerDialog";
 import { NewTaskDialog } from "@/components/NewTaskDialog";
+import { ParentReportPane } from "@/components/ParentActivityPanel";
 import { RunDetailPane, type DiffCacheEntry } from "@/components/RunDetailPane";
 import { RunsSidebar } from "@/components/RunsSidebar";
 import { SettingsDialog } from "@/components/SettingsPane";
@@ -41,6 +42,7 @@ import type {
   DomainTab,
   FindingFilter,
   ModelPickerValue,
+  ParentReportSelection,
   RunDetail,
   RunScope,
   RunSubtab,
@@ -227,6 +229,7 @@ export function App() {
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [selectedRunDetail, setSelectedRunDetail] = useState<RunDetail | null>(null);
+  const [selectedParentReport, setSelectedParentReport] = useState<ParentReportSelection | null>(null);
   const [runSubtab, setRunSubtab] = useState<RunSubtab | null>(null);
   const detailRequest = useRef<{ key: string } | null>(null);
   const [findingFilter, setFindingFilter] = useState<FindingFilter>("all");
@@ -303,8 +306,10 @@ export function App() {
     runCommandFilter,
     runArchiveFilter,
     chatArchiveFilter,
+    runs,
     selectedRunId,
     selectedRunDetail,
+    selectedParentReport,
     selectedThreadId,
     selectedThreadDetail,
     isWide,
@@ -319,8 +324,10 @@ export function App() {
     runCommandFilter,
     runArchiveFilter,
     chatArchiveFilter,
+    runs,
     selectedRunId,
     selectedRunDetail,
+    selectedParentReport,
     selectedThreadId,
     selectedThreadDetail,
     isWide,
@@ -361,7 +368,12 @@ export function App() {
       setRuns(filteredList);
       setArchivedRunsCount(allRes.archivedCount ?? 0);
       setStaleRunsCount(allRes.staleCount ?? 0);
-      if (latestRef.current.isWide && !latestRef.current.selectedRunId && filteredList.length > 0) {
+      if (
+        latestRef.current.isWide &&
+        !latestRef.current.selectedRunId &&
+        !latestRef.current.selectedParentReport &&
+        filteredList.length > 0
+      ) {
         setRunSubtab(null);
         setSelectedRunId(filteredList[0].runId);
       }
@@ -388,6 +400,7 @@ export function App() {
       const detail = await apiJson<RunDetail | { unchanged: true }>(`/api/runs/${encodeURIComponent(id)}?${qs}`);
       if (detailRequest.current === request && latestRef.current.selectedRunId === id && !("unchanged" in detail)) {
         setSelectedRunDetail(detail);
+        setRunSubtab((prev) => prev ?? defaultRunTab(detail.executionStatus));
       }
     } finally {
       if (detailRequest.current === request) detailRequest.current = null;
@@ -541,8 +554,10 @@ export function App() {
   // Adaptive Polling Loop
   const pollInFlightRef = useRef(false);
   const pollTimerRef = useRef<number | null>(null);
+  const lastRunsPollKeyRef = useRef("");
+  const lastThreadsCursorRef = useRef("");
 
-  const pollTick = useCallback(async () => {
+  const pollTick = useCallback(async (force = false) => {
     if (pollInFlightRef.current || latestRef.current.hotUpdating) return;
     pollInFlightRef.current = true;
     try {
@@ -566,10 +581,20 @@ export function App() {
         setAssetChanged(true);
       }
 
-      const [listedRuns] = await Promise.all([refreshRunsList(), refreshThreadsList()]);
+      const runsPollKey = `${sum.runsStateCursor || ""}|${cur.runScope}|${cur.runCommandFilter}|${cur.runArchiveFilter}|${cur.conversationId}|${cur.workspaceUris.join(",")}`;
+      const threadsCursorKey = `${sum.cursor}|${cur.chatArchiveFilter}|${cur.workspaceUris.join(",")}`;
+      const shouldPollRuns = force || !sum.runsStateCursor || runsPollKey !== lastRunsPollKeyRef.current;
+      const shouldPollThreads = force || threadsCursorKey !== lastThreadsCursorRef.current;
 
-      const { domain, selectedRunId, selectedRunDetail } = latestRef.current;
-      if (domain === "runs" && selectedRunId) {
+      const [listedRuns] = await Promise.all([
+        shouldPollRuns ? refreshRunsList() : Promise.resolve(latestRef.current.runs),
+        shouldPollThreads ? refreshThreadsList() : Promise.resolve(undefined),
+      ]);
+      if (shouldPollRuns) lastRunsPollKeyRef.current = runsPollKey;
+      if (shouldPollThreads) lastThreadsCursorRef.current = threadsCursorKey;
+
+      const { domain, selectedRunId, selectedRunDetail, selectedParentReport } = latestRef.current;
+      if (domain === "runs" && selectedRunId && !selectedParentReport) {
         const listed = listedRuns.find(run => run.runId === selectedRunId);
         const detail = selectedRunDetail?.runId === selectedRunId ? selectedRunDetail : null;
         if (shouldRefreshRun(detail, listed)) {
@@ -606,7 +631,7 @@ export function App() {
       if (next[0]) {
         setDraftConfig((prev) => (prev.cwd ? prev : { ...prev, cwd: uriToFsPath(next[0]) }));
       }
-      void pollTick();
+      void pollTick(true);
     });
 
     (async () => {
@@ -623,7 +648,7 @@ export function App() {
       }
       await loadCapabilities();
       prefetchConfigCaches();
-      await pollTick();
+      await pollTick(true);
     })();
 
     const onVis = () => {
@@ -654,6 +679,7 @@ export function App() {
   // Actions
   const handleSelectRun = useCallback(
     (runId: string, review = false, sameRoundGroup = false) => {
+      setSelectedParentReport(null);
       if (selectedRunId !== runId) setSelectedRunDetail(null);
       setSelectedRunId(runId);
       if (!sameRoundGroup) {
@@ -667,11 +693,22 @@ export function App() {
     [selectedRunId],
   );
 
+  const handleSelectParentReport = useCallback((report: ParentReportSelection) => {
+    setSelectedParentReport(report);
+    setSelectedRunId(null);
+    setSelectedRunDetail(null);
+    setRunSubtab(null);
+    setDomain("runs");
+    setExpandedDiffFile(null);
+  }, []);
+
   const handleChangeRunFilter = useCallback(
     async (scope: RunScope, command: string) => {
       const sameScope = scope === runScope;
+      lastRunsPollKeyRef.current = "";
       setRunScope(scope);
       setRunCommandFilter(command);
+      setSelectedParentReport(null);
       setSelectedRunId(null);
       setSelectedRunDetail(null);
       setEventFilter("all");
@@ -690,7 +727,9 @@ export function App() {
 
   const handleChangeRunArchiveFilter = useCallback(
     async (next: ArchiveFilter) => {
+      lastRunsPollKeyRef.current = "";
       setRunArchiveFilter(next);
+      setSelectedParentReport(null);
       setSelectedRunId(null);
       setSelectedRunDetail(null);
       try {
@@ -704,6 +743,7 @@ export function App() {
 
   const handleChangeChatArchiveFilter = useCallback(
     async (next: ArchiveFilter) => {
+      lastThreadsCursorRef.current = "";
       setChatArchiveFilter(next);
       setSelectedThreadId(null);
       setSelectedThreadDetail(null);
@@ -732,7 +772,7 @@ export function App() {
           setSelectedRunDetail(null);
         }
         toast.success(tr("runArchivedToast"));
-        await pollTick();
+        await pollTick(true);
       } catch (err) {
         toast.error((err as Error).message);
       }
@@ -752,7 +792,7 @@ export function App() {
           setSelectedRunDetail(null);
         }
         toast.success(tr("runUnarchivedToast"));
-        await pollTick();
+        await pollTick(true);
       } catch (err) {
         toast.error((err as Error).message);
       }
@@ -772,7 +812,7 @@ export function App() {
           setSelectedThreadDetail(null);
         }
         toast.success(tr("threadArchivedToast"));
-        await pollTick();
+        await pollTick(true);
       } catch (err) {
         toast.error((err as Error).message);
       }
@@ -792,7 +832,7 @@ export function App() {
           setSelectedThreadDetail(null);
         }
         toast.success(tr("threadUnarchivedToast"));
-        await pollTick();
+        await pollTick(true);
       } catch (err) {
         toast.error((err as Error).message);
       }
@@ -822,7 +862,7 @@ export function App() {
           setSelectedRunDetail(null);
         }
         toast.success(n > 0 ? tr("staleCleanedToast", { n }) : tr("noStaleToClean"));
-        await pollTick();
+        await pollTick(true);
         return;
       }
 
@@ -836,7 +876,7 @@ export function App() {
           setSelectedRunDetail(null);
         }
         toast.success(tr("runArchivedToast"));
-        await pollTick();
+        await pollTick(true);
         return;
       }
 
@@ -853,7 +893,7 @@ export function App() {
           setSelectedThreadDetail(null);
         }
         toast.success(tr("threadArchivedToast"));
-        await pollTick();
+        await pollTick(true);
       }
     },
     [tr, pollTick],
@@ -875,7 +915,7 @@ export function App() {
         });
         applyRunActionDetail(out.run);
         toast.success(tr("runCancelled"));
-        await pollTick();
+        await pollTick(true);
       } catch (err) {
         toast.error(tr("cancelFailed", { msg: (err as Error).message }));
       }
@@ -892,7 +932,7 @@ export function App() {
         );
         applyRunActionDetail(out.run);
         toast.success(tr("freshnessUpdated", { status: out.run?.freshnessStatus }));
-        await pollTick();
+        await pollTick(true);
       } catch (err) {
         toast.error(tr("freshnessFailed", { msg: (err as Error).message }));
       }
@@ -959,7 +999,7 @@ export function App() {
             : tr("dispositionSaved", { id: findingId, action: draft.action });
         if (rejected || saved?.unresolvedBlocking) toast.info(msg);
         else toast.success(msg);
-        await pollTick();
+        await pollTick(true);
       } catch (err) {
         toast.error(tr("dispositionSaveFailed", { msg: (err as Error).message }));
       }
@@ -1001,7 +1041,7 @@ export function App() {
         activateThread(out.thread.threadId, out.thread);
         setDomain("codex");
         toast.success(tr("takeoverSuccess"));
-        await pollTick();
+        await pollTick(true);
       } catch (err) {
         toast.error(tr("takeoverFailed", { msg: (err as Error).message }));
       }
@@ -1073,7 +1113,7 @@ export function App() {
       activateThread(out.thread.threadId, out.thread);
       setDomain("codex");
       toast.success(tr("threadCreated"));
-      await pollTick();
+      await pollTick(true);
     } catch (err) {
       toast.error(tr("threadCreateFailed", { msg: (err as Error).message }));
       throw err;
@@ -1120,7 +1160,7 @@ export function App() {
       setComposerAttachments([]);
       threadDraftsRef.current.delete(th.threadId);
       threadAttachmentsRef.current.delete(th.threadId);
-      await pollTick();
+      await pollTick(true);
       requestAnimationFrame(() => {
         const sc = document.getElementById("chat-scroll");
         if (sc) sc.scrollTop = sc.scrollHeight;
@@ -1141,7 +1181,7 @@ export function App() {
         body: "{}",
       });
       toast.success(tr("interruptSent"));
-      await pollTick();
+      await pollTick(true);
     } catch (err) {
       toast.error(tr("interruptFailed", { msg: (err as Error).message }));
     }
@@ -1158,10 +1198,10 @@ export function App() {
           },
         );
         toast.success(decision === "deny" ? tr("approvalDeniedToast") : tr("approvalSubmittedToast"));
-        await pollTick();
+        await pollTick(true);
       } catch (err) {
         toast.error(tr("approvalFailedToast", { msg: (err as Error).message }));
-        await pollTick();
+        await pollTick(true);
       }
     },
     [tr, pollTick],
@@ -1234,7 +1274,7 @@ export function App() {
       await apiJson("/api/codex/retry", { method: "POST", body: "{}" });
       await loadCapabilities();
       prefetchConfigCaches();
-      await pollTick();
+      await pollTick(true);
       toast.success(tr("codexReady"));
     } catch (err) {
       toast.error((err as Error).message);
@@ -1430,7 +1470,10 @@ export function App() {
   const policies = capabilities?.options?.approvalPolicies || DEFAULT_POLICIES;
 
   const runsHasInspector =
-    isWide && showInspector && selectedRunDetail?.parsedOutput?.kind === "review";
+    isWide &&
+    showInspector &&
+    !selectedParentReport &&
+    selectedRunDetail?.parsedOutput?.kind === "review";
   const chatHasInspector = isWide && showInspector && Boolean(selectedThreadDetail);
 
   const runsGridCols = isWide
@@ -1476,6 +1519,7 @@ export function App() {
           onDomainChange={(next) => {
             setDomain(next);
             if (next === "runs" && !isWide) {
+              setSelectedParentReport(null);
               setSelectedRunId(null);
               setSelectedRunDetail(null);
             }
@@ -1483,7 +1527,7 @@ export function App() {
               if (!capabilities?.modelsLoaded) void refreshCodexModels({ forceRefresh: false });
               void refreshThreadsList({ syncServer: true });
             }
-            void pollTick();
+            void pollTick(true);
           }}
           onToggleSettings={() => {
             if (settingsOpen) {
@@ -1492,7 +1536,7 @@ export function App() {
               openSettings();
             }
           }}
-          onRefresh={() => void pollTick()}
+          onRefresh={() => void pollTick(true)}
           unresolvedBlocking={unresolvedBlockingTotal}
           pendingApprovals={pendingApprovalsTotal}
           syncError={syncError}
@@ -1528,6 +1572,7 @@ export function App() {
                   threads={threads}
                   backends={discoveredBackends}
                   selectedRunId={selectedRunId}
+                  selectedReport={selectedParentReport}
                   runScope={runScope}
                   runCommandFilter={runCommandFilter}
                   runAgentFilter={runAgentFilter}
@@ -1546,6 +1591,7 @@ export function App() {
                   onRequestArchiveRun={(r) => void handleArchiveRun(r.runId)}
                   onRestoreRun={(id) => void handleRestoreRun(id)}
                   onSelectRun={(id, review) => void handleSelectRun(id, review)}
+                  onSelectParentReport={handleSelectParentReport}
                   onReviewThread={(tid) => void handleShowThread(tid, true)}
                   tr={tr}
                 />
@@ -1559,7 +1605,7 @@ export function App() {
                   : "bg-[var(--lg-bg)]/92"
               }`}
             >
-              {!isWide && !selectedRunId ? (
+              {!isWide && !selectedRunId && !selectedParentReport ? (
                 <RunsSidebar
                   lang={lang}
                   runs={runs}
@@ -1567,6 +1613,7 @@ export function App() {
                   threads={threads}
                   backends={discoveredBackends}
                   selectedRunId={selectedRunId}
+                  selectedReport={selectedParentReport}
                   runScope={runScope}
                   runCommandFilter={runCommandFilter}
                   runAgentFilter={runAgentFilter}
@@ -1585,7 +1632,15 @@ export function App() {
                   onRequestArchiveRun={(r) => void handleArchiveRun(r.runId)}
                   onRestoreRun={(id) => void handleRestoreRun(id)}
                   onSelectRun={(id, review) => void handleSelectRun(id, review)}
+                  onSelectParentReport={handleSelectParentReport}
                   onReviewThread={(tid) => void handleShowThread(tid, true)}
+                  tr={tr}
+                />
+              ) : selectedParentReport ? (
+                <ParentReportPane
+                  selection={selectedParentReport}
+                  isNarrow={!isWide}
+                  onBackToList={() => setSelectedParentReport(null)}
                   tr={tr}
                 />
               ) : (
@@ -1855,11 +1910,12 @@ export function App() {
         loadingModels={loadingModels}
         onRefreshModels={() => refreshCodexModels({ forceRefresh: true })}
         onTaskStarted={(runId, detail) => {
-          setRunSubtab(null);
+          setSelectedParentReport(null);
+          setRunSubtab(detail ? defaultRunTab(detail.executionStatus) : null);
           setSelectedRunId(runId);
           if (detail) setSelectedRunDetail(detail);
           setDomain("runs");
-          void pollTick();
+          void pollTick(true);
         }}
         tr={tr}
       />

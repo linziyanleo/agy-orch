@@ -1,82 +1,221 @@
-import { useEffect, useState } from "react";
-import { GlassDialog, GlassDialogClose, GlassDialogContent, GlassDialogTitle } from "@/components/liquid-glass/glass-dialog";
-import { apiJson } from "@/lib/api";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { ArrowLeft02Icon, ArrowUpRight01Icon, File02Icon } from "@hugeicons/core-free-icons";
+import { useEffect, useRef, useState } from "react";
+import { GlassLoading } from "@/components/GlassLoading";
+import { GlassButton } from "@/components/liquid-glass";
+import { apiJson, openFileInHost } from "@/lib/api";
 import { MarkdownView } from "@/lib/markdown";
-import type { ParentActivity, RunSummary, UiLang } from "@/types";
+import type { ParentActivity, ParentReportSelection } from "@/types";
 
-export function ParentActivityPanel({ rows, lang, tr, onTitle }: {
-  rows: RunSummary[];
-  lang: UiLang;
-  onTitle: (title: string) => void;
+/**
+ * Fetches parent conversation title and user-facing reports once per stable group state
+ * without polling during idle intervals or relying on sidebar expansion.
+ */
+export function useParentGroupActivity(
+  firstRunId: string,
+  progressKey: string,
+  hasRunning: boolean,
+) {
+  const [activity, setActivity] = useState<ParentActivity | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const lastStateRef = useRef<{ runId: string; hadRunning: boolean }>({
+    runId: firstRunId,
+    hadRunning: hasRunning,
+  });
+
+  useEffect(() => {
+    if (!firstRunId) return;
+    let cancelled = false;
+    let settleTimer: number | null = null;
+    const url = `/api/runs/${encodeURIComponent(firstRunId)}/parent-activity`;
+
+    const sameGroup = lastStateRef.current.runId === firstRunId;
+    const justFinished = sameGroup && lastStateRef.current.hadRunning && !hasRunning;
+    lastStateRef.current = { runId: firstRunId, hadRunning: hasRunning };
+
+    const fetchActivity = () => {
+      apiJson<ParentActivity>(url, { method: "POST", body: "{}" })
+        .then((data) => {
+          if (!cancelled) {
+            setActivity(data);
+            setFailed(false);
+            setLoading(false);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setFailed(true);
+            setLoading(false);
+          }
+        });
+    };
+
+    setLoading(true);
+    fetchActivity();
+
+    if (justFinished) {
+      // Allow a brief grace period for the parent agent to flush its final user-facing report.
+      settleTimer = window.setTimeout(() => {
+        if (!cancelled) fetchActivity();
+      }, 3500);
+    }
+
+    return () => {
+      cancelled = true;
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+    };
+  }, [firstRunId, progressKey, hasRunning]);
+
+  return { activity, loading, failed };
+}
+
+/**
+ * Pinned Liquid Glass pill entry at the top of a multi-task parent group for opening
+ * the parent session's summary report directly inside the main detail pane.
+ */
+export function ParentReportRow({
+  report,
+  selected,
+  onClick,
+  tr,
+}: {
+  report: { name: string; summary: string };
+  selected: boolean;
+  onClick: () => void;
   tr: (key: string, vars?: Record<string, unknown>) => string;
 }) {
-  const [open, setOpen] = useState(() => rows.some(row => row.matchSource === "conversation"));
-  const [activity, setActivity] = useState<ParentActivity | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [reportName, setReportName] = useState("");
-  const [reportText, setReportText] = useState<string | null>(null);
-  const [reportFailed, setReportFailed] = useState(false);
-  const url = `/api/runs/${encodeURIComponent(rows[0].runId)}/parent-activity`;
-
-  // Refresh visible parent metadata with the existing run list poll. A report
-  // body is a separate, on-demand read and needn't be polled.
-  useEffect(() => {
-    if (!open) return;
-    let current = true;
-    apiJson<ParentActivity>(url, { method: "POST", body: "{}" })
-      .then(data => { if (current) { setActivity(data); setFailed(false); onTitle(data.title || ""); } })
-      .catch(() => { if (current) setFailed(true); });
-    return () => { current = false; };
-  }, [url, open, rows, onTitle]);
-
-  useEffect(() => {
-    if (!reportName) return;
-    let current = true;
-    setReportText(null);
-    setReportFailed(false);
-    apiJson<{ text: string }>(url, { method: "POST", body: JSON.stringify({ reportName }) })
-      .then(data => { if (current) setReportText(data.text); })
-      .catch(() => { if (current) setReportFailed(true); });
-    return () => { current = false; };
-  }, [url, reportName]);
+  const label = report.summary
+    ? `${tr("parentSummaryReport")} · ${report.summary}`
+    : `${tr("parentSummaryReport")} · ${report.name}`;
+  const tooltip = report.summary ? `${report.name}\n${report.summary}` : report.name;
 
   return (
-    <div className="px-1 pb-1 text-[11.5px] text-[var(--lg-muted-fg)]">
-      <button type="button" aria-expanded={open} className="cursor-pointer text-[var(--lg-primary)] hover:underline"
-        onClick={() => setOpen(!open)}>{tr("parentTimelineReports")}</button>
-      {open && (
-        <div className="mt-1 space-y-1.5 border-l border-[var(--lg-border)] pl-2">
-          {activity?.reports.length === 1 && activity.reports[0].summary && <p>{activity.reports[0].summary}</p>}
-          {failed && <p role="alert">{tr("syncFailed")}</p>}
-          {!failed && !activity && <p>{tr("runLoading")}</p>}
-          {activity?.timeline.map((event, i) => (
-            <p key={i}>
-              {event.timestamp && <time dateTime={event.timestamp} title={new Date(event.timestamp).toLocaleString(lang)}
-                className="mr-1.5 tabular-nums">{new Date(event.timestamp).toLocaleTimeString(lang)}</time>}
-              {tr(event.kind)}
-            </p>
-          ))}
-          {activity?.reports.map(report => (
-            <button type="button" key={report.name} title={report.summary || report.name}
-              className="block w-full cursor-pointer break-words text-left text-[var(--lg-primary)] hover:underline"
-              onClick={() => {
-                setReportText(null);
-                setReportFailed(false);
-                setReportName(report.name);
-              }}>{tr("openParentReport", { name: report.name })}</button>
-          ))}
-          {activity && !activity.timeline.length && !activity.reports.length && <p>{tr("noParentActivity")}</p>}
+    <button
+      type="button"
+      title={tooltip}
+      aria-current={selected ? "true" : undefined}
+      onClick={onClick}
+      className={`group/report flex w-full cursor-pointer items-center gap-2 rounded-xl border px-2.5 py-1.5 text-left text-[12px] backdrop-blur-md transition-[border-color,background-color,box-shadow] ${
+        selected
+          ? "border-[var(--lg-primary)]/50 bg-[var(--lg-selection)] font-semibold text-[var(--lg-fg)] shadow-xs"
+          : "border-[var(--lg-primary)]/25 bg-[var(--lg-primary)]/[0.06] font-medium text-[var(--lg-fg)] hover:border-[var(--lg-primary)]/40 hover:bg-[var(--lg-primary)]/[0.11]"
+      }`}
+    >
+      <HugeiconsIcon icon={File02Icon} className="size-3.5 shrink-0 text-[var(--lg-primary)]" />
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <HugeiconsIcon
+        icon={ArrowUpRight01Icon}
+        className="size-3.5 shrink-0 text-[var(--lg-primary)]/75 transition-transform duration-150 group-hover/report:translate-x-0.5 group-hover/report:-translate-y-0.5"
+      />
+    </button>
+  );
+}
+
+/**
+ * Main detail pane view for reading a parent session's user-facing markdown report
+ * without cramming it into a nested sidebar dialog.
+ */
+export function ParentReportPane({
+  selection,
+  isNarrow,
+  onBackToList,
+  tr,
+}: {
+  selection: ParentReportSelection;
+  isNarrow: boolean;
+  onBackToList: () => void;
+  tr: (key: string, vars?: Record<string, unknown>) => string;
+}) {
+  const [reportText, setReportText] = useState<string | null>(null);
+  const [reportPath, setReportPath] = useState<string>("");
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setReportText(null);
+    setReportPath("");
+    setFailed(false);
+    const url = `/api/runs/${encodeURIComponent(selection.runId)}/parent-activity`;
+    apiJson<{ name: string; path?: string; text: string }>(url, {
+      method: "POST",
+      body: JSON.stringify({ reportName: selection.reportName }),
+    })
+      .then((data) => {
+        if (!cancelled) {
+          setReportText(data.text);
+          setReportPath(data.path || "");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selection.runId, selection.reportName]);
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 flex-col gap-2 border-b border-[var(--lg-border)] px-4 py-3">
+        <div className="flex items-center gap-2">
+          {isNarrow && (
+            <GlassButton
+              size="sm"
+              aria-label={tr("backToList")}
+              title={tr("backToList")}
+              className="w-8 !px-0"
+              onClick={onBackToList}
+            >
+              <HugeiconsIcon icon={ArrowLeft02Icon} />
+            </GlassButton>
+          )}
+          <span className="inline-flex shrink-0 items-center rounded-full border border-[var(--lg-primary)]/30 bg-[var(--lg-primary)]/10 px-2.5 py-0.5 text-[11px] font-medium text-[var(--lg-primary)]">
+            {tr("parentSummaryReport")}
+          </span>
+          <h1
+            className="m-0 min-w-0 flex-1 truncate text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--lg-fg)]"
+            title={selection.parentTitle || selection.reportName}
+          >
+            {selection.parentTitle || selection.reportName}
+          </h1>
+          <GlassButton
+            size="sm"
+            material="tinted"
+            disabled={!reportPath}
+            className="shrink-0 bg-[#eceef2] text-neutral-900 dark:bg-[#23272e] dark:text-neutral-100"
+            icon={<HugeiconsIcon icon={ArrowUpRight01Icon} />}
+            iconPosition="end"
+            onClick={() => {
+              if (reportPath) openFileInHost(selection.cwd, reportPath);
+            }}
+          >
+            {tr("openInEditor")}
+          </GlassButton>
         </div>
-      )}
-      <GlassDialog open={Boolean(reportName)} onOpenChange={next => { if (!next) setReportName(""); }}>
-        <GlassDialogContent className="!max-h-[86dvh] !w-[min(48rem,calc(100%-2rem))] overflow-auto">
-          <GlassDialogTitle className="break-all">{reportName}</GlassDialogTitle>
-          {reportFailed ? <p role="alert">{tr("parentReportUnavailable")}</p>
-            : reportText === null ? <p>{tr("runLoading")}</p>
-            : <MarkdownView source={reportText} copyLabel={tr("copyCode")} copiedLabel={tr("copied")} />}
-          <GlassDialogClose>{tr("closeModalAria")}</GlassDialogClose>
-        </GlassDialogContent>
-      </GlassDialog>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-[var(--lg-muted-fg)]">
+          <code className="font-mono break-all text-[11px]">{selection.reportName}</code>
+          {selection.summary && <span>· {selection.summary}</span>}
+        </div>
+      </div>
+
+      <div className="scroll-body flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3.5">
+        <div className="rounded-2xl border border-[var(--lg-border)] bg-[var(--lg-surface)] p-4">
+          {failed ? (
+            <p className="m-0 text-[12.5px] text-[var(--lg-kind-removed)]" role="alert">
+              {tr("parentReportUnavailable")}
+            </p>
+          ) : reportText === null ? (
+            <GlassLoading variant="inline" label={tr("runLoading")} />
+          ) : (
+            <MarkdownView
+              source={reportText}
+              copyLabel={tr("copyCode")}
+              copiedLabel={tr("copied")}
+            />
+          )}
+        </div>
+      </div>
     </div>
   );
 }

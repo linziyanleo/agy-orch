@@ -31,11 +31,11 @@ function CopyCodeButton({ code, copyLabel, copiedLabel }: { code: string; copyLa
   );
 }
 
-type LinkRenderer = (label: string, target: string) => ReactNode;
+export type LinkRenderer = (label: string, target: string, blockId: string) => ReactNode;
 
-function renderInline(text: string, renderLink?: LinkRenderer): ReactNode[] {
+function renderInline(text: string, renderLink?: LinkRenderer, blockId = ""): ReactNode[] {
   const parts: ReactNode[] = [];
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[([^\]]+)\]\(([^)]+)\))/g;
+  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[([^\]]*)\]\(((?:[^()\s]+|\([^()\s]*\))+)\))/g;
   let last = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
@@ -45,8 +45,8 @@ function renderInline(text: string, renderLink?: LinkRenderer): ReactNode[] {
       parts.push(<Fragment key={`t-${idx++}`}>{text.slice(last, match.index)}</Fragment>);
     }
     const token = match[0];
-    if (match[2]) {
-      parts.push(<Fragment key={idx++}>{renderLink?.(match[2], match[3]) ?? token}</Fragment>);
+    if (match[3] !== undefined) {
+      parts.push(<Fragment key={idx++}>{renderLink?.(match[2] ?? "", match[3], blockId) ?? token}</Fragment>);
     } else if (token.startsWith("`") && token.endsWith("`")) {
       parts.push(<code key={`c-${idx++}`}>{token.slice(1, -1)}</code>);
     } else if (token.startsWith("**") && token.endsWith("**")) {
@@ -67,11 +67,13 @@ export function MarkdownView({
   copyLabel,
   copiedLabel,
   renderLink,
+  renderAfterBlock,
 }: {
   source?: string | null;
   copyLabel: string;
   copiedLabel: string;
   renderLink?: LinkRenderer;
+  renderAfterBlock?: (blockId: string) => ReactNode;
 }) {
   const src = String(source || "");
   if (!src) return null;
@@ -92,11 +94,18 @@ export function MarkdownView({
     if (listItems.length === 0) return;
     const items = listItems;
     listItems = [];
+    const ulId = `ul-${keySeq++}`;
     blocks.push(
-      <ul key={`ul-${keySeq++}`}>
-        {items.map((item, i) => (
-          <li key={i}>{renderInline(item, renderLink)}</li>
-        ))}
+      <ul key={ulId}>
+        {items.map((item, i) => {
+          const itemBlockId = `${ulId}-li-${i}`;
+          return (
+            <li key={i}>
+              {renderInline(item, renderLink, itemBlockId)}
+              {renderAfterBlock?.(itemBlockId)}
+            </li>
+          );
+        })}
       </ul>,
     );
   };
@@ -133,10 +142,15 @@ export function MarkdownView({
     if (hMatch) {
       flushList();
       const lvl = hMatch[1].length;
-      const content = renderInline(hMatch[2], renderLink);
-      if (lvl === 1) blocks.push(<h1 key={`h-${keySeq++}`}>{content}</h1>);
-      else if (lvl === 2) blocks.push(<h2 key={`h-${keySeq++}`}>{content}</h2>);
-      else blocks.push(<h3 key={`h-${keySeq++}`}>{content}</h3>);
+      const blockId = `h-${keySeq++}`;
+      const content = renderInline(hMatch[2], renderLink, blockId);
+      const heading = lvl === 1 ? <h1>{content}</h1> : lvl === 2 ? <h2>{content}</h2> : <h3>{content}</h3>;
+      blocks.push(
+        <Fragment key={blockId}>
+          {heading}
+          {renderAfterBlock?.(blockId)}
+        </Fragment>,
+      );
       continue;
     }
 
@@ -147,7 +161,13 @@ export function MarkdownView({
     }
 
     flushList();
-    blocks.push(<p key={`p-${keySeq++}`}>{renderInline(line, renderLink)}</p>);
+    const blockId = `p-${keySeq++}`;
+    blocks.push(
+      <Fragment key={blockId}>
+        <p>{renderInline(line, renderLink, blockId)}</p>
+        {renderAfterBlock?.(blockId)}
+      </Fragment>,
+    );
   }
 
   flushList();

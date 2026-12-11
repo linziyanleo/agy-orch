@@ -7,6 +7,7 @@ import {
   CleanIcon,
   CommandLineIcon,
   File02Icon,
+  HistoryIcon,
   Layers01Icon,
   LinkSquare02Icon,
   Message01Icon,
@@ -21,6 +22,7 @@ import {
   StopIcon,
   Task01Icon,
 } from "@hugeicons/core-free-icons";
+import { useEffect, useRef, useState } from "react";
 import { GlassFilterDropdown } from "@/components/GlassFilterDropdown";
 import { GlassLoading } from "@/components/GlassLoading";
 import { GlassButton, GlassTabs } from "@/components/liquid-glass";
@@ -133,6 +135,19 @@ export function RunDetailPane({
   const activeTab = findingsInInspector && subtab === "findings" ? defaultRunTab(run.executionStatus) : subtab;
   const stream = useRunEvents(activeTab === "stream" ? run?.runId ?? null : null,
     run?.executionStatus === "running" ? run.liveActivity?.updatedAt : run?.executionStatus);
+  const wasRunningRef = useRef(run?.executionStatus === "running");
+  const [justFinishedNotice, setJustFinishedNotice] = useState(false);
+
+  useEffect(() => {
+    const status = run?.executionStatus;
+    if (status === "running") {
+      wasRunningRef.current = true;
+      setJustFinishedNotice(false);
+    } else if (wasRunningRef.current && status) {
+      wasRunningRef.current = false;
+      setJustFinishedNotice(true);
+    }
+  }, [run?.executionStatus]);
   if (!run && selectedRunId) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
@@ -242,6 +257,8 @@ export function RunDetailPane({
 
   const customJson =
     run.parsedOutput?.kind === "custom" ? JSON.stringify(run.parsedOutput.data, null, 2) : "";
+  const humanPrimary = Boolean((!run.goalTitle || run.goalTitle === run.taskId) && run.taskScope);
+  const displayTitle = humanPrimary ? run.taskScope! : (run.goalTitle || run.taskId);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -262,12 +279,19 @@ export function RunDetailPane({
           <HugeiconsIcon icon={Task01Icon} className="size-4 shrink-0 text-[var(--lg-primary)]" />
           <h1
             className="m-0 min-w-0 flex-1 truncate text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--lg-fg)]"
-            title={run.goalTitle || run.taskId}
+            title={displayTitle}
           >
-            {run.goalTitle || run.taskId}
+            {displayTitle}
           </h1>
+          {humanPrimary && (
+            <code className="shrink-0 rounded-md border border-[var(--lg-border)] bg-[var(--lg-muted)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--lg-muted-fg)]">
+              {run.taskId}
+            </code>
+          )}
         </div>
-        {run.taskScope && <p className="break-words text-[12px] text-[var(--lg-muted-fg)]">{run.taskScope}</p>}
+        {!humanPrimary && run.taskScope && (
+          <p className="break-words text-[12px] text-[var(--lg-muted-fg)]">{run.taskScope}</p>
+        )}
 
         <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
           <span
@@ -337,6 +361,17 @@ export function RunDetailPane({
               onClick={() => onOpenLinkedThread(run.linkedThreadId!)}
             >
               {tr("openTakenOver")}
+            </GlassButton>
+          ) : run.takeoverBlockedReason === "missing_directory" && run.backend === "codex" && run.backendSessionId ? (
+            <GlassButton
+              size="sm"
+              material="tinted"
+              className="bg-[#eceef2] text-neutral-900 dark:bg-[#23272e] dark:text-neutral-100"
+              icon={<HugeiconsIcon icon={HistoryIcon} />}
+              iconPosition="start"
+              onClick={() => onSubtabChange("history")}
+            >
+              {tr("runHistory")}
             </GlassButton>
           ) : (
             <GlassButton
@@ -474,6 +509,22 @@ export function RunDetailPane({
         {activeTab === "history" && <RunHistory key={run.runId} run={run} tr={tr} />}
         {activeTab === "stream" && (
           <div className="flex flex-col gap-2.5">
+            {justFinishedNotice && (
+              <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-500/35 bg-emerald-500/[0.08] px-3.5 py-2 text-[12px] backdrop-blur-md">
+                <span className="font-medium text-[var(--lg-fg)]">{tr("runFinishedStayOnStream")}</span>
+                <GlassButton
+                  size="sm"
+                  material="tinted"
+                  className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
+                  onClick={() => {
+                    setJustFinishedNotice(false);
+                    onSubtabChange("overview");
+                  }}
+                >
+                  {tr("viewResultNow")}
+                </GlassButton>
+              </div>
+            )}
             {stream.error && (
               <div className="flex items-center gap-2 text-[12px]" role="alert">
                 <span>{stream.error}</span>

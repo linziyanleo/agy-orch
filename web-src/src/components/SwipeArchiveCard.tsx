@@ -5,6 +5,7 @@ import {
   RotateClockwiseIcon,
 } from "@hugeicons/core-free-icons";
 import { type PointerEvent, type ReactNode, useRef, useState } from "react";
+import { useGlassFocusElevation } from "@/components/liquid-glass";
 
 export interface SwipeArchiveCardProps {
   /** Action label shown before threshold (`归档` / `Archive`, or `恢复` / `Restore`) */
@@ -19,6 +20,8 @@ export interface SwipeArchiveCardProps {
   selected?: boolean;
   /** Amber tint for Needs-Attention blocking cards */
   tone?: "default" | "amber";
+  /** Card density preset */
+  variant?: "default" | "compact";
   /** Fires immediately once the user slides left past threshold and releases */
   onSwipeAction: () => void | Promise<void>;
   /** Fires on ordinary tap/click on the card */
@@ -44,6 +47,7 @@ export function SwipeArchiveCard({
   archived = false,
   selected = false,
   tone = "default",
+  variant = "default",
   onSwipeAction,
   onClick,
   title,
@@ -51,6 +55,7 @@ export function SwipeArchiveCard({
   children,
 }: SwipeArchiveCardProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  useGlassFocusElevation(containerRef, { active: selected });
   const dragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -177,11 +182,11 @@ export function SwipeArchiveCard({
   const cardSurface =
     tone === "amber"
       ? selected
-        ? "border-amber-500/55 bg-amber-500/16 shadow-[0_2px_12px_rgba(245,158,11,0.14),inset_0_1px_0_rgba(255,255,255,0.45)]"
-        : "border-amber-500/35 bg-amber-500/[0.09] hover:border-amber-500/50 hover:bg-amber-500/[0.13] shadow-[0_1px_4px_rgba(245,158,11,0.08),inset_0_1px_0_rgba(255,255,255,0.35)]"
+        ? "border-amber-500/55 bg-amber-500/16 [--swipe-sh:245_158_11] [--swipe-rest:0.03] [--swipe-delta:0.12] [--swipe-rim:0.38]"
+        : "border-amber-500/35 bg-amber-500/[0.09] hover:border-amber-500/50 hover:bg-amber-500/[0.13] [--swipe-sh:245_158_11] [--swipe-rest:0.03] [--swipe-delta:0.12] [--swipe-rim:0.38]"
       : selected
-        ? "border-[var(--lg-primary)]/48 bg-[var(--lg-selection)] shadow-[0_2px_12px_rgba(0,122,255,0.13),inset_0_1px_0_rgba(255,255,255,0.55)] dark:shadow-[0_2px_12px_rgba(10,132,255,0.22),inset_0_0.5px_0_rgba(255,255,255,0.2)]"
-        : "border-black/[0.07] bg-white/75 shadow-[0_1px_3px_rgba(15,23,42,0.05),inset_0_1px_0_rgba(255,255,255,0.85)] hover:border-black/[0.12] hover:bg-white/90 dark:border-white/[0.09] dark:bg-white/[0.045] dark:shadow-[0_2px_8px_rgba(0,0,0,0.25),inset_0_0.5px_0_rgba(255,255,255,0.14)] dark:hover:border-white/[0.16] dark:hover:bg-white/[0.075]";
+        ? "border-[var(--lg-primary)]/48 bg-[var(--lg-selection)] [--swipe-sh:0_122_255] [--swipe-rest:0.02] [--swipe-delta:0.12] [--swipe-rim:0.55] dark:[--swipe-sh:10_132_255] dark:[--swipe-rest:0.05] dark:[--swipe-delta:0.18] dark:[--swipe-rim:0.2]"
+        : "border-black/[0.07] bg-white/75 hover:border-black/[0.12] hover:bg-white/90 [--swipe-sh:15_23_42] [--swipe-rest:0.02] [--swipe-delta:0.08] [--swipe-rim:0.85] dark:border-white/[0.09] dark:bg-white/[0.045] dark:hover:border-white/[0.16] dark:hover:bg-white/[0.075] dark:[--swipe-sh:0_0_0] dark:[--swipe-rest:0.06] dark:[--swipe-delta:0.18] dark:[--swipe-rim:0.14]";
 
   const trayBg = archived
     ? armed
@@ -191,19 +196,23 @@ export function SwipeArchiveCard({
       ? "bg-amber-500 text-white dark:bg-amber-500"
       : "bg-amber-500/82 text-white dark:bg-amber-500/78";
 
+  const compact = variant === "compact";
+  const radiusOuter = compact ? "rounded-xl" : "rounded-2xl";
+  const radiusTray = compact ? "rounded-r-xl pr-3" : "rounded-r-2xl pr-4";
+
   return (
     <div
       ref={containerRef}
       data-swipe-card=""
       data-swipe-armed={armed ? "true" : undefined}
-      className={`group/swipe relative overflow-hidden rounded-2xl transition-[opacity,max-height,margin] duration-200 ${
+      className={`group/swipe relative overflow-hidden ${radiusOuter} transition-[opacity,max-height,margin] duration-200 ${
         committing ? "pointer-events-none opacity-0" : "opacity-100"
       }`}
     >
       {/* Revealed Liquid Glass Archive / Restore Action Tray (anchored to the right 2/3 so it never peeks left) */}
       <div
         aria-hidden="true"
-        className={`pointer-events-none absolute inset-y-0 right-0 left-1/3 flex items-center justify-end rounded-r-2xl pr-4 transition-colors duration-150 ${trayBg}`}
+        className={`pointer-events-none absolute inset-y-0 right-0 left-1/3 flex items-center justify-end ${radiusTray} transition-colors duration-150 ${trayBg}`}
         style={{
           opacity: offsetX > 2 ? Math.min(1, 0.25 + progress * 0.75) : 0,
         }}
@@ -214,7 +223,7 @@ export function SwipeArchiveCard({
             transform: `scale(${armed ? 1.06 : 0.88 + progress * 0.12})`,
           }}
         >
-          <span className="grid size-7 place-items-center rounded-full bg-white/22 shadow-[inset_0_1px_1px_rgba(255,255,255,0.45)] backdrop-blur-sm">
+          <span className={`grid ${compact ? "size-6" : "size-7"} place-items-center rounded-full bg-white/22 shadow-[inset_0_1px_1px_rgba(255,255,255,0.45)] backdrop-blur-sm`}>
             <HugeiconsIcon
               icon={archived ? RotateClockwiseIcon : Archive02Icon}
               className="size-3.5"
@@ -238,8 +247,10 @@ export function SwipeArchiveCard({
               ? "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)"
               : "transform 320ms cubic-bezier(0.22, 1, 0.36, 1)",
           touchAction: "pan-y",
+          boxShadow:
+            "0 calc(1px + 2px * var(--glass-elev, 0)) calc(2px + 10px * var(--glass-elev, 0)) rgb(var(--swipe-sh, 15 23 42) / calc(var(--swipe-rest, 0.02) + var(--swipe-delta, 0.1) * var(--glass-elev, 0))), inset 0 1px 0 rgb(255 255 255 / var(--swipe-rim, 0.5))",
         }}
-        className={`relative z-10 rounded-2xl border backdrop-blur-md select-none transition-[border-color,background-color,box-shadow] ${cardSurface} ${
+        className={`relative z-10 ${radiusOuter} border backdrop-blur-md select-none transition-[border-color,background-color] ${cardSurface} ${
           offsetX > 0 ? "!bg-white dark:!bg-[#14171d]" : ""
         }`}
       >
@@ -280,7 +291,7 @@ export function SwipeArchiveCard({
               window.setTimeout(() => void onSwipeAction(), 210);
             }
           }}
-          className={`absolute top-1/2 right-2 z-20 inline-flex h-7 -translate-y-1/2 cursor-grab items-center gap-0.5 rounded-full border border-black/[0.08] bg-white/90 px-2 text-[var(--lg-muted-fg)] shadow-[0_2px_8px_rgba(15,23,42,0.10),inset_0_1px_0_rgba(255,255,255,0.95)] backdrop-blur-md transition-[opacity,transform,color,border-color,background-color] duration-200 active:cursor-grabbing dark:border-white/[0.16] dark:bg-[#1e222a]/92 dark:text-neutral-300 dark:shadow-[0_2px_10px_rgba(0,0,0,0.4),inset_0_0.5px_0_rgba(255,255,255,0.25)] ${
+          className={`absolute top-1/2 ${compact ? "right-1.5 h-6 px-1.5" : "right-2 h-7 px-2"} z-20 inline-flex -translate-y-1/2 cursor-grab items-center gap-0.5 rounded-full border border-black/[0.08] bg-white/90 text-[var(--lg-muted-fg)] shadow-[0_2px_8px_rgba(15,23,42,0.10),inset_0_1px_0_rgba(255,255,255,0.95)] backdrop-blur-md transition-[opacity,transform,color,border-color,background-color] duration-200 active:cursor-grabbing dark:border-white/[0.16] dark:bg-[#1e222a]/92 dark:text-neutral-300 dark:shadow-[0_2px_10px_rgba(0,0,0,0.4),inset_0_0.5px_0_rgba(255,255,255,0.25)] ${
             archived
               ? "hover:border-emerald-500/60 hover:bg-emerald-500 hover:text-white dark:hover:border-emerald-400/70 dark:hover:bg-emerald-500 dark:hover:text-white"
               : "hover:border-amber-500 hover:bg-amber-500 hover:text-white dark:hover:border-amber-400 dark:hover:bg-amber-400 dark:hover:text-neutral-950"

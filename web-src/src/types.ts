@@ -165,6 +165,7 @@ export interface SummaryData {
   runningCodexTurnsCount: number;
   unresolvedBlockingFindingsCount: number;
   staleReviewsCount: number;
+  runsStateCursor?: string;
   cursor: string;
   bootId?: string;
   assetVersion?: string;
@@ -288,6 +289,15 @@ export interface ParentActivity {
   timeline: Array<{ kind: "watcherWaiting" | "watcherReported"; timestamp: string | null }>;
 }
 
+export interface ParentReportSelection {
+  runId: string;
+  conversationId: string;
+  parentTitle: string;
+  reportName: string;
+  summary: string;
+  cwd: string;
+}
+
 export interface RunDetail extends RunSummary {
   resultSources?: { record: string; lastMessage: string | null; events: string };
   events?: {
@@ -301,7 +311,7 @@ export interface RunDetail extends RunSummary {
   changedFiles?: RunChangedFile[];
   parsedOutput?: {
     kind: "review" | "delegate" | "dispatch" | "custom";
-    sources?: { commit: string; links: { target: string; path: string; line: number }[] };
+    sources?: { commit: string; links: { target: string; path: string; line: number; endLine?: number }[] };
     summary?: string;
     text?: string;
     data?: unknown;
