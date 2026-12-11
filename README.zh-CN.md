@@ -14,11 +14,11 @@
   <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D24.0.0-brightgreen.svg" alt="Node 24+" /></a>
 </p>
 
-在 Antigravity 里按需调用任意本机 CLI Agent 审方案、查 Bug、改局部代码，并提供原生的 **Orch 控制台**（Liquid Glass 液态玻璃主题）Sidecar 面板与 **系统设置 → 模型配置** 热更新面板（默认接入 Codex）。
+在 Antigravity 里按需调用任意本机 CLI / **ACP v1** Agent 审方案、查 Bug、改局部代码，并提供原生的 **Orch 控制台**（Liquid Glass 液态玻璃主题）Sidecar 面板与 **系统设置 → 模型配置** 热更新面板（默认接入 Codex）。
 
 Antigravity 擅长界面、需求梳理和与你对齐方向，引入一个干净上下文的外部 Agent 更擅长抓并发竞态、鉴权漏洞和复杂逻辑缺陷。`agy-orch` 既是 Antigravity Skill，也是原生 Sidecar UI 插件：
-- 原生「Orch 控制台」可以在对话右侧或侧边栏打开，采用 Liquid Glass 液态玻璃界面，标题栏支持独立的 `中 / En` 语言切换与浅色/深色主题。集中显示 Skill 任务、审阅意见和待审批的 Codex 请求；打开任务即可查看执行动态和改动 Diff，有可恢复会话的 Codex 任务可以接管续聊。
-- **系统设置 → 模型配置内嵌卡片**：支持在 Antigravity「系统设置 → 模型配置」及控制台设置页直接配置 `reviewer` / `implementer` / `dispatcher` 及自定义角色（模型路由、提示词与输出 Schema），并一键**检查更新与零重启热更新**（无需关闭客户端）。
+- 原生「Orch 控制台」可以在对话右侧或侧边栏打开，采用 Liquid Glass 液态玻璃界面，标题栏右侧支持独立的 `中 / En` 语言切换与深浅色主题，支持 **任务 ↔ 对话** 左右滑动切换。集中展示多 Agent Skill 任务、审阅意见和待审批请求，支持 Gmail 风格左滑归档、已归档筛选与一键清理过期评审；支持通过右下角 **`+`** 菜单传入图片/文件附件并按需为 Codex 开启 **Computer Use**，也可直接接管续聊。
+- **独立设置弹窗与零重启热更新**：在「Orch 控制台 → 设置」弹窗或宿主「系统设置 → 模型配置」中，通过液态玻璃角色卡片管理 `reviewer` / `implementer` / `dispatcher` 及自定义角色（Emoji 图标、Agent/模型/推理强度、提示词与不限制轮次），可视化新增/编辑自定义 CLI 与 **ACP v1** Agent 配置（`~/.config/agy-orch/backends/<id>.json`），并一键完成**检查更新、零重启热更新与热重载**（无需关闭客户端）。
 
 <p align="center">
   <img src="assets/architecture.zh-CN.png" alt="agy-orch 多代理协同架构图" width="840" />
@@ -36,26 +36,39 @@ Antigravity 擅长界面、需求梳理和与你对齐方向，引入一个干�
 
 ## Orch 控制台怎么用
 
-「需要处理」把未解阻塞和待审批请求放在最前面。点一条就能进入对应的审阅或对话。标题栏可直接独立切换 `中 / En` 语言（不跟随宿主主题设置）；查历史任务时，按 `/` 搜索任务名或运行编号，也可以按范围和指令筛选。
+「需要处理」把未解阻塞和待审批请求放在最前面。点一条就能进入对应的审阅或对话。标题栏右侧可独立切换 `中 / En` 语言（不跟随宿主主题设置），点击顶部标签可在 **任务** 与 **对话** 之间左右滑动切换；按 `/` 搜索任务名或运行编号，支持按工作区范围、**活跃 / 已归档**、指令类型与 **全部 Agent** 筛选，支持卡片左滑快速归档、一键清理已过期评审，以及通过右下角悬浮 **`+`** 按钮新建带附件与 Codex **Computer Use** 开关的编排任务。
 
-![宽屏 Orch 控制台（Liquid Glass 液态玻璃主题），左侧为任务队列，中间为执行动态，右侧为审阅意见、证据和裁决选项](assets/screenshots/workbench-review.png)
+![宽屏 Orch 控制台（Liquid Glass 液态玻璃主题），左侧为多 Agent 任务队列与筛选，中间为执行动态，右侧为审阅意见与裁决面板，右下角为悬浮新建任务按钮](assets/screenshots/workbench-review.png)
 
-上图为正式插件使用测试数据的画面。在窄侧栏里点开任务会进入详情页。面板宽度达到 900 像素时，列表和详情并排。达到 1240 像素时，审阅意见在右侧独立显示。可以筛选「未解阻塞」或「原始阻塞」，打开证据文件，再逐条保存裁决。每条意见都有自己的裁决记录。
+上图为正式插件使用演示数据的画面。在窄侧栏里点开任务会进入详情页。面板宽度达到 900 像素时，列表和详情并排。达到 1240 像素时，审阅意见在右侧独立显示。可以筛选「未解阻塞」或「原始阻塞」，打开证据文件，再逐条保存裁决。每条意见都有自己的裁决记录。
 
-新建 Codex 对话会读取本机 app-server 的默认配置。运行中可以插话补充要求，也可以中止当前轮次。在面板内切换对话，各自的输入草稿会保留。把任务摘要或回复发回主对话前，可以勾选要分享的段落、编辑内容，并预览最终发送的文本。
+### 多 Agent ACP 对话、附件传入与 Computer Use
 
-### 选择模型和运行参数
+**对话**页统一接入 **ACP v1** 协议，支持 **Codex**（原生 `app-server` 或 `codex-acp` 自由切换）、**Antigravity CLI**（`agy acp`）、**Qoder CLI**（`qodercli --acp`）、**OpenCode**（`opencode acp`）、**Claude Code**（`claude-agent-acp`）以及任意自定义 ACP Agent，实时获取各 Agent 的模型目录与推理强度列表，并在新建会话时严格保留指定的推理强度。运行中可以插话补充要求或中止当前轮次；点击输入框右下角 **`+`** 按钮（或直接拖拽/粘贴）即可附加图片、文件或本地文件路径，Codex 会话还可额外开启 **Computer Use** 桌面操作能力。无思考内容的「思考中」卡片自动禁止展开，有思考明细的卡片则可自由折叠查看。
 
-在 Codex 对话或「新建会话」里，点击显示模型名和推理强度的按钮。弹窗可以按名称或 ID 搜索本机 Codex 目录，点击星标收藏模型。用方向键和 Enter 选中模型后，可以直接点选推理强度、服务档位、沙箱和审批策略。
+![Orch 控制台多 Agent 对话页，展示低推理强度与 Computer Use 标记、已附加文件、不可展开空思考与可展开思考明细，以及右下角 + 附件与 Computer Use 菜单](assets/screenshots/chat-acp-attachments.png)
 
-- 新建会话时，点「应用」返回创建窗口，确认目录和工作树后再创建。
-- 在已有对话里，「应用」会为当前对话的下一轮保存选择。Esc 或「取消」放弃这次编辑。
-- 在工作台的角色设置或宿主「系统设置 → 模型配置」里，可以用图标切换后端，选择跟随默认值或输入自定义模型 ID。点「应用到角色」后，还可以继续编辑提示词和运行参数，最后点「保存」写入角色配置。
+### 选择 Agent、模型与运行参数
 
-<a href="assets/screenshots/model-picker-chat.png"><img src="assets/screenshots/model-picker-chat.png" alt="正式插件的深色对话模型弹窗，展示已选模型、推理强度、沙箱和审批策略" width="48%" /></a>
-<a href="assets/screenshots/model-picker-role.png"><img src="assets/screenshots/model-picker-role.png" alt="正式插件的浅色角色模型弹窗，展示后端图标、跟随默认和自定义模型入口" width="48%" /></a>
+在 **对话** 或「新建交互会话」里，点击显示模型名和推理强度的按钮，可按名称或 ID 搜索本机实时发现的目录、按 Agent 切换（支持 **ACP** 徽标提示）或点击星标收藏，直接点选中文推理强度、服务档位、沙箱与审批策略，也可点右上角 **`+ 配置其他 Agent`** 快捷进入 Agent 配置页。
 
-上图截自使用测试目录的正式插件。后端标志随插件打包，来自 [LobeHub Icons](https://icons.lobehub.com/)。也可以下载[交互样稿](docs/design/model-config-picker.html)，在浏览器里用示例模型体验选择流程。
+- 新建会话时，可选择目标 Agent、Codex 接入协议（原生 App Server / ACP）、模型、推理强度、目录和独立 Git Worktree 隔离后再创建。
+- 在已有对话里，「应用」会为当前对话的下一轮保存配置。Esc 或「取消」放弃这次编辑。
+- 在设置弹窗的「角色配置」或宿主「系统设置 → 模型配置」里，可切换 `codex`、`agy`、`qodercli`、`opencode`、`claude-code`、`pi` 及自定义 Agent 目录，选择跟随默认或输入自定义模型 ID。
+
+<a href="assets/screenshots/model-picker-chat.png"><img src="assets/screenshots/model-picker-chat.png" alt="深色模式对话模型弹窗，展示 ACP 标识、中文推理强度、沙箱模式与审批策略" width="48%" /></a>
+<a href="assets/screenshots/model-picker-role.png"><img src="assets/screenshots/model-picker-role.png" alt="浅色模式角色模型弹窗，展示多 Agent ACP 标识、品牌图标、跟随默认与自定义模型入口" width="48%" /></a>
+
+### 独立设置弹窗：液态玻璃角色卡片、Agent 管理与热更新
+
+点击标题栏右侧设置图标即可打开独立液态玻璃弹窗 **设置与热更新**：
+- **角色配置**：每个角色以 Liquid Glass 卡片展示名称、Emoji 图标、Agent、模型、推理强度与最大轮次（最大轮次留空即为「不限制」），点击「编辑」展开完整提示词与参数表单，点击「+ 新增角色」创建自定义角色。
+- **Agent 配置**：一览本机自动发现的 CLI 与 **ACP 就绪**状态，支持一键套用模板（**ACP 协议** / **Claude Code** / **Codex** / **通用 CLI**）新增或编辑自定义 Agent（保存至 `~/.config/agy-orch/backends/<id>.json`）。
+- **更新与环境**：合并「热更新与重载」与「更新与重启」为统一卡片，提供圆形下载图标 Hover 展开「立即热更新」、检查更新、热重载与运行环境诊断。
+
+![独立液态玻璃设置弹窗，展示 2×2 角色配置卡片（Emoji 图标、Agent 标识、模型与推理强度、最大轮次/不限制）与新增角色按钮](assets/screenshots/settings-roles.png)
+
+上图截自使用演示数据的正式插件。后端图标随插件本地打包，来自 [LobeHub Icons](https://icons.lobehub.com/)。也可以打开[独立交互样稿](docs/design/model-config-picker.html)体验选择流程。
 
 ## 为什么比直接写脚本调外部 Agent 好用
 
@@ -217,7 +230,7 @@ node "$SKILL_DIR/scripts/agy-orch.mjs" result --run-id "$RUN_ID" --full
 
 命令行参数优先于环境变量，其次依次取项目 `.agy-orch/config.json`、用户 `~/.config/agy-orch/config.json`、Skill 角色默认值、后端默认值。切换后端时清除从原后端继承的模型和推理强度。提示词跟随角色，透传命令 `dispatch` 始终发送调用方原文。
 
-默认后端为 `codex`，已完成完整端到端实测。仓库里也附带了 `claude-code`、`qodercli`、`pi`、`agy` 的实验性 JSON Profile（`skills/agy-orch/backends/`），可以用 `--backend` 或角色配置随时切换，也可以直接在 `~/.config/agy-orch/backends/<name>.json` 接入任意本机 CLI Agent。
+默认后端为 `codex`，同时支持原生 `app-server` 与 `codex-acp` 协议、图片附件以及 `--enable computer_use`。仓库内置了 `agy`（`agy acp`）、`qodercli`（`qodercli --acp`）、`opencode`（`opencode acp`）、`claude-code`（`claude-agent-acp`）与 `pi` 的 JSON Profile（`skills/agy-orch/backends/`），均已接入统一 **ACP v1** 模型/推理强度探测与交互会话；你也可以在「Orch 控制台 → 设置 → Agent 配置」中可视化新增，或直接将配置写入 `~/.config/agy-orch/backends/<name>.json`。
 
 更多参考：
 - 交接包与输出 Schema：[handoff-and-schemas.md](skills/agy-orch/references/handoff-and-schemas.md)

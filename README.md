@@ -12,11 +12,11 @@
   <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D24.0.0-brightgreen.svg" alt="Node 24+" /></a>
 </p>
 
-Call any CLI agent you need from Antigravity to review plans, catch subtle bugs, and run bounded fixes, with a native **Orch Console (`Orch 控制台`)** Liquid Glass Sidecar UI and an Antigravity **Settings → Models** configuration & zero-restart hot-update card. Uses Codex by default.
+Call any CLI agent you need from Antigravity to review plans, catch subtle bugs, and run bounded fixes, with a native **Orch Console (`Orch 控制台`)** Liquid Glass Sidecar UI, universal **ACP v1** multi-agent integration, and an Antigravity **Settings → Models** configuration & zero-restart hot-update card. Uses Codex by default.
 
 Antigravity handles UI, product framing, and user decisions well, while bringing in a second agent with a fresh context helps catch state races, permission bugs, and tricky backend logic. `agy-orch` ships as both an Antigravity Skill and a native Sidecar UI Plugin:
-- The native **Orch Console** opens beside an Antigravity conversation or in the sidebar with a Liquid Glass interface, independent header `中 / En` language switching, and light/dark theme support. It shows Skill runs, review findings and pending Codex approvals. Open a task to inspect its events and diff, or continue an eligible Codex session with **Takeover**.
-- **Antigravity Settings → Models card & Zero-Restart Hot-Update**: Configure `reviewer` / `implementer` / `dispatcher` and custom roles (models, prompts, output schemas) and run **Check Update / Hot Update** directly from Antigravity's Settings → Models view or the console's Settings tab without restarting the host app.
+- The native **Orch Console** opens beside an Antigravity conversation or in the sidebar with a Liquid Glass interface, right-aligned independent `中 / En` language switching, true light/dark themes, and a smooth sliding **Tasks ↔ Chat** workspace. It tracks multi-agent Skill runs, review findings, and pending approvals, supports Gmail-style swipe-to-archive & one-click stale review cleanup, lets you start new tasks or multi-agent **ACP v1** interactive conversations with file/image attachments and Codex **Computer Use**, and lets you continue eligible sessions with **Takeover**.
+- **Standalone Settings Dialog & Zero-Restart Hot-Update**: Manage `reviewer` / `implementer` / `dispatcher` and custom roles via Liquid Glass role cards (emoji icons, agent/model/effort routing, prompts, output schemas, unlimited rounds), add or configure custom CLI / **ACP v1** agents (`~/.config/agy-orch/backends/<id>.json`), and run **Check Update / Hot Update / Hot Reload** directly from **Orch Console → Settings** or Antigravity's **Settings → Models** view without restarting the host app.
 
 <p align="center">
   <img src="assets/architecture.png" alt="agy-orch multi-agent architecture" width="840" />
@@ -34,26 +34,39 @@ Copy and send this prompt to your AI Agent (Antigravity / Claude Code / Codex / 
 
 ## Inside the Orch Console
 
-**Needs attention** brings unresolved findings and pending approvals to the top. Select an item to open the review or the conversation that needs a decision. Switch UI language directly from the header `中 / En` control (independent of host theme settings), press `/` to search recent runs by title or ID, or narrow the list by scope and command.
+**Needs attention** brings unresolved findings and pending approvals to the top. Select an item to open the review or the conversation that needs a decision. Switch UI language directly from the right-aligned header `中 / En` control (independent of host theme settings), slide smoothly between **Tasks** and **Chat**, press `/` to search recent runs by title or ID, filter by workspace scope, **Active / Archived** state, command, or **Agent**, swipe task cards left to archive, clear expired reviews in one click, or click the floating bottom-right **`+`** button to launch a new task with attachments and optional Codex **Computer Use**.
 
-![Wide Orch Console with Liquid Glass UI showing a task queue on the left, execution events in the center and a review finding with evidence and disposition controls on the right](assets/screenshots/workbench-review.png)
+![Wide Orch Console with Liquid Glass UI showing multi-agent tasks on the left, execution events in the center, review finding disposition controls on the right, and the floating + New Task button](assets/screenshots/workbench-review.png)
 
-The screenshot shows the plugin with test data. In a narrow pane, a task opens on its own. At 900 px the list stays beside the detail view. At 1240 px review findings get a separate column. Filter by unresolved or originally blocking findings, open the cited file, and save one decision at a time. Each finding keeps its own disposition history.
+The screenshot shows the plugin with demo data. In a narrow pane, a task opens on its own. At 900 px the list stays beside the detail view. At 1240 px review findings get a separate column. Filter by unresolved or originally blocking findings, open the cited file, and save one decision at a time. Each finding keeps its own disposition history.
 
-New Codex conversations use defaults from the local app-server. Use Steer to add instructions while a turn is running, or interrupt the turn. Each conversation keeps its own message draft while the panel is open. Before sending a run summary or reply back to the host conversation, select the sections to share, edit the text and preview the message.
+### Multi-Agent ACP Chat, Attachments & Computer Use
 
-### Choosing a model and runtime settings
+The **Chat (`对话`)** workspace connects to **Codex** (native `app-server` or `codex-acp`), **Antigravity CLI** (`agy acp`), **Qoder CLI** (`qodercli --acp`), **OpenCode** (`opencode acp`), **Claude Code** (`claude-agent-acp`), and custom **ACP v1** agents—discovering live models and reasoning effort levels per agent and preserving your selected effort from the very first turn. Use **Steer** to add instructions while a turn is running, interrupt a turn, or click the composer's bottom-right **`+`** button (or drag-and-drop / paste) to attach images, files, or local file paths, and toggle **Computer Use** for Codex sessions. Empty reasoning blocks stay compact and non-expandable, while populated reasoning blocks expand smoothly on click.
 
-In Codex Chat or New Conversation, click the button showing the model and reasoning effort. Search the local Codex catalog by name or ID, or star a model to find it again. Use the arrow keys and Enter to select a model, then choose its reasoning effort, service tier, sandbox and approval policy.
+![Multi-Agent Orch Console Chat showing Codex low reasoning effort, Computer Use badge, attached file chip, collapsible vs empty reasoning blocks, and the open + attachment and Computer Use menu](assets/screenshots/chat-acp-attachments.png)
 
-- For a new conversation, select Apply to return to setup. Check the directory and worktree option before creating the conversation.
-- In an existing conversation, Apply sets the configuration for its next turn. Escape or Cancel discards the edit.
-- In workbench role settings or the host’s Settings → Models card, use the backend icons to switch catalogs, inherit a default or enter a custom model ID. Apply to role updates the draft. Select Save when the role’s model, prompt and runtime settings are ready.
+### Choosing a model, agent, and runtime settings
 
-<a href="assets/screenshots/model-picker-chat.png"><img src="assets/screenshots/model-picker-chat.png" alt="Dark chat model dialog showing reasoning effort, sandbox and approval options in the plugin" width="48%" /></a>
-<a href="assets/screenshots/model-picker-role.png"><img src="assets/screenshots/model-picker-role.png" alt="Light role model dialog showing backend icons, inherited defaults and a custom model ID in the plugin" width="48%" /></a>
+In **Chat** or **New Conversation**, click the pill showing the active model and reasoning effort. Search the live catalog by name or ID, filter by Agent (with **`ACP`** badges for ACP-ready backends), or star favorites. Choose localized reasoning efforts, service tier, sandbox, and approval policy—or jump straight to **`+ Configure other Agents`** to add a new CLI / ACP agent.
 
-The screenshots show the plugin with a test catalog. The backend logos are bundled locally from [LobeHub Icons](https://icons.lobehub.com/). To try the interaction with example models, download and open the [standalone HTML sample](docs/design/model-config-picker.html).
+- For a new conversation, select the Agent, protocol (Codex `app-server` / `ACP`), model, effort, workspace directory, and optional Git worktree isolation before creating the session.
+- In an existing conversation, **Apply** updates the configuration for the next turn; **Escape** or **Cancel** discards edits.
+- In **Settings → Roles** or the host's **Settings → Models** card, switch between discovered backend catalogs (`codex`, `agy`, `qodercli`, `opencode`, `claude-code`, `pi`, and custom agents), inherit defaults, or enter a custom model ID.
+
+<a href="assets/screenshots/model-picker-chat.png"><img src="assets/screenshots/model-picker-chat.png" alt="Dark chat model dialog showing ACP badge, localized reasoning efforts, sandbox and approval policy controls" width="48%" /></a>
+<a href="assets/screenshots/model-picker-role.png"><img src="assets/screenshots/model-picker-role.png" alt="Light role model dialog showing multi-agent ACP badges, bundled brand icons, inherited defaults and custom model input" width="48%" /></a>
+
+### Settings modal: Liquid Glass role cards, Agent CLI management & Hot Update
+
+Click the header settings icon to open the standalone Liquid Glass **Settings & Hot Update** dialog:
+- **Roles**: Displays each role as a Liquid Glass card with its emoji icon, Agent, model, reasoning effort, and max rounds (leave max rounds blank for unlimited). Click **Edit** to customize prompts, output schemas, or model routing, or **+ Add Role** to create custom roles.
+- **Agents**: Inspect all auto-discovered CLI & **ACP v1** backends, or create/edit custom profiles saved to `~/.config/agy-orch/backends/<id>.json` with quick-fill templates (**ACP**, **Claude Code**, **Codex**, **Plain CLI**).
+- **Updates & Environment**: Unified zero-restart hot update (hover-expanding circular download button), **Check Update**, **Hot Reload**, Git commit status, and runtime diagnostics.
+
+![Standalone Liquid Glass Settings modal displaying a 2x2 grid of role cards with emoji icons, agent logos, model and effort badges, max rounds, and the + Add Role button](assets/screenshots/settings-roles.png)
+
+The screenshots show the plugin with demo data. Backend logos are bundled locally from [LobeHub Icons](https://icons.lobehub.com/). To try the standalone model picker mockup, open [docs/design/model-config-picker.html](docs/design/model-config-picker.html).
 
 ## Why agy-orch works better than a shell wrapper
 
@@ -215,7 +228,7 @@ Edit [config/model.json](skills/agy-orch/config/model.json) to choose each role'
 
 CLI flags override environment variables, project `.agy-orch/config.json`, user `~/.config/agy-orch/config.json`, skill role defaults and backend defaults, in that order. Switching backends drops model and effort inherited from the former backend. The prompt follows the selected role. Passthrough `dispatch` sends the caller's text verbatim.
 
-`codex` is the default backend and has full end-to-end test coverage. Bundled experimental JSON profiles for `claude-code`, `qodercli`, `pi`, and `agy` live in `skills/agy-orch/backends/`, and you can wire up any other agent CLI by dropping a profile into `~/.config/agy-orch/backends/<name>.json` (or selecting it per run with `--backend` or per role in `config.json`).
+`codex` is the default backend and supports both native `app-server` and `codex-acp`, plus image attachments and `--enable computer_use`. Bundled JSON profiles for `agy` (`agy acp`), `qodercli` (`qodercli --acp`), `opencode` (`opencode acp`), `claude-code` (`claude-agent-acp`), and `pi` live in `skills/agy-orch/backends/` with universal **ACP v1** model/effort discovery and interactive session support. You can also wire up any custom CLI or ACP agent from **Orch Console → Settings → Agents** or by dropping a profile into `~/.config/agy-orch/backends/<name>.json`.
 
 More details:
 - Packet format and schemas: [handoff-and-schemas.md](skills/agy-orch/references/handoff-and-schemas.md)
