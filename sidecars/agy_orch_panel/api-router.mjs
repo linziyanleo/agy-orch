@@ -8,7 +8,13 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { inspectGitUpdateStatus, pullUpdate } from "../../scripts/install.mjs";
+import {
+  applyReleaseHotUpdate,
+  inspectGitUpdateStatus,
+  inspectReleaseUpdateStatus,
+  pullUpdate,
+  shouldUseReleaseUpdate,
+} from "../../scripts/install.mjs";
 import { discoverBackends, getBackend } from "../../skills/agy-orch/scripts/runtime/config.ts";
 import { ensureDir, getStateDir, getUserConfigPath } from "../../skills/agy-orch/scripts/runtime/paths.ts";
 import { runExecutionCommand } from "../../skills/agy-orch/scripts/runtime/runner.ts";
@@ -280,6 +286,7 @@ export function createApiHandler({
 }) {
   let updateInProgress = false;
   let retiring = false;
+  let cachedReleaseStatus = null;
 
   const hasAnyActiveWork = () => Boolean(codexSupervisor.hasActiveWork || acpSupervisor?.hasActiveWork);
   const hostProject = (conversationId) =>
@@ -427,7 +434,7 @@ export function createApiHandler({
           nodeVersion: process.version,
           pluginRoot,
           stateDir: getStateDir(),
-          hasActiveWork: hasAnyActiveWork(),
+          hasActiveWork: hasAnyActiveWork() || updateInProgress,
           codexAppServer: codexSupervisor.getCapabilities(),
         });
         return true;
@@ -435,7 +442,38 @@ export function createApiHandler({
 
       if (pathname === "/api/system/update-status" && method === "GET") {
         const fetchRemote = url.searchParams.get("fetch") === "1" || url.searchParams.get("fetch") === "true";
-        const git = await inspectGitUpdateStatus(pluginRoot, { fetchRemote });
+        let release = await inspectReleaseUpdateStatus(pluginRoot, { fetchRemote });
+        if (fetchRemote) {
+          if (release.source === "latest-json" || release.source === "github-api") {
+            cachedReleaseStatus = release;
+          } else {
+            cachedReleaseStatus = null;
+          }
+        } else if (
+          cachedReleaseStatus &&
+          cachedReleaseStatus.currentVersion === release.currentVersion &&
+          (cachedReleaseStatus.source === "latest-json" || cachedReleaseStatus.source === "github-api")
+        ) {
+          release = cachedReleaseStatus;
+        }
+
+        const releaseActive = release.source === "latest-json" || release.source === "github-api";
+        const shouldFetchGit =
+          fetchRemote &&
+          !releaseActive &&
+          (release.source === "skipped" || (release.source === "none" && !release.fetchError));
+        const gitRaw = await inspectGitUpdateStatus(pluginRoot, { fetchRemote: shouldFetchGit });
+        const git = releaseActive
+          ? {
+              ...gitRaw,
+              updateMode: "release",
+              hasRemoteUpdate: Boolean(release.hasRemoteUpdate),
+              releaseTag: release.tag,
+              releaseVersion: release.latestVersion,
+            }
+          : gitRaw;
+        const hasRemoteUpdate = releaseActive ? Boolean(release.hasRemoteUpdate) : Boolean(git.hasRemoteUpdate);
+
         sendJson(res, 200, {
           uiLang: resolveHostUiLang(),
           sidecarVersion,
@@ -444,8 +482,11 @@ export function createApiHandler({
           pid: process.pid,
           assetVersion: getAssetVersion(),
           stateDir: getStateDir(),
-          hasActiveWork: hasAnyActiveWork(),
+          hasActiveWork: hasAnyActiveWork() || updateInProgress,
           canHotReload: typeof requestHotReload === "function",
+          hasRemoteUpdate,
+          updateMode: releaseActive ? "release" : git.updateMode,
+          release,
           git,
         });
         return true;
@@ -483,28 +524,73 @@ export function createApiHandler({
       if (pathname === "/api/system/hot-update" && method === "POST") {
         const body = await readJsonBody(req);
         const force = !fromSettings && body?.force === true;
+        const mode = typeof body?.mode === "string" ? body.mode.trim().toLowerCase() : "auto";
         if (updateInProgress || retiring || (hasAnyActiveWork() && !force)) {
           sendJson(res, 409, { error: "请等待当前操作结束后再热更新。", code: "ACTIVE_WORK_IN_PROGRESS" });
           return true;
         }
         updateInProgress = true;
         try {
-          const result = await pullUpdate(pluginRoot, { canPull: () => force || !hasAnyActiveWork() });
+          const canPull = () => force || !hasAnyActiveWork();
+          const hasExplicitReleaseEnv = Boolean(
+            process.env.AGY_ORCH_UPDATE_MANIFEST_URL?.trim() || process.env.AGY_ORCH_LOOPBACK_UPDATE_ORIGIN?.trim(),
+          );
+          const preferRelease =
+            mode === "release" || (mode !== "git" && (await shouldUseReleaseUpdate(pluginRoot)));
+          let result;
+          if (preferRelease) {
+            try {
+              result = await applyReleaseHotUpdate(pluginRoot, { canPull, force });
+            } catch (err) {
+              if (err.code === "NO_RELEASE_FOUND" && mode === "auto" && !hasExplicitReleaseEnv) {
+                result = await pullUpdate(pluginRoot, { canPull, force });
+              } else {
+                throw err;
+              }
+            }
+          } else {
+            result = await pullUpdate(pluginRoot, { canPull, force });
+          }
+          cachedReleaseStatus = null;
           const restarting = Boolean(requestHotReload && (force || !hasAnyActiveWork()));
+          const latestPluginJson = readJsonQuiet(path.join(pluginRoot, "plugin.json"));
+          const newVersion = result.newVersion || latestPluginJson?.version || sidecarVersion;
           sendJson(res, 200, {
             ok: true,
+            mode: result.mode || result.after?.updateMode || "git",
+            updated: result.updated ?? result.pulled,
             pulled: result.pulled,
+            previousVersion: result.previousVersion || sidecarVersion,
+            newVersion,
+            tag: result.tag || null,
+            releaseUrl: result.releaseUrl || null,
+            sha256: result.sha256 || null,
             pullOutput: result.pullOutput,
             restarting,
             reloadDeferred: Boolean(requestHotReload && !restarting),
             previousBootId: bootId,
-            git: result.after,
+            release: result.release || null,
+            git: result.git || result.after,
             syncedSkills: result.syncedSkills || [],
           });
           if (restarting) scheduleReload(force);
         } catch (err) {
-          const status = { NOT_GIT_REPO: 400, NO_UPSTREAM: 400, DIRTY_WORKTREE: 409,
-            ACTIVE_WORK_IN_PROGRESS: 409, PULL_FAILED: 502 }[err.code];
+          const status = {
+            NOT_GIT_REPO: 400,
+            NO_UPSTREAM: 400,
+            INVALID_PLUGIN: 400,
+            UNTRUSTED_UPDATE_URL: 400,
+            NO_RELEASE_FOUND: 404,
+            DIRTY_WORKTREE: 409,
+            ACTIVE_WORK_IN_PROGRESS: 409,
+            CHECKSUM_MISMATCH: 422,
+            INCOMPATIBLE_RUNTIME: 422,
+            INVALID_RELEASE_MANIFEST: 502,
+            INVALID_RELEASE_ARCHIVE: 502,
+            RELEASE_FETCH_FAILED: 502,
+            RELEASE_APPLY_FAILED: 500,
+            PULL_FAILED: 502,
+          }[err.code];
           if (!status) throw err;
           sendJson(res, status, { error: err.message, code: err.code });
         } finally {

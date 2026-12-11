@@ -1,5 +1,6 @@
 node_modules/
 dist/
 .agy-orch/tmp/
+.agy-orch-release.json
 *.log
 .DS_Store

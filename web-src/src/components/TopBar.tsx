@@ -34,6 +34,8 @@ export interface TopBarProps {
   lastSync: string;
   isWideHeader: boolean;
   hasRemoteUpdate?: boolean;
+  latestVersionLabel?: string;
+  updateCompatible?: boolean;
   remoteCommitShort?: string;
   hotUpdating?: boolean;
   onHotUpdate?: () => void | Promise<void>;
@@ -56,6 +58,8 @@ export function TopBar({
   lastSync,
   isWideHeader,
   hasRemoteUpdate = false,
+  latestVersionLabel = "",
+  updateCompatible = true,
   remoteCommitShort = "",
   hotUpdating = false,
   onHotUpdate,
@@ -112,9 +116,13 @@ export function TopBar({
   const settingsActive = settingsOpen;
   const themeLabel = theme === "dark" ? tr("themeLight") : tr("themeDark");
   const showHotUpdate = Boolean((hasRemoteUpdate || hotUpdating) && onHotUpdate);
-  const hotUpdateTooltip = remoteCommitShort
-    ? `${tr("topHotUpdateTooltip")} (${remoteCommitShort})`
-    : tr("topHotUpdateTooltip");
+  const hotUpdateTooltip = latestVersionLabel
+    ? updateCompatible
+      ? tr("topHotUpdateVersionTooltip", { version: latestVersionLabel })
+      : tr("topHotUpdateIncompatTooltip", { version: latestVersionLabel })
+    : remoteCommitShort
+      ? `${tr("topHotUpdateTooltip")} (${remoteCommitShort})`
+      : tr("topHotUpdateTooltip");
 
   const syncHeaderGlass = (el: HTMLElement | null) => {
     const header = el?.closest("header");
@@ -123,6 +131,17 @@ export function TopBar({
 
   const renderHotUpdateButton = (size: "sm" | "md") => {
     if (!showHotUpdate || !onHotUpdate) return null;
+    const revealText = hotUpdating
+      ? tr("hotUpdatingShort")
+      : latestVersionLabel
+        ? size === "md"
+          ? tr("topHotUpdateVersionReveal", { version: latestVersionLabel })
+          : latestVersionLabel
+        : tr("topHotUpdateReveal");
+    const keepOpen = hotUpdating || Boolean(latestVersionLabel);
+    const toneClass = !updateCompatible && !hotUpdating
+      ? "bg-amber-600 text-white dark:bg-amber-500 dark:text-neutral-950"
+      : "bg-[#007AFF] text-white dark:bg-[#0A84FF]";
     return (
       <GlassButtonGroup
         aria-label={tr("hotUpdateTitle")}
@@ -130,13 +149,13 @@ export function TopBar({
         material="tinted"
         disabled={hotUpdating}
         data-testid="topbar-hot-update"
-        className={`${size === "sm" ? "h-8 !p-0.5" : "h-10 !p-1"} shrink-0 bg-[#007AFF] text-white dark:bg-[#0A84FF]`}
+        className={`${size === "sm" ? "h-8 !p-0.5" : "h-10 !p-1"} shrink-0 ${toneClass}`}
       >
         <GlassButtonGroupItem
-          reveal={hotUpdating ? tr("hotUpdatingShort") : tr("topHotUpdateReveal")}
+          reveal={revealText}
           title={hotUpdateTooltip}
           disabled={hotUpdating}
-          style={hotUpdating ? ({ "--glass-open": 1 } as CSSProperties) : undefined}
+          style={keepOpen ? ({ "--glass-open": 1 } as CSSProperties) : undefined}
           onPointerEnter={(e) => syncHeaderGlass(e.currentTarget)}
           onPointerLeave={(e) => syncHeaderGlass(e.currentTarget)}
           onFocus={(e) => syncHeaderGlass(e.currentTarget)}

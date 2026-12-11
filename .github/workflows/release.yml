@@ -1,0 +1,126 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0 or v0.2.0-rc.1); defaults to v<package.json version>"
+        required: false
+        type: string
+      prerelease:
+        description: "Mark as GitHub prerelease (auto-enabled for tags with a '-' prerelease suffix)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: "web-src/package-lock.json"
+
+      - name: Resolve and validate release tag against manifests
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const plugin = JSON.parse(fs.readFileSync("plugin.json", "utf8"));
+            if (pkg.version !== plugin.version) {
+              throw new Error(`Version mismatch: package.json (${pkg.version}) !== plugin.json (${plugin.version})`);
+            }
+            const tag = process.env.GITHUB_EVENT_NAME === "push"
+              ? process.env.GITHUB_REF_NAME
+              : (process.env.INPUT_TAG?.trim() || `v${pkg.version}`);
+            const expectedTag = `v${pkg.version}`;
+            if (tag !== expectedTag) {
+              throw new Error(`Tag "${tag}" does not match package.json/plugin.json version "${expectedTag}".`);
+            }
+            const isPrerelease = tag.includes("-") || process.env.INPUT_PRERELEASE === "true";
+            const out = [
+              `tag=${tag}`,
+              `version=${pkg.version}`,
+              `prerelease=${isPrerelease ? "true" : "false"}`,
+              `tarball=agy-orch-${tag}.tar.gz`,
+            ].join("\n") + "\n";
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, out);
+          '
+
+      - name: Install frontend dependencies, typecheck, and build web UI
+        run: |
+          npm --prefix web-src ci
+          npm --prefix web-src run typecheck
+          npm run build:web
+
+      - name: Run full test suite
+        run: npm test
+
+      - name: Pack release bundle, SHA256SUMS, and latest.json
+        run: |
+          node scripts/release-pack.mjs \
+            --skip-web-build \
+            --expect-tag "${{ steps.meta.outputs.tag }}" \
+            --notes-out /tmp/release-notes.md
+          (cd dist/release && sha256sum -c SHA256SUMS.txt)
+          ls -la dist/release
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          TARBALL_NAME: ${{ steps.meta.outputs.tarball }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          ASSETS=(
+            "dist/release/${TARBALL_NAME}"
+            "dist/release/latest.json"
+            "dist/release/SHA256SUMS.txt"
+          )
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            if [ "${IS_PRERELEASE}" = "true" ]; then
+              gh release edit "${RELEASE_TAG}" \
+                --title "agy-orch ${RELEASE_TAG}" \
+                --notes-file /tmp/release-notes.md \
+                --prerelease
+            else
+              gh release edit "${RELEASE_TAG}" \
+                --title "agy-orch ${RELEASE_TAG}" \
+                --notes-file /tmp/release-notes.md \
+                --prerelease=false
+            fi
+            gh release upload "${RELEASE_TAG}" "${ASSETS[@]}" --clobber
+          else
+            if [ "${IS_PRERELEASE}" = "true" ]; then
+              gh release create "${RELEASE_TAG}" "${ASSETS[@]}" \
+                --target "${GITHUB_SHA}" \
+                --title "agy-orch ${RELEASE_TAG}" \
+                --notes-file /tmp/release-notes.md \
+                --prerelease
+            else
+              gh release create "${RELEASE_TAG}" "${ASSETS[@]}" \
+                --target "${GITHUB_SHA}" \
+                --title "agy-orch ${RELEASE_TAG}" \
+                --notes-file /tmp/release-notes.md
+            fi
+          fi

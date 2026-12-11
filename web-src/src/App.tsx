@@ -598,8 +598,25 @@ export function App() {
       );
       setUpdateStatus(data);
       if (fetchRemote && !silent) {
+        const r = data.release;
         const g = data.git;
-        if (g?.fetchError) {
+        const releaseActive = r?.source === "latest-json" || r?.source === "github-api";
+        if (releaseActive) {
+          if (r && r.compatible === false) {
+            toast.error(r.incompatReason || translate(latestRef.current.lang, "statusIncompatible"));
+          } else if (r?.hasRemoteUpdate) {
+            const ver = r.tag || (r.latestVersion ? `v${r.latestVersion}` : "");
+            toast.success(
+              ver
+                ? translate(latestRef.current.lang, "msgReleaseUpdateAvailable", { version: ver })
+                : translate(latestRef.current.lang, "msgUpdateAvailable"),
+            );
+          } else {
+            toast.success(translate(latestRef.current.lang, "msgUpToDate"));
+          }
+        } else if (r?.fetchError) {
+          toast.error(translate(latestRef.current.lang, "checkFailed", { msg: r.fetchError }));
+        } else if (g?.fetchError) {
           toast.error(translate(latestRef.current.lang, "checkFailed", { msg: g.fetchError }));
         } else if (!g?.remoteName) {
           toast.info(translate(latestRef.current.lang, "msgNoUpstream"));
@@ -1554,11 +1571,20 @@ export function App() {
 
   const handleHotUpdate = useCallback(async () => {
     if (hotUpdating) return;
+    if (updateStatus?.release && updateStatus.release.compatible === false) {
+      setSettingsTab("system");
+      setSettingsOpen(true);
+      toast.error(updateStatus.release.incompatReason || tr("statusIncompatible"));
+      return;
+    }
     setHotUpdating(true);
     setHotUpdateMsg(tr("msgPullingUpdate"));
     try {
       const out = await apiJson<{
+        updated?: boolean;
         pulled?: boolean;
+        previousVersion?: string;
+        newVersion?: string;
         restarting?: boolean;
         reloadDeferred?: boolean;
         previousBootId?: string;
@@ -1566,7 +1592,11 @@ export function App() {
         method: "POST",
         body: JSON.stringify({ force: false }),
       });
-      toast.success(out.pulled ? tr("msgPulled") : tr("msgSynced"));
+      if (out.newVersion && out.previousVersion && out.newVersion !== out.previousVersion) {
+        toast.success(tr("msgReleaseUpdated", { from: out.previousVersion, to: out.newVersion }));
+      } else {
+        toast.success(out.updated || out.pulled ? tr("msgPulled") : tr("msgSynced"));
+      }
       if (out.restarting) {
         await waitForRespawn(out.previousBootId || initialBootIdRef.current);
       } else if (out.reloadDeferred) {
@@ -1582,7 +1612,7 @@ export function App() {
       setHotUpdateMsg("");
       toast.error((err as Error).message);
     }
-  }, [hotUpdating, syncCtrl, tr, waitForRespawn, loadUpdateStatus]);
+  }, [hotUpdating, syncCtrl, updateStatus, tr, waitForRespawn, loadUpdateStatus]);
 
   const openSettings = useCallback(
     (tab?: SettingsTab) => {
@@ -1772,7 +1802,16 @@ export function App() {
           syncError={syncError}
           lastSync={lastSync}
           isWideHeader={isWideHeader}
-          hasRemoteUpdate={Boolean(updateStatus?.git?.hasRemoteUpdate)}
+          hasRemoteUpdate={Boolean(
+            updateStatus?.hasRemoteUpdate ?? updateStatus?.release?.hasRemoteUpdate ?? updateStatus?.git?.hasRemoteUpdate,
+          )}
+          latestVersionLabel={
+            updateStatus?.release?.hasRemoteUpdate
+              ? updateStatus.release.tag ||
+                (updateStatus.release.latestVersion ? `v${updateStatus.release.latestVersion}` : "")
+              : ""
+          }
+          updateCompatible={updateStatus?.release?.compatible !== false}
           remoteCommitShort={updateStatus?.git?.remoteHead?.slice(0, 8) || ""}
           hotUpdating={hotUpdating}
           onHotUpdate={handleHotUpdate}
