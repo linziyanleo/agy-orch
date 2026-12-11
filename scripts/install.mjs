@@ -884,7 +884,74 @@ async function syncNonGitInstall(before, { canPull, onBeforeCommit = null }) {
   }
 }
 
-async function rollbackGitFastForward(repoRoot, targetHead, { allowHard = false } = {}) {
+async function captureGitPrePullSnapshot(repoRoot) {
+  const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orch-git-wt-"));
+  try {
+    const preIndexTree = (await git(repoRoot, ["write-tree"], 10_000)).trim();
+    const rawStatus = await git(repoRoot, ["status", "--porcelain=v1", "-z", "-uall"], 10_000);
+    const entries = rawStatus.split("\0");
+    const seen = new Set();
+    const worktreeItems = [];
+    const recordPath = (rel) => {
+      if (!rel || seen.has(rel)) return;
+      seen.add(rel);
+      const full = path.resolve(repoRoot, rel);
+      if (!full.startsWith(`${repoRoot}${path.sep}`)) return;
+      const st = lstat(full);
+      if (st && (st.isFile() || st.isSymbolicLink())) {
+        copyFileAtomic(full, path.join(backupDir, rel));
+        worktreeItems.push({ rel, exists: true });
+      } else if (!st) {
+        worktreeItems.push({ rel, exists: false });
+      }
+    };
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (!entry || entry.length < 4) continue;
+      const xy = entry.slice(0, 2);
+      const rel = entry.slice(3);
+      if (xy[0] === "R" || xy[0] === "C" || xy[1] === "R" || xy[1] === "C") {
+        const oldRel = entries[++i];
+        recordPath(oldRel);
+      }
+      if (xy === "??") continue;
+      recordPath(rel);
+    }
+    return { preIndexTree, worktreeItems, backupDir };
+  } catch (err) {
+    fs.rmSync(backupDir, { recursive: true, force: true });
+    throw err;
+  }
+}
+
+async function rollbackGitFastForward(repoRoot, targetHead, { snapshot = null, allowHard = false } = {}) {
+  if (snapshot?.preIndexTree) {
+    try {
+      await git(repoRoot, ["reset", "--hard", targetHead], 15_000);
+      await git(repoRoot, ["read-tree", snapshot.preIndexTree], 10_000);
+      let restoredAll = true;
+      for (const item of snapshot.worktreeItems || []) {
+        const target = path.resolve(repoRoot, item.rel);
+        if (!target.startsWith(`${repoRoot}${path.sep}`)) continue;
+        try {
+          if (item.exists) {
+            const backupFile = path.join(snapshot.backupDir, item.rel);
+            if (lstat(backupFile)) copyFileAtomic(backupFile, target);
+            else restoredAll = false;
+          } else {
+            fs.rmSync(target, { force: true });
+            pruneEmptyParents(path.dirname(target), repoRoot);
+          }
+        } catch {
+          restoredAll = false;
+        }
+      }
+      const headOk = (await git(repoRoot, ["rev-parse", "HEAD"])) === targetHead;
+      return headOk && restoredAll;
+    } catch {
+      return false;
+    }
+  }
   try {
     await git(repoRoot, ["read-tree", "-m", "-u", "HEAD", targetHead], 15_000);
     await git(repoRoot, ["update-ref", "-m", "agy-orch rollback", "HEAD", targetHead], 10_000);
@@ -911,48 +978,60 @@ export async function pullUpdate(root, { force = false, canPull = () => true, on
   if (!before.remoteName || !before.remoteBranch) throw fail("NO_UPSTREAM", "当前分支没有配置上游跟踪分支。");
   if (before.dirty && !force) throw fail("DIRTY_WORKTREE", "工作区有未提交改动，请先处理改动或使用 --force。");
   if (!canPull()) throw fail("ACTIVE_WORK_IN_PROGRESS", "当前有活跃的对话或待审批操作。");
-  let pullOutput;
+  let prePullSnapshot = null;
   try {
-    pullOutput = await git(
-      before.pluginRoot,
-      ["-c", "pull.autostash=false", "pull", "--ff-only", "--", before.remoteName, before.remoteBranch],
-      30_000,
-    );
-  } catch (err) {
-    throw fail("PULL_FAILED", err.stderr?.trim() || err.message);
+    prePullSnapshot = await captureGitPrePullSnapshot(before.pluginRoot);
+  } catch {
+    prePullSnapshot = null;
   }
-  const after = await inspectGitUpdateStatus(root);
-  const pulled = before.localHead !== after.localHead;
+  let pullOutput;
   const skillBackupDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orch-skill-backup-"));
   const skillSnapshots = [];
   try {
-    const syncedSkills = syncInstalledSkillsInternal(after.pluginRoot, os.homedir(), {
-      backupDir: skillBackupDir,
-      snapshots: skillSnapshots,
-    });
-    if (typeof onBeforeCommit === "function") {
-      await onBeforeCommit({ pluginRoot: after.pluginRoot, appliedVia: "git-pull" });
+    try {
+      pullOutput = await git(
+        before.pluginRoot,
+        ["-c", "pull.autostash=false", "pull", "--ff-only", "--", before.remoteName, before.remoteBranch],
+        30_000,
+      );
+    } catch (err) {
+      throw fail("PULL_FAILED", err.stderr?.trim() || err.message);
     }
-    return { before, after, pulled, pullOutput, syncedSkills };
-  } catch (applyErr) {
-    const skillRollback = rollbackSkillSnapshots(skillSnapshots);
-    let gitRolledBack = !pulled;
-    if (pulled && before.localHead) {
-      gitRolledBack = await rollbackGitFastForward(before.pluginRoot, before.localHead, {
-        allowHard: !before.dirty,
+    const after = await inspectGitUpdateStatus(root);
+    const pulled = before.localHead !== after.localHead;
+    try {
+      const syncedSkills = syncInstalledSkillsInternal(after.pluginRoot, os.homedir(), {
+        backupDir: skillBackupDir,
+        snapshots: skillSnapshots,
       });
+      if (typeof onBeforeCommit === "function") {
+        await onBeforeCommit({ pluginRoot: after.pluginRoot, appliedVia: "git-pull" });
+      }
+      return { before, after, pulled, pullOutput, syncedSkills };
+    } catch (applyErr) {
+      const skillRollback = rollbackSkillSnapshots(skillSnapshots);
+      let gitRolledBack = !pulled;
+      if (pulled && before.localHead) {
+        gitRolledBack = await rollbackGitFastForward(before.pluginRoot, before.localHead, {
+          snapshot: prePullSnapshot,
+          allowHard: !before.dirty,
+        });
+      }
+      const rolledBack = gitRolledBack && skillRollback.complete;
+      const wrapped = fail(
+        applyErr.code || "PULL_FAILED",
+        rolledBack
+          ? `${applyErr.message || "Update failed"} (rolled back cleanly)`
+          : `${applyErr.message || "Update failed"} (partial rollback)`,
+      );
+      wrapped.rolledBack = rolledBack;
+      throw wrapped;
     }
-    const rolledBack = gitRolledBack && skillRollback.complete;
-    const wrapped = fail(
-      applyErr.code || "PULL_FAILED",
-      rolledBack
-        ? `${applyErr.message || "Update failed"} (rolled back cleanly)`
-        : `${applyErr.message || "Update failed"} (partial rollback)`,
-    );
-    wrapped.rolledBack = rolledBack;
-    throw wrapped;
   } finally {
     fs.rmSync(skillBackupDir, { recursive: true, force: true });
+    if (prePullSnapshot?.backupDir) {
+      fs.rmSync(prePullSnapshot.backupDir, { recursive: true, force: true });
+    }
   }
 }
 

@@ -509,11 +509,10 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
         return failSwap(abortReason());
       }
 
-      // Persist updated instance metadata BEFORE switching activeWorker so a read-only
-      // panel-instances directory never leaves a stale bootId behind on disk.
-      const shouldRequireInstanceFile = Boolean(instanceFile) || fs.existsSync(getPanelInstanceDir());
+      // Persist updated instance metadata BEFORE switching activeWorker so an unwritable
+      // panel-instances directory or parent dir never leaves a stale/missing bootId behind.
       const persisted = persistInstanceFile(next.bootId);
-      if (!persisted.ok && shouldRequireInstanceFile) {
+      if (!persisted.ok) {
         console.error(`[sidecar] failed to update panel instance metadata (${reason}):`, persisted.error);
         next.retiring = true;
         await stopWorkerGracefully(next);
@@ -653,9 +652,8 @@ if (isDirectEntry && process.env.AGY_ORCH_PANEL_NO_LISTEN !== "1") {
           return false;
         }
       }
-      const shouldRequireInstanceFile = Boolean(prev) && (Boolean(instanceFile) || fs.existsSync(getPanelInstanceDir()));
       const persisted = persistInstanceFile(next.bootId);
-      if (!persisted.ok && shouldRequireInstanceFile) {
+      if (!persisted.ok && Boolean(prev)) {
         console.error(`[sidecar] failed to update panel instance metadata (${reason}):`, persisted.error);
         next.retiring = true;
         await stopWorkerGracefully(next);

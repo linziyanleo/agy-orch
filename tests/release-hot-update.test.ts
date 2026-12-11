@@ -1395,23 +1395,46 @@ test("forced git hot-update with local edits rolls back broken upstream commit w
   execFileSync("git", ["push", "-q", "-u", "origin", "main"], { cwd: workDir, env: gitEnv });
   const goodHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: workDir, env: gitEnv, encoding: "utf8" }).trim();
 
-  // Clone installed checkout at v0.2.0 and stage a local edit to README.md plus an unstaged file edit
+  // Clone installed checkout at v0.2.0 and stage edits that MATCH the upcoming upstream bad commit:
+  // - README.md: staged version matches upstream, PLUS an extra unstaged worktree edit on top (MM)
+  // - LICENSE: staged version matches upstream exactly (M )
   fs.mkdirSync(path.dirname(checkoutDir), { recursive: true });
   execFileSync("git", ["clone", "-q", "--branch", "main", upstreamDir, checkoutDir], { env: gitEnv });
   const origReadme = fs.readFileSync(path.join(checkoutDir, "README.md"), "utf8");
-  const editedReadme = `${origReadme}\n<!-- local user staged note -->\n`;
-  writeFile(path.join(checkoutDir, "README.md"), editedReadme);
+  const stagedReadme = `${origReadme}\n<!-- shared staged note -->\n`;
+  const worktreeReadme = `${stagedReadme}<!-- extra unstaged note -->\n`;
+  writeFile(path.join(checkoutDir, "README.md"), stagedReadme);
   execFileSync("git", ["add", "README.md"], { cwd: checkoutDir, env: gitEnv });
+  writeFile(path.join(checkoutDir, "README.md"), worktreeReadme);
+
+  const origLicense = fs.readFileSync(path.join(checkoutDir, "LICENSE"), "utf8");
+  const stagedLicense = `${origLicense}\n# identical to upstream\n`;
+  writeFile(path.join(checkoutDir, "LICENSE"), stagedLicense);
+  execFileSync("git", ["add", "LICENSE"], { cwd: checkoutDir, env: gitEnv });
+
   writeFile(path.join(checkoutDir, "untracked-note.txt"), "keep untracked\n");
   const statusBefore = execFileSync("git", ["status", "--porcelain"], {
     cwd: checkoutDir,
     env: gitEnv,
     encoding: "utf8",
   });
-  assert.match(statusBefore, /^M  README\.md$/m);
+  const cachedDiffBefore = execFileSync("git", ["diff", "--cached"], {
+    cwd: checkoutDir,
+    env: gitEnv,
+    encoding: "utf8",
+  });
+  const wtDiffBefore = execFileSync("git", ["diff"], {
+    cwd: checkoutDir,
+    env: gitEnv,
+    encoding: "utf8",
+  });
+  assert.match(statusBefore, /^MM README\.md$/m);
+  assert.match(statusBefore, /^M  LICENSE$/m);
 
-  // Advance upstream to a broken v0.2.1 commit whose worker throws immediately on boot
+  // Advance upstream to a broken v0.2.1 commit containing the SAME staged README.md and LICENSE content!
   setRepoVersion(workDir, "0.2.1");
+  writeFile(path.join(workDir, "README.md"), stagedReadme);
+  writeFile(path.join(workDir, "LICENSE"), stagedLicense);
   writeFile(path.join(workDir, "sidecars/agy_orch_panel/worker.mjs"), 'throw new Error("broken git upstream worker");\n');
   execFileSync("git", ["add", "."], { cwd: workDir, env: gitEnv });
   execFileSync("git", ["commit", "-q", "-m", "broken v0.2.1"], { cwd: workDir, env: gitEnv });
@@ -1466,10 +1489,23 @@ test("forced git hot-update with local edits rolls back broken upstream commit w
     env: gitEnv,
     encoding: "utf8",
   });
+  const cachedDiffAfter = execFileSync("git", ["diff", "--cached"], {
+    cwd: checkoutDir,
+    env: gitEnv,
+    encoding: "utf8",
+  });
+  const wtDiffAfter = execFileSync("git", ["diff"], {
+    cwd: checkoutDir,
+    env: gitEnv,
+    encoding: "utf8",
+  });
   assert.equal(headAfter, goodHead, "git HEAD must roll back to pre-update commit even with dirty local edits");
   assert.equal(readJson(path.join(checkoutDir, "plugin.json")).version, "0.2.0");
-  assert.equal(fs.readFileSync(path.join(checkoutDir, "README.md"), "utf8"), editedReadme, "local README.md edits must be preserved");
-  assert.equal(statusAfter, statusBefore, "staged README.md and untracked files must keep exact git status after rollback");
+  assert.equal(fs.readFileSync(path.join(checkoutDir, "README.md"), "utf8"), worktreeReadme, "local README.md edits must be preserved");
+  assert.equal(fs.readFileSync(path.join(checkoutDir, "LICENSE"), "utf8"), stagedLicense, "staged LICENSE must be preserved");
+  assert.equal(statusAfter, statusBefore, "staged/unstaged/untracked git status must be identical after rollback");
+  assert.equal(cachedDiffAfter, cachedDiffBefore, "staged diff must survive rollback even when identical to upstream");
+  assert.equal(wtDiffAfter, wtDiffBefore, "unstaged worktree diff must survive rollback");
   const health = await (await fetch(`http://127.0.0.1:${port}/api/health`)).json();
   assert.equal(health.bootId, first.bootId);
   assert.equal(health.sidecarVersion, "0.2.0");
@@ -1637,4 +1673,62 @@ test("live Sidecar hot-update cancels timed-out swaps without late cutover and a
   assert.equal(healthFinal.bootId, okBody.nextBootId);
   assert.equal(healthFinal.sidecarVersion, "0.2.1");
   assert.equal((await getInstance())?.bootId, okBody.nextBootId);
+
+  // Case 4: Supervisor started with read-only parent stateDir (panel-instances never existed) ->
+  // hot-update MUST STILL fail with 502 & roll back instead of returning 200 swapped: true
+  if (typeof process.getuid === "function" && process.getuid() !== 0) {
+    const roPluginDir = path.join(base, "ro-plugin");
+    const roStateDir = path.join(base, "ro-state");
+    copyPluginTree(roPluginDir);
+    setRepoVersion(roPluginDir, "0.2.0");
+    fs.mkdirSync(roStateDir, { recursive: true });
+    fs.chmodSync(roStateDir, 0o555);
+    t.after(() => {
+      try { fs.chmodSync(roStateDir, 0o755); } catch { /* ignore */ }
+    });
+
+    const roPort = await getFreePort();
+    const roToken = "ro-parent-ui-token";
+    const roSup = spawn(process.execPath, [path.join(roPluginDir, "sidecars/agy_orch_panel/main.mjs")], {
+      cwd: home,
+      env: {
+        ...env,
+        AGY_ORCH_STATE_DIR: roStateDir,
+        ANTIGRAVITY_SIDECAR_WEB_PORT: String(roPort),
+        ANTIGRAVITY_SIDECAR_UI_TOKEN: roToken,
+      },
+      stdio: "ignore",
+    });
+    t.after(async () => {
+      if (roSup.exitCode === null && roSup.signalCode === null) {
+        const exited = once(roSup, "exit");
+        roSup.kill("SIGTERM");
+        await exited;
+      }
+    });
+
+    const initialRoHealth = await waitFor(async () => {
+      try {
+        const r = await fetch(`http://127.0.0.1:${roPort}/api/health`);
+        return r.ok ? await r.json() : undefined;
+      } catch {
+        return undefined;
+      }
+    });
+    assert.equal(fs.existsSync(path.join(roStateDir, "panel-instances")), false);
+
+    const roParentRes = await fetch(`http://127.0.0.1:${roPort}/api/system/hot-update`, {
+      method: "POST",
+      headers: { "X-Sidecar-Token": roToken, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(roParentRes.status, 502);
+    const roParentBody = await roParentRes.json();
+    assert.equal(roParentBody.code, "HOT_RELOAD_FAILED");
+    assert.equal(roParentBody.rolledBack, true);
+    assert.equal(readJson(path.join(roPluginDir, "plugin.json")).version, "0.2.0");
+    const afterRoHealth = await (await fetch(`http://127.0.0.1:${roPort}/api/health`)).json();
+    assert.equal(afterRoHealth.bootId, initialRoHealth.bootId);
+    assert.equal(afterRoHealth.sidecarVersion, "0.2.0");
+  }
 });
