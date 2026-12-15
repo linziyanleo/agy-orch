@@ -23,7 +23,7 @@
     "timeout_sec": 1800
   },
   "exec": {
-    "base_args": ["exec", "--json", "--skip-git-repo-check"],
+    "base_args": ["exec", "--json", "--skip-git-repo-check", "-c", "approval_policy=\"never\""],
     "model_flag": "-m",
     "effort_mode": "codex-config",
     "effort_flag": "-c",

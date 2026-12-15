@@ -690,3 +690,108 @@ test("packet.images validation, prompt rendering, and buildBackendArgs image fla
   });
   assert.ok(!agyArgs.includes("-i"));
 });
+
+test("codex buildBackendArgs sets approval_policy=\"never\" on exec and exec resume while preserving effort and custom profiles", () => {
+  const codex = getBackend("codex");
+  assert.ok(codex);
+
+  const newArgs = buildBackendArgs({
+    backend: codex,
+    model: "gpt-6.3-astra",
+    effort: "high",
+    sandbox: "read-only",
+    effectiveCwd: "/tmp/repo",
+    prompt: "review",
+    schemaPath: "/tmp/schema.json",
+    lastMessagePath: "/tmp/last.json",
+    resumeSessionId: null,
+  });
+  assert.deepEqual(newArgs.slice(0, 9), [
+    "exec",
+    "--json",
+    "--skip-git-repo-check",
+    "-c",
+    'approval_policy="never"',
+    "-C",
+    "/tmp/repo",
+    "-s",
+    "read-only",
+  ]);
+  const effortIdx = newArgs.indexOf('model_reasoning_effort="high"');
+  assert.ok(effortIdx > 4 && newArgs[effortIdx - 1] === "-c");
+
+  const resumeArgs = buildBackendArgs({
+    backend: codex,
+    model: "gpt-6.3-astra",
+    effort: "medium",
+    sandbox: "workspace-write",
+    effectiveCwd: "/tmp/repo",
+    prompt: "continue",
+    schemaPath: "",
+    lastMessagePath: "/tmp/last.txt",
+    resumeSessionId: "01999999-1111-7222-8333-444444444444",
+  });
+  assert.deepEqual(resumeArgs, [
+    "exec",
+    "-C",
+    "/tmp/repo",
+    "-s",
+    "workspace-write",
+    "resume",
+    "--json",
+    "--skip-git-repo-check",
+    "-c",
+    'approval_policy="never"',
+    "-m",
+    "gpt-6.3-astra",
+    "-c",
+    'model_reasoning_effort="medium"',
+    "-o",
+    "/tmp/last.txt",
+    "01999999-1111-7222-8333-444444444444",
+    "-",
+  ]);
+
+  // Custom/user backend profiles preserve their own base_args without unexpected mutation.
+  const customCodex = {
+    ...codex,
+    name: "codex-custom",
+    source: "user" as const,
+    profile: {
+      ...codex.profile,
+      name: "codex-custom",
+      exec: {
+        ...codex.profile.exec,
+        base_args: ["exec", "--json", "-c", 'custom_flag="1"'],
+      },
+    },
+  };
+  const customArgs = buildBackendArgs({
+    backend: customCodex,
+    model: null,
+    effort: "low",
+    sandbox: "read-only",
+    effectiveCwd: "/tmp/repo",
+    prompt: "hi",
+    schemaPath: "",
+    lastMessagePath: "/tmp/last.txt",
+    resumeSessionId: "sess-custom",
+  });
+  assert.deepEqual(customArgs, [
+    "exec",
+    "-C",
+    "/tmp/repo",
+    "-s",
+    "read-only",
+    "resume",
+    "--json",
+    "-c",
+    'custom_flag="1"',
+    "-c",
+    'model_reasoning_effort="low"',
+    "-o",
+    "/tmp/last.txt",
+    "sess-custom",
+    "-",
+  ]);
+});

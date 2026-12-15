@@ -386,7 +386,7 @@ test("switching harness through CLI, environment or project retains the role tex
     const { args, prompt } = lastBackendCall(ctx);
     assert.equal(prompt, "");
     assert.equal(args[args.indexOf("-m") + 1], "alternate-default");
-    assert.ok(!args.includes("-c"));
+    assert.ok(!args.some((a) => a.startsWith("model_reasoning_effort=")));
     assert.equal(args.at(-1), fs.readFileSync(run.data.prompt_path, "utf8"));
     assert.match(args.at(-1)!, /missing defensive guards/);
   }
@@ -474,13 +474,20 @@ test("CLI E2E: config init is non-destructive, review-changes + dispose + resume
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l) as string[]);
+    const initArgv = argvLines[0];
+    assert.equal(initArgv[initArgv.indexOf("-c")], "-c");
+    assert.ok(initArgv.includes('approval_policy="never"'));
+    assert.equal(initArgv[initArgv.indexOf('approval_policy="never"') - 1], "-c");
     const resumeArgv = argvLines[1];
     assert.ok(!resumeArgv.includes("--last"));
     assert.ok(resumeArgv.includes("resume"));
     assert.ok(resumeArgv.includes("uuid-task-a-1"));
-    // Verify -C and -s come BEFORE resume
+    // Verify -C and -s come BEFORE resume, and -c approval_policy="never" comes AFTER resume
     assert.ok(resumeArgv.indexOf("-s") < resumeArgv.indexOf("resume"));
     assert.ok(resumeArgv.indexOf("-C") < resumeArgv.indexOf("resume"));
+    const resumeApprovalIdx = resumeArgv.indexOf('approval_policy="never"');
+    assert.ok(resumeApprovalIdx > resumeArgv.indexOf("resume"));
+    assert.equal(resumeArgv[resumeApprovalIdx - 1], "-c");
 
     // Dispose round 2 with minimal_fix for F1 and reject_overdesign for F2 -> approved
     const disp = ctx.runCli([
