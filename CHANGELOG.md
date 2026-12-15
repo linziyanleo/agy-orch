@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.3 - 2026-12-14
+
+- Fix non-interactive Codex CLI execution failing when `~/.codex/config.toml` or a saved thread uses `approval_policy = "on-request"` by adding `-c approval_policy="never"` to `exec.base_args` in `skills/agy-orch/backends/codex.json`, covering both `codex exec` and `codex exec resume` while keeping `-s` sandbox isolation intact and leaving external Codex configs untouched.
+- Update `skills/agy-orch/references/backends-and-config.md` and add unit/E2E coverage in `tests/unit.test.ts` and `tests/cli-e2e.test.ts` for `codex exec` and `codex exec resume` argument construction and custom backend profile backward compatibility.
+
 ## 0.2.2 - 2026-12-12
 
 - Add a built-in cross-platform installation guide (`INSTALL.md`) bundled into release archives and update the one-sentence install prompts in `README.md` and `README.zh-CN.md` to instruct agents to read `INSTALL.md` and choose OS/shell-appropriate steps.
