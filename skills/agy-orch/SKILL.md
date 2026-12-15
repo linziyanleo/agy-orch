@@ -11,12 +11,14 @@ Explicit-only skill: activate only when the user explicitly invokes `/agy-orch` 
 
 ## Setup and Entrypoint
 
-Set `SKILL_DIR` to the directory containing this `SKILL.md` (for example `~/.gemini/config/skills/agy-orch` or `<repo>/skills/agy-orch`), then invoke the bundled zero-dependency Node 24 CLI:
+Set `SKILL_DIR` to the directory containing this `SKILL.md` (for example `~/.gemini/config/skills/agy-orch`, `~/.gemini/config/plugins/agy-orch/skills/agy-orch`, or `<repo>/skills/agy-orch`), then invoke the bundled zero-dependency Node CLI:
 
 ```bash
 AGY_ORCH="$SKILL_DIR/scripts/agy-orch.mjs"
 node "$AGY_ORCH" help
 ```
+
+> **Antigravity Sandbox Note**: Running `agy-orch.mjs` reads from `$SKILL_DIR` (under `~/.gemini/config/`), reads/writes `~/.config/agy-orch/` and `~/.local/state/agy-orch/`, and spawns external CLIs (`codex`, `claude`, etc.) requiring host credentials and network access. When Antigravity's terminal sandbox (`Request Review` / `Auto`) blocks these paths (`EPERM` / `EACCES` / `ENOENT`), run `agy-orch` commands **outside the sandbox** (requesting user approval if prompted) rather than retrying inside the sandbox.
 
 Commands print structured JSON to stdout by default. Inspect available backends and effective configuration before starting work:
 

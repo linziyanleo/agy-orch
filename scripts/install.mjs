@@ -2759,11 +2759,45 @@ async function main([command, ...args]) {
   };
 }
 
+export function formatInstallerError(err, home = os.homedir()) {
+  const code = err?.code || "INSTALLER_ERROR";
+  const message = err?.message || String(err ?? "Unknown installer error");
+  const stderr = typeof err?.stderr === "string" ? err.stderr : "";
+  const combinedText = `${message}\n${stderr}`;
+  const isPermCode = code === "EACCES" || code === "EPERM" || code === "EROFS";
+  const isPermText = /\b(?:EACCES|EPERM|EROFS)\b|permission denied|operation not permitted|access is denied/i.test(combinedText);
+  let hint;
+  if (isPermCode || isPermText) {
+    const protectedRoots = [
+      path.join(home, ".gemini"),
+      path.join(home, ".config"),
+      path.join(home, ".local"),
+    ];
+    const candidatePaths = [err?.path, err?.dest].filter((p) => typeof p === "string" && p.length > 0);
+    const touchesProtectedPath =
+      candidatePaths.some((p) => protectedRoots.some((root) => sameFsPath(p, root) || isSubpath(root, p)))
+      || /(?:^|[\s"'`\\/:])(?:\.gemini|\.config[\\/]agy-orch|\.local[\\/]state[\\/]agy-orch)(?:[\\/'"`\s]|$)/i.test(combinedText);
+    if (touchesProtectedPath) {
+      hint =
+        "Antigravity's terminal sandbox blocks agent access to ~/.gemini/config/ and ~/.config/ by default " +
+        "(Request Review / Auto / Enterprise policies). Re-run this command outside the sandbox (approve the host prompt) " +
+        "or run it directly in your local system terminal. On macOS/Linux, if ~/.gemini was previously touched with sudo, " +
+        'restore ownership with: sudo chown -R "$(whoami)" "$HOME/.gemini".';
+    }
+  }
+  return {
+    ok: false,
+    code,
+    error: message,
+    ...(hint ? { hint } : {}),
+  };
+}
+
 if (process.argv[1] && fs.existsSync(process.argv[1]) && sameFsPath(fs.realpathSync(process.argv[1]), fileURLToPath(import.meta.url))) {
   try {
     console.log(JSON.stringify({ ok: true, ...await main(process.argv.slice(2)) }, null, 2));
   } catch (err) {
-    console.log(JSON.stringify({ ok: false, code: err.code || "INSTALLER_ERROR", error: err.message }, null, 2));
+    console.log(JSON.stringify(formatInstallerError(err), null, 2));
     process.exitCode = 1;
   }
 }

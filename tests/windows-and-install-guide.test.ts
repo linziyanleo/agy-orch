@@ -7,6 +7,7 @@ import test, { type TestContext } from "node:test";
 import { promisify } from "node:util";
 
 import {
+  formatInstallerError,
   resolveCommandOnPath,
   resolveTarBin,
   sameFsPath,
@@ -32,12 +33,19 @@ test("install guide: INSTALL.md exists, is referenced by both READMEs, and is in
   assert.match(installMd, /--skill-only/);
   assert.match(installMd, /Junction/i);
   assert.match(installMd, /doctor/);
+  assert.match(installMd, /Terminal Sandbox/i);
+  assert.match(installMd, /unsandboxed/i);
+  assert.match(installMd, /\.gemini\/config\//);
   assert.doesNotMatch(installMd, /(?:零[\s-]*cdp|(?<![a-z0-9])(?:0|zero)[\s-]*cdp(?![a-z0-9]))/i);
 
   const readmeEn = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
   const readmeZh = fs.readFileSync(path.join(ROOT, "README.zh-CN.md"), "utf8");
+  const skillMd = fs.readFileSync(path.join(ROOT, "skills", "agy-orch", "SKILL.md"), "utf8");
   assert.match(readmeEn, /INSTALL\.md/);
+  assert.match(readmeEn, /terminal sandbox/i);
   assert.match(readmeZh, /INSTALL\.md/);
+  assert.match(readmeZh, /终端沙箱/);
+  assert.match(skillMd, /outside the sandbox/i);
   assert.ok(RELEASE_INCLUDE_PATHS.includes("INSTALL.md"));
 
   const outDir = tempDir(t, "agy-orch-pack-install-md-");
@@ -151,4 +159,38 @@ test("cross-platform helpers: sameFsPath and binary resolution handle platform c
     assert.equal(resolveCommandOnPath("mytool"), fakeBin);
     assert.equal(resolveBinary("mytool"), fakeBin);
   }
+});
+
+test("installer error formatting: attaches sandbox hint for .gemini/.config permission failures only", () => {
+  const fakeHome = process.platform === "win32" ? "C:\\Users\\tester" : "/home/tester";
+
+  const eaccesGemini = Object.assign(
+    new Error(`EACCES: permission denied, mkdir '${path.join(fakeHome, ".gemini", "config", "skills")}'`),
+    { code: "EACCES", path: path.join(fakeHome, ".gemini", "config", "skills") },
+  );
+  const formattedGemini = formatInstallerError(eaccesGemini, fakeHome);
+  assert.equal(formattedGemini.ok, false);
+  assert.equal(formattedGemini.code, "EACCES");
+  assert.match(formattedGemini.hint || "", /outside the sandbox/i);
+  assert.match(formattedGemini.hint || "", /~\/\.gemini\/config\//);
+
+  const gitStderrPerm = Object.assign(
+    new Error("git clone exited with code 128"),
+    { stderr: `fatal: could not create work tree dir '${fakeHome}/.gemini/antigravity/agy-orch-repo': Operation not permitted` },
+  );
+  const formattedGit = formatInstallerError(gitStderrPerm, fakeHome);
+  assert.equal(formattedGit.ok, false);
+  assert.equal(formattedGit.code, "INSTALLER_ERROR");
+  assert.match(formattedGit.hint || "", /terminal sandbox/i);
+
+  const unrelatedErr = Object.assign(new Error("Missing plugin.json"), { code: "INVALID_PLUGIN" });
+  const formattedOther = formatInstallerError(unrelatedErr, fakeHome);
+  assert.deepEqual(formattedOther, { ok: false, code: "INVALID_PLUGIN", error: "Missing plugin.json" });
+
+  const unrelatedPerm = Object.assign(new Error("EACCES: permission denied, open '/tmp/foo'"), {
+    code: "EACCES",
+    path: "/tmp/foo",
+  });
+  const formattedUnrelatedPerm = formatInstallerError(unrelatedPerm, fakeHome);
+  assert.equal("hint" in formattedUnrelatedPerm, false);
 });

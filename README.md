@@ -45,6 +45,8 @@ Send this one-sentence prompt to your AI agent (Antigravity, Claude Code, Codex,
 
 > Read the installation guide at `https://raw.githubusercontent.com/linziyanleo/agy-orch/main/INSTALL.md` (or clone `https://github.com/linziyanleo/agy-orch.git` and read `INSTALL.md`), choose the right install steps for my OS, shell, and agent environment, run the installation and `doctor` verification, and report the check results without restarting Antigravity.
 
+> **Note on Antigravity permissions**: Antigravity's terminal sandbox blocks agent access to `~/.gemini/config/` and network by default (`Request Review` / `Auto`). Approve the unsandboxed command prompt during installation—or expand the terminal snippet below and run it directly in your local shell.
+
 <details>
 <summary>Or install and hot-update in the terminal (macOS / Linux / Windows)</summary>
 

@@ -16,6 +16,19 @@ Collect these facts before choosing an install path:
   - Full Plugin + Sidecar UI (`Orch Console`): Antigravity `>= 2.34.0` (`>= 2.37.0` recommended; Insiders `>= 20261101000000`).
   - Skill + CLI only: Antigravity `< 2.34.0`, or Claude Code / Codex / Cursor / standalone CLI usage.
 
+### Antigravity Sandbox & `.gemini/` Permission Boundary (Important for AI Agents)
+
+Antigravity's official global customization roots are `<HOME>/.gemini/config/plugins/` and `<HOME>/.gemini/config/skills/` (highest priority across App, CLI, and IDE; `~/.agents/skills/` is secondary cross-tool discovery and `~/.gemini/antigravity/skills/` is legacy IDE-only).
+
+However, **the Antigravity host process** has access to `~/.gemini/`, while **agents running inside Antigravity's Terminal Sandbox** (`Request Review` / `Auto` presets) do **not**:
+
+- By default, Antigravity's OS-level terminal sandbox mounts only the active workspace and temp directories with **no network access**, blocking `~/.gemini/`, `~/.config/`, and `~/.local/state/` (`EPERM` / `EACCES` / `Operation not permitted`).
+- Even outside the sandbox, Antigravity protects hidden/configuration paths under `~/.gemini/config/` (and legacy/enterprise non-workspace defaults only allow `~/.gemini/antigravity/`, not `~/.gemini/config/`).
+- **Required agent behavior during installation**:
+  1. Run `git clone` / `git pull` and `node "$REPO/scripts/install.mjs" ...` **outside the terminal sandbox (unsandboxed)** and ask the user to approve the host permission prompt.
+  2. Never try to bypass the installer by writing directly into `~/.gemini/config/` with file-edit tools (`write_file`) or retrying inside the sandbox.
+  3. If the user's permission preset or enterprise policy blocks unsandboxed commands or `~/.gemini/config/` writes, stop retrying and hand the user the exact shell commands in Section 2 to run directly in their own system terminal, then verify with `doctor`.
+
 ## 2. Standard Installation (Full Plugin + Sidecar UI + Global Skill)
 
 ### Step A: Clone or update the source checkout
@@ -132,3 +145,21 @@ node "<REPO>/scripts/install.mjs" upgrade
 ```bash
 node "<REPO>/scripts/install.mjs" uninstall
 ```
+
+## 6. Troubleshooting Permission Errors on `~/.gemini/`
+
+If installation or runtime reports `EPERM`, `EACCES`, `Operation not permitted`, `Permission denied`, or missing files under `~/.gemini/` or `~/.config/`:
+
+1. **Antigravity Terminal Sandbox / Permission Preset block (most common)**:
+   - Under `Request Review`, `Auto`, or enterprise policies, sandboxed agent commands cannot access `~/.gemini/config/`, `~/.config/agy-orch/`, `~/.local/state/agy-orch/`, or outbound network.
+   - **During install**: Approve the unsandboxed terminal prompt when Antigravity asks, or run the Section 2 commands directly in your local system terminal (macOS Terminal / iTerm / Linux shell / Windows PowerShell).
+   - **During `/agy-orch` runtime**: Invoking `node "$SKILL_DIR/scripts/agy-orch.mjs"` also needs unsandboxed execution because it reads from `$SKILL_DIR` (`~/.gemini/config/...`), writes run state under `~/.local/state/agy-orch/`, and launches external CLIs (`codex`, `claude`, etc.) that require host credentials and network access. Moving the skill to `~/.agents/skills/` does **not** bypass the terminal sandbox.
+2. **POSIX directory ownership mismatch (macOS / Linux)**:
+   - If a prior `sudo` command created `~/.gemini/` or `~/.config/` files owned by `root`, restore ownership to your user account:
+
+```bash
+sudo chown -R "$(whoami)" "$HOME/.gemini" "$HOME/.config/agy-orch" 2>/dev/null || sudo chown -R "$(whoami)" "$HOME/.gemini"
+```
+
+3. **Windows file lock or Junction issue**:
+   - Use `install.mjs` (which stages outside `plugins/` with retry and copies real directories by default on Windows) rather than `npx` or manual NTFS Junctions. If an antivirus or watcher holds a handle, close other terminals accessing `~/.gemini/config/` and re-run `node "<REPO>\scripts\install.mjs" install --copy --with-skill`.

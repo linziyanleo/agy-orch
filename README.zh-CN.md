@@ -45,6 +45,8 @@
 
 > 读取 `https://raw.githubusercontent.com/linziyanleo/agy-orch/main/INSTALL.md`（或克隆 `https://github.com/linziyanleo/agy-orch.git` 后读取 `INSTALL.md`），根据我当前的操作系统、Shell 和 Agent 环境选择对应的安装方式完成安装并执行 `doctor` 验收，汇报各项检查结果，不要重启 Antigravity。
 
+> **关于 Antigravity 权限提示**：Antigravity 的终端沙箱默认会拦截 Agent 访问 `~/.gemini/config/` 与外网（`Request Review` / `Auto` 预设下均如此）。安装时请在弹窗中批准沙箱外执行，或直接展开下方终端命令在本机系统终端中运行。
+
 <details>
 <summary>或者在终端直接安装 / 热更新（macOS / Linux / Windows）</summary>
 
