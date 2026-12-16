@@ -1,0 +1,38 @@
+{
+  "name": "dsh",
+  "display_name": "DeepSeek Harness (DSH)",
+  "active": false,
+  "binary": "dsh",
+  "output_protocol": "dsh-jsonl",
+  "capabilities": {
+    "model": false,
+    "effort": false,
+    "sandbox": true,
+    "resume": true,
+    "output_schema": false,
+    "worktree": false,
+    "image": false,
+    "acp": true
+  },
+  "acp": {
+    "args": ["--profile", "acp"]
+  },
+  "defaults": {
+    "timeout_sec": 1800
+  },
+  "exec": {
+    "base_args": ["--profile", "headless", "--json", "--approval-policy", "never"],
+    "sandbox_flag": "--permission-mode",
+    "sandbox_map": {
+      "read-only": "read-only",
+      "workspace-write": "workspace-write"
+    },
+    "prompt_mode": "stdin-dash"
+  },
+  "resume": {
+    "supported": true,
+    "session_mode": "flag",
+    "session_flag": "--session-id",
+    "never_use_last": true
+  }
+}

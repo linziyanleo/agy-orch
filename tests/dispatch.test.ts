@@ -460,3 +460,44 @@ test("dispatch progressive disclosure truncates long text in summary and returns
   assert.equal(promptOnSteer.status, 1);
   assert.match(promptOnSteer.data.error, /not --prompt/);
 });
+
+test("DSH dispatch requires a completed final event and resumes only its recorded session", (t) => {
+  const env = setupDispatchEnv(t);
+  const binary = path.join(env.root, "bin", "dsh");
+  fs.writeFileSync(binary, `#!/usr/bin/env node
+const prompt = require("node:fs").readFileSync(0, "utf8");
+const args = process.argv.slice(2);
+const send = event => console.log(JSON.stringify(event));
+send({type:"session", sessionId:"session-dsh"});
+send({type:"text", text:"partial"});
+if (prompt !== "truncated") send({
+  type:"final", sessionId:"session-dsh",
+  text:prompt.includes("AgyOrchReviewOutput")
+    ? JSON.stringify({verdict:"approve",summary:"OK",findings:[]}) : JSON.stringify(args),
+  reason:prompt === "fail" ? {kind:"error",error:{message:"provider failed"}} : {kind:"completed"}
+});
+`, { mode: 0o755 });
+  const run = (prompt: string, ...flags: string[]) => env.runCli(
+    ["dispatch", "--backend", "dsh", "--task-id", prompt, "--prompt", prompt, ...flags],
+    { PATH: path.dirname(binary) + path.delimiter + process.env.PATH }
+  ).data;
+  const first = run("inspect");
+  assert.equal(first.backend_session_id, "session-dsh", JSON.stringify(first));
+  const base = ["--profile", "headless", "--json", "--approval-policy", "never", "--permission-mode"];
+  assert.deepEqual(JSON.parse(first.parsed_output.text), [...base, "read-only", "-"]);
+  assert.deepEqual(JSON.parse(run("inspect", "--resume").parsed_output.text),
+    [...base, "read-only", "--session-id", "session-dsh", "-"]);
+  assert.deepEqual(JSON.parse(run("edit", "--write").parsed_output.text), [...base, "workspace-write", "-"]);
+  assert.equal(run("truncated").failure_kind, "missing_terminal_event");
+  assert.equal(run("fail").failure_message, "provider failed");
+  assert.equal(run("explicit", "--model", "other").failure_kind, "invalid_parameter");
+  assert.equal(run("effort", "--effort", "high").failure_kind, "invalid_parameter");
+  const packet = path.join(env.root, "review.json");
+  fs.writeFileSync(packet, JSON.stringify({
+    original_request: "Review app", goal: "Check app", acceptance_criteria: ["No regressions"],
+    constraints: [], non_goals: [], relevant_files: ["src/app.ts"],
+  }));
+  const review = env.runCli(["review-plan", "--backend", "dsh", "--packet", packet],
+    { PATH: path.dirname(binary) + path.delimiter + process.env.PATH });
+  assert.equal(review.data.execution_status, "completed", JSON.stringify(review.data));
+});

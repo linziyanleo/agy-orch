@@ -140,7 +140,7 @@ export interface BackendProfile {
   display_name: string;
   active: boolean;
   binary: string;
-  output_protocol: "codex-jsonl" | "json" | "jsonl-generic" | "text";
+  output_protocol: "codex-jsonl" | "dsh-jsonl" | "json" | "jsonl-generic" | "text";
   capabilities: BackendCapabilities;
   acp?: BackendAcpConfig;
   defaults?: {

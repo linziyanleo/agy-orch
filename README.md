@@ -74,7 +74,7 @@ node (Join-Path $Repo "scripts\install.mjs") doctor
 
 `agy-orch` ships as an Antigravity Skill paired with a native Sidecar UI (`Orch Console`). The Skill routes tasks by risk and enforces structured handoff packets and review verdicts. The Sidecar console tracks active runs, blocking findings, approvals, and interactive multi-agent chats in one place.
 
-- Codex is the default backend (native `app-server` or `codex-acp`), with built-in ACP v1 support for Antigravity CLI, Claude Code, OpenCode, Qoder CLI, and Pi. You can also add custom CLI or ACP backends from the settings modal.
+- Codex is the default backend (native `app-server` or `codex-acp`), with built-in ACP v1 support for Antigravity CLI, Claude Code, OpenCode, Qoder CLI, Pi, and [DeepSeek Harness (DSH)](skills/agy-orch/references/backends-and-config.md#deepseek-harness). You can also add custom CLI or ACP backends from the settings modal.
 - The lead agent triages every review finding through `dispose` to accept minimal fixes and reject out-of-scope abstractions. Unresolved real defects are never auto-approved after 2 rounds.
 - Zero third-party npm runtime dependencies. It runs directly on Node.js >= 22.18.0 (Node 24 LTS recommended), leaves existing CLI configs such as `~/.codex/config.toml` untouched, and supports zero-restart hot updates from the settings panel.
 

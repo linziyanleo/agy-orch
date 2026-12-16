@@ -31,6 +31,12 @@ function getAcpStatePath() {
   return path.join(baseDir, "agy-orch-acp-threads.json");
 }
 
+function checkDshAccess(backend, sandbox) {
+  if (backend === "dsh" && sandbox === "read-only") {
+    throw Object.assign(new Error("DSH ACP cannot enforce read-only access. Use dispatch instead."), { statusCode: 400 });
+  }
+}
+
 function pickAcpMode(availableModes, sandbox, approvalPolicy) {
   if (!Array.isArray(availableModes) || availableModes.length === 0) return null;
   const ids = availableModes.map((m) => String(m.id || ""));
@@ -134,6 +140,7 @@ export class AcpSupervisor {
             backend: String(meta.backend),
             protocol: "acp",
             acpSessionId: meta.acpSessionId || null,
+            needsResume: meta.backend === "dsh" && Boolean(meta.acpSessionId),
             acpConfigIds: meta.acpConfigIds || { model: "model", effort: "thought_level", mode: "mode" },
             acpModes: Array.isArray(meta.acpModes) ? meta.acpModes : [],
             title: meta.title || `${meta.backend} 会话`,
@@ -249,8 +256,8 @@ export class AcpSupervisor {
     for (const th of this.#threads.values()) {
       const thKey = th.backend === "codex" && th.computerUse ? "codex:cu" : th.backend;
       if (thKey !== key) continue;
-      // Clear stale session ID so next turn seamlessly opens a fresh ACP session
-      th.acpSessionId = null;
+      if (th.backend === "dsh" && th.acpSessionId) th.needsResume = true;
+      else th.acpSessionId = null;
       if (th.status === "running" || th.status === "waiting_approval") {
         th.status = "error";
         th.activeTurnId = null;
@@ -611,6 +618,12 @@ export class AcpSupervisor {
     if (!cwd || typeof cwd !== "string" || !cwd.trim()) {
       throw Object.assign(new Error("cwd is required"), { statusCode: 400 });
     }
+    checkDshAccess(backend, sandbox);
+    if (backend === "dsh") {
+      // DSH ACP exposes no sandbox selector. Always take the writer lock.
+      sandbox = "DSH profile";
+      approvalPolicy = "on-request";
+    }
     const baseCwd = canonicalizeCwd(cwd.trim());
     if (!fs.existsSync(baseCwd) || !fs.statSync(baseCwd).isDirectory()) {
       throw Object.assign(new Error(`工作目录不存在: ${baseCwd}`), { statusCode: 400 });
@@ -703,10 +716,11 @@ export class AcpSupervisor {
       });
     }
 
+    checkDshAccess(th.backend, sandbox);
     const nextModel = model || th.model;
     const nextEffort = effort !== undefined ? effort : th.effort;
-    const nextSandbox = sandbox || th.sandbox;
-    const nextPolicy = approvalPolicy || th.approvalPolicy;
+    const nextSandbox = th.backend === "dsh" ? th.sandbox : sandbox || th.sandbox;
+    const nextPolicy = th.backend === "dsh" ? th.approvalPolicy : approvalPolicy || th.approvalPolicy;
     const nextCu = computerUse !== undefined ? Boolean(computerUse && th.backend === "codex") : th.computerUse;
     if (nextCu !== th.computerUse && th.backend === "codex") {
       th.acpSessionId = null;
@@ -715,9 +729,14 @@ export class AcpSupervisor {
     const { client, initInfo } = await this.#ensureClient(th.backend, { computerUse: nextCu });
 
     // Re-open ACP session if sidecar restarted or process exited
-    if (!th.acpSessionId) {
-      const sessionRes = await client.request("session/new", { cwd: th.cwd, mcpServers: [] }, 25_000);
-      th.acpSessionId = sessionRes?.sessionId;
+    if (th.needsResume || !th.acpSessionId) {
+      const sessionRes = await client.request(
+        th.needsResume ? "session/resume" : "session/new",
+        { cwd: th.cwd, mcpServers: [], ...(th.needsResume ? { sessionId: th.acpSessionId } : {}) },
+        25_000,
+      );
+      if (!th.needsResume) th.acpSessionId = sessionRes?.sessionId;
+      th.needsResume = false;
       const parsed = parseAcpSessionCatalog(sessionRes, initInfo);
       th.acpConfigIds = parsed.configOptionIds;
       th.acpModes = parsed.modes;

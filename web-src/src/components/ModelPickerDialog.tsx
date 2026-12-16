@@ -137,17 +137,18 @@ export function ModelPickerDialog({
     const out: Array<{ backend: string; id: string; label: string; favorite: boolean; checked: boolean }> = [];
     for (const b of catalogs) {
       if (filter !== null && filter !== b.name) continue;
-      const models: Array<{ id: string; label: string }> = (b.models || []).map((m) => ({
+      const headlessDsh = role && b.name === "dsh";
+      const models: Array<{ id: string; label: string }> = (headlessDsh ? [] : b.models || []).map((m) => ({
         id: m.id,
         label: m.label || m.displayName || m.id,
       }));
-      if (value.backend === b.name && value.model && !models.some((m) => m.id === value.model)) {
+      if (!headlessDsh && value.backend === b.name && value.model && !models.some((m) => m.id === value.model)) {
         models.push({ id: value.model, label: value.model });
       }
       if (role && filter !== null) {
         models.unshift({
           id: "",
-          label: b.defaults?.model
+          label: !headlessDsh && b.defaults?.model
             ? tr("optionDefaultWithVal", { val: b.defaults.model })
             : tr("optionDefault"),
         });
@@ -188,7 +189,7 @@ export function ModelPickerDialog({
       ...prev,
       backend,
       model: modelId,
-      effort: nextEffort,
+      effort: role && backend === "dsh" ? "" : nextEffort,
       ...(role ? {} : { serviceTier: nextTier }),
     }));
   };
@@ -380,7 +381,7 @@ export function ModelPickerDialog({
             ))
           )}
 
-          {role && filter !== null && (
+          {role && filter !== null && filter !== "dsh" && (
             <button
               type="button"
               onClick={() => pickModel(filter, query.trim(), true)}
@@ -416,7 +417,7 @@ export function ModelPickerDialog({
             </label>
           )}
 
-          {effortOptions.length > 0 ? (
+          {role && draft.backend === "dsh" ? null : effortOptions.length > 0 ? (
             <div className="flex min-w-0 flex-col gap-1.5">
               <span className="text-[11.5px] font-medium opacity-70">{tr("fieldEffort")}</span>
               <GlassTabs
@@ -442,7 +443,8 @@ export function ModelPickerDialog({
             </label>
           ) : null}
 
-          {!role && (
+          {!role && draft.backend === "dsh" && <span>{tr("dshPermissions")}</span>}
+          {!role && draft.backend !== "dsh" && (
             <div className="flex flex-col gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <button

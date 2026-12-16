@@ -714,3 +714,46 @@ test("buildBackendArgs appends --enable computer_use only for Codex when request
   assert.equal(startData.ok, true);
   assert.ok(startData.runId.startsWith("run-"));
 });
+
+test("DSH ACP restores its persisted session and rejects unsupported read-only access", async (t) => {
+  const { AcpSupervisor } = await import("../sidecars/agy_orch_panel/acp-supervisor.mjs");
+  const root = tempDir(t);
+  const log = path.join(root, "requests");
+  const binary = writeExecutable(path.join(root, "dsh"), `#!${process.execPath}
+const fs = require("node:fs");
+const rl = require("node:readline").createInterface({ input: process.stdin });
+rl.on("line", line => {
+  const {id, method, params} = JSON.parse(line);
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({method, params, args:process.argv.slice(2)}) + "\\n");
+  const result = method === "initialize" ? {protocolVersion:1, agentCapabilities:{sessionCapabilities:{resume:{}}}}
+    : method === "session/new" ? {sessionId:"dsh-1"}
+    : method === "session/prompt" ? {stopReason:"end_turn"} : {};
+  console.log(JSON.stringify({jsonrpc:"2.0", id, result}));
+});
+`);
+  const env = { AGY_ORCH_CONFIG_DIR: root, AGY_ORCH_STATE_DIR: root, ANTIGRAVITY_EXECUTABLE_DATA_DIR: root };
+  for (const [key, value] of Object.entries(env)) {
+    const saved = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (saved === undefined) delete process.env[key]; else process.env[key] = saved; });
+  }
+  const profile = getBackend("dsh")!.profile;
+  fs.mkdirSync(path.join(root, "backends"));
+  fs.writeFileSync(path.join(root, "backends/dsh.json"), JSON.stringify({ ...profile, binary }));
+  const first = new AcpSupervisor();
+  const opts = { backend: "dsh", cwd: root };
+  await assert.rejects(first.createThread({ ...opts, sandbox: "read-only" }), /cannot enforce read-only/);
+  const thread = await first.createThread(opts);
+  await first.shutdown();
+  const second = new AcpSupervisor();
+  try {
+    await assert.rejects(second.startTurn(thread.threadId, { text: "test", sandbox: "read-only" }), /read-only/);
+    await second.startTurn(thread.threadId, { text: "test" });
+    const calls = fs.readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    assert.deepEqual(calls[0].args, ["--profile", "acp"]);
+    assert.equal(calls.filter(c => c.method === "session/new").length, 1);
+    assert.equal(calls.find(c => c.method === "session/resume").params.sessionId, "dsh-1");
+  } finally {
+    await second.shutdown();
+  }
+});

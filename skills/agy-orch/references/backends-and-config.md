@@ -61,6 +61,14 @@ Run `node "$AGY_ORCH" backends` to inspect discovered backends and binary availa
 - `claude-code` (`claude`, `jsonl-generic`):
   - Uses `-p --output-format stream-json --verbose`, `--model <model>`, `--effort <effort>`, `--permission-mode <plan|acceptEdits|bypassPermissions>`, `--json-schema <file>`, and `--resume <session_id>` on resume.
 
+### DeepSeek Harness
+
+Install [DSH](https://github.com/deepseek-ai/deepseek-harness) separately and configure its provider credentials. The tested CLI is `npm install -g @deepseek-ai/dsh@0.3.0-rc.2` (Node `^24.22.3 || >=26.13.1`). Check that `dsh --version` works on the PATH used by Antigravity. Codex remains the default.
+
+- Select DeepSeek Harness in Console for ACP chat (`dsh --profile acp`). Model and reasoning options come from the ACP session. This version exposes no ACP sandbox modes. Permissions follow the DSH profile. Use headless dispatch for read-only tasks.
+- Run `node "$AGY_ORCH" dispatch --backend dsh --task-id inspect --prompt "Summarize this repo"`. Add `--resume` with the same task ID and directory to continue. ACP and headless sessions are separate.
+- Headless runs use `--profile headless --json --approval-policy never`, stdin, and `--permission-mode read-only` or `workspace-write`. Configure model and effort in DSH itself. CLI overrides are rejected. Reviews and delegation rely on agy-orch output validation.
+
 ## Adding or Overriding a Backend Profile
 
 Place a JSON profile at `~/.config/agy-orch/backends/<name>.json` (same `name` overrides a bundled profile):

@@ -268,6 +268,36 @@ function parseGenericJsonl(rawStdout: string): {
   return { sessionId, lastMessage, sawCompleted, fatalErrors };
 }
 
+function parseDshJsonl(raw: string) {
+  let sessionId: string | null = null;
+  let lastMessage = "";
+  let sawCompleted = false;
+  const fatalErrors: string[] = [];
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      fatalErrors.push("Invalid DSH JSONL event");
+      continue;
+    }
+    if (event?.type !== "session" && event?.type !== "final") continue;
+    if (typeof event.sessionId === "string" && event.sessionId) {
+      if (sessionId && sessionId !== event.sessionId) fatalErrors.push("DSH session ID changed during run");
+      else sessionId = event.sessionId;
+    }
+    if (event.type !== "final") continue;
+    if (event.reason?.kind === "completed") {
+      sawCompleted = true;
+      lastMessage = typeof event.text === "string" ? event.text : "";
+    } else {
+      fatalErrors.push(event.reason?.error?.message || `DSH ended with reason: ${event.reason?.kind ?? "unknown"}`);
+    }
+  }
+  return { sessionId, lastMessage, sawCompleted, fatalErrors };
+}
+
 export function extractSessionIdFromRawEvents(
   rawStdout: string,
   protocol: BackendProfile["output_protocol"]
@@ -275,6 +305,7 @@ export function extractSessionIdFromRawEvents(
   if (protocol === "codex-jsonl") {
     return parseCodexJsonl(rawStdout).threadId;
   }
+  if (protocol === "dsh-jsonl") return parseDshJsonl(rawStdout).sessionId;
   if (protocol === "jsonl-generic") {
     return parseGenericJsonl(rawStdout).sessionId;
   }
@@ -292,6 +323,23 @@ export async function executeBackend(opts: BackendExecOptions): Promise<BackendE
       backend_session_id: null,
       failure_kind: "backend_unavailable",
       failure_message: `Backend '${opts.backend.name}' binary '${opts.backend.binary}' not found in PATH`,
+      parsed_output: null,
+      insufficient_evidence_ids: [],
+    };
+  }
+
+  const protocol = opts.backend.profile.output_protocol;
+  if (protocol === "dsh-jsonl" && (opts.model || opts.effort || !opts.backend.profile.exec.sandbox_map?.[opts.sandbox])) {
+    return {
+      ok: false,
+      timed_out: false,
+      exit_code: null,
+      signal: null,
+      backend_session_id: null,
+      failure_kind: "invalid_parameter",
+      failure_message: opts.model || opts.effort
+        ? "DSH headless uses its profile defaults. Remove model and effort overrides."
+        : `Unsupported DSH permission mode: ${opts.sandbox}`,
       parsed_output: null,
       insufficient_evidence_ids: [],
     };
@@ -336,7 +384,6 @@ export async function executeBackend(opts: BackendExecOptions): Promise<BackendE
   let timedOut = false;
   let timeoutKillResult: { dead: boolean; escalated_to_sigkill: boolean } | null = null;
 
-  const protocol = opts.backend.profile.output_protocol;
   let observedSessionId: string | null = null;
   let sessionScanBuf = "";
 
@@ -364,7 +411,7 @@ export async function executeBackend(opts: BackendExecOptions): Promise<BackendE
     if (
       !observedSessionId &&
       opts.onSessionId &&
-      (protocol === "codex-jsonl" || protocol === "jsonl-generic")
+      (protocol === "codex-jsonl" || protocol === "jsonl-generic" || protocol === "dsh-jsonl")
     ) {
       sessionScanBuf += decoded;
       const lastNl = sessionScanBuf.lastIndexOf("\n");
@@ -490,19 +537,19 @@ export async function executeBackend(opts: BackendExecOptions): Promise<BackendE
     if (!finalMessageText && parsed.lastAgentMessage) {
       finalMessageText = parsed.lastAgentMessage;
     }
-  } else if (protocol === "jsonl-generic") {
-    const parsed = parseGenericJsonl(rawStdout);
+  } else if (protocol === "jsonl-generic" || protocol === "dsh-jsonl") {
+    const parsed = protocol === "dsh-jsonl" ? parseDshJsonl(rawStdout) : parseGenericJsonl(rawStdout);
     sessionId = parsed.sessionId ?? observedSessionId;
     finalMessageText = parsed.lastMessage;
     fatalErrors = parsed.fatalErrors;
-    sawTerminalEvent = parsed.sawCompleted || exitInfo.code === 0;
+    sawTerminalEvent = parsed.sawCompleted || (protocol === "jsonl-generic" && exitInfo.code === 0);
   } else {
     finalMessageText = rawStdout;
   }
 
   // In codex-jsonl, never scan normal JSONL message bodies for invalid-parameter strings.
   const combinedDiag =
-    protocol === "codex-jsonl"
+    protocol === "codex-jsonl" || protocol === "dsh-jsonl"
       ? `${fatalErrors.join("\n")}\n${rawStderr}`.trim()
       : `${fatalErrors.join("\n")}\n${rawStderr}\n${rawStdout}`.trim();
 
@@ -545,7 +592,9 @@ export async function executeBackend(opts: BackendExecOptions): Promise<BackendE
       signal: exitInfo.signal,
       backend_session_id: sessionId,
       failure_kind: "missing_terminal_event",
-      failure_message: "Backend exited 0 without emitting a terminal completion event (turn.completed)",
+      failure_message: protocol === "dsh-jsonl"
+        ? "DSH exited without a completed final event"
+        : "Backend exited 0 without emitting a terminal completion event (turn.completed)",
       parsed_output: null,
       insufficient_evidence_ids: [],
     };

@@ -659,6 +659,10 @@ function prepareRun(opts: StartRunOptions, settings?: ResolvedRunSettings):
       customOutputSchema
     );
   }
+  if (schemaPath && !customOutputSchema && resolved.backend_profile.profile.output_protocol === "dsh-jsonl") {
+    // Headless has no schema flag. Custom schemas are already embedded by the prompt builder.
+    prompt += `\n\n=== REQUIRED OUTPUT JSON SCHEMA ===\n${fs.readFileSync(schemaPath, "utf8")}`;
+  }
   const promptPath = path.join(runsDir, `${runId}.prompt.txt`);
   fs.writeFileSync(promptPath, prompt, "utf8");
 

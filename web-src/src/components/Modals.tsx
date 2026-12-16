@@ -284,31 +284,33 @@ export function NewThreadDialog({
               </div>
             )}
 
-            {/* Sandbox */}
-            <div className="flex min-w-0 flex-col gap-1 pt-0.5">
-              <span className="text-[11.5px] font-medium opacity-70">{tr("labelSandbox")}</span>
-              <GlassTabs
-                aria-label={tr("labelSandbox")}
-                size="sm"
-                value={draftConfig.sandbox || "read-only"}
-                onValueChange={(sandbox) => onUpdateDraft({ sandbox })}
-                options={sandboxes.map((s) => ({ value: s.id, label: accessLabel(s) }))}
-                className="w-full min-w-0 !gap-0.5 [&>[role=radio]]:min-w-0 [&>[role=radio]]:flex-1 [&>[role=radio]]:!px-1.5 [&>[role=radio]]:!text-[11.5px]"
-              />
-            </div>
+            {selectedBackend === "dsh" ? <span>{tr("dshPermissions")}</span> : <>
+              {/* Sandbox */}
+              <div className="flex min-w-0 flex-col gap-1 pt-0.5">
+                <span className="text-[11.5px] font-medium opacity-70">{tr("labelSandbox")}</span>
+                <GlassTabs
+                  aria-label={tr("labelSandbox")}
+                  size="sm"
+                  value={draftConfig.sandbox || "read-only"}
+                  onValueChange={(sandbox) => onUpdateDraft({ sandbox })}
+                  options={sandboxes.map((s) => ({ value: s.id, label: accessLabel(s) }))}
+                  className="w-full min-w-0 !gap-0.5 [&>[role=radio]]:min-w-0 [&>[role=radio]]:flex-1 [&>[role=radio]]:!px-1.5 [&>[role=radio]]:!text-[11.5px]"
+                />
+              </div>
 
-            {/* Approval Policy */}
-            <div className="flex min-w-0 flex-col gap-1 pt-0.5">
-              <span className="text-[11.5px] font-medium opacity-70">{tr("labelApprovalPolicy")}</span>
-              <GlassTabs
-                aria-label={tr("labelApprovalPolicy")}
-                size="sm"
-                value={draftConfig.approvalPolicy || "on-request"}
-                onValueChange={(approvalPolicy) => onUpdateDraft({ approvalPolicy })}
-                options={policies.map((p) => ({ value: p.id, label: accessLabel(p) }))}
-                className="w-full min-w-0 !gap-0.5 [&>[role=radio]]:min-w-0 [&>[role=radio]]:flex-1 [&>[role=radio]]:!px-1.5 [&>[role=radio]]:!text-[11.5px]"
-              />
-            </div>
+              {/* Approval Policy */}
+              <div className="flex min-w-0 flex-col gap-1 pt-0.5">
+                <span className="text-[11.5px] font-medium opacity-70">{tr("labelApprovalPolicy")}</span>
+                <GlassTabs
+                  aria-label={tr("labelApprovalPolicy")}
+                  size="sm"
+                  value={draftConfig.approvalPolicy || "on-request"}
+                  onValueChange={(approvalPolicy) => onUpdateDraft({ approvalPolicy })}
+                  options={policies.map((p) => ({ value: p.id, label: accessLabel(p) }))}
+                  className="w-full min-w-0 !gap-0.5 [&>[role=radio]]:min-w-0 [&>[role=radio]]:flex-1 [&>[role=radio]]:!px-1.5 [&>[role=radio]]:!text-[11.5px]"
+                />
+              </div>
+            </>}
           </div>
           </div>
         </div>

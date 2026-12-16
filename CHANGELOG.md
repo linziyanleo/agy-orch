@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0 - 2026-12-15
+
+- Add DeepSeek Harness (DSH) as an optional built-in backend for ACP chat and headless dispatch, review and delegation. Codex remains the default.
+- Track DSH session IDs for explicit resume, require a completed final event, and report unsupported headless model or effort overrides. No configuration migration is required.
+
 ## 0.2.3 - 2026-12-14
 
 - Fix non-interactive Codex CLI execution failing when `~/.codex/config.toml` or a saved thread uses `approval_policy = "on-request"` by adding `-c approval_policy="never"` to `exec.base_args` in `skills/agy-orch/backends/codex.json`, covering both `codex exec` and `codex exec resume` while keeping `-s` sandbox isolation intact and leaving external Codex configs untouched.

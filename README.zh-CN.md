@@ -74,7 +74,7 @@ node (Join-Path $Repo "scripts\install.mjs") doctor
 
 `agy-orch` 由 Antigravity Skill 和原生 Sidecar 控制台（Orch 控制台）组成。Skill 负责任务分流、交接包约束和审阅裁决，控制台负责集中查看多 Agent 任务队列、逐条处理阻塞项以及直接发起交互对话。
 
-- 默认支持 Codex（原生 `app-server` 或 `codex-acp`），通过 ACP v1 内置接入 Antigravity CLI、Claude Code、OpenCode、Qoder CLI 和 Pi，也支持在设置面板里自定义其他 CLI 或 ACP 后端。
+- 默认支持 Codex（原生 `app-server` 或 `codex-acp`），通过 ACP v1 内置接入 Antigravity CLI、Claude Code、OpenCode、Qoder CLI、Pi 和 [DeepSeek Harness（DSH）](skills/agy-orch/references/backends-and-config.md#deepseek-harness)，也支持在设置面板里自定义其他 CLI 或 ACP 后端。
 - 审阅意见由主 Agent 走 `dispose` 逐条采纳或驳回，真实缺陷在 2 轮内没解决不会自动放行。
 - 无第三方 npm 运行依赖，直接跑在 Node.js >= 22.18.0（推荐 Node 24 LTS）上，不改动 `~/.codex/config.toml` 等原有配置；后续在设置面板里一键热更新，无需重启客户端。
 
