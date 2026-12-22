@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 - 2026-12-22
+
+- Default `scripts/install.mjs install` to real-directory copy mode (`--copy`) on macOS, Linux, and Windows so Antigravity does not hit its hardcoded system protection boundary rule when loading `/agy-orch` (`SKILL.md`) through symlinked plugin directories pointing outside `~/.gemini/config/` (such as `~/.local/share/agy-orch-repo` or `~/.gemini/antigravity/agy-orch-repo`).
+- Support cross-platform in-place migration from legacy plugin/skill symlinks to real directory copies (`install --dir "$REPO" --copy --with-skill`) without deleting the source checkout, restore the previous symlink on copy error, and emit actionable symlink boundary warnings in `install.mjs doctor` on macOS/Linux as well as Windows.
+- Document `Matches hardcoded system protection boundary rule` troubleshooting and symlink migration steps in `INSTALL.md`, `README.md`, and `README.zh-CN.md`, with regression coverage in `tests/windows-and-install-guide.test.ts`.
+
 ## 0.3.0 - 2026-12-15
 
 - Add DeepSeek Harness (DSH) as an optional built-in backend for ACP chat and headless dispatch, review and delegation. Codex remains the default.
