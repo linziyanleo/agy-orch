@@ -51,7 +51,7 @@ Send this one-sentence prompt to your AI agent (Antigravity, Claude Code, Codex,
 <summary>Or install and hot-update in the terminal (macOS / Linux / Windows)</summary>
 
 ```bash
-# macOS / Linux (bash / zsh)
+# macOS / Linux (bash / zsh — defaults to real-directory copy, avoiding Antigravity symlink boundary blocks)
 REPO="$HOME/.gemini/antigravity/agy-orch-repo"
 (git -C "$REPO" pull --ff-only 2>/dev/null || git clone https://github.com/linziyanleo/agy-orch.git "$REPO") && node "$REPO/scripts/install.mjs" install --with-skill && node "$REPO/scripts/install.mjs" doctor
 

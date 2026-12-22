@@ -36,6 +36,7 @@ test("install guide: INSTALL.md exists, is referenced by both READMEs, and is in
   assert.match(installMd, /Terminal Sandbox/i);
   assert.match(installMd, /unsandboxed/i);
   assert.match(installMd, /\.gemini\/config\//);
+  assert.match(installMd, /hardcoded system protection boundary rule/i);
   assert.doesNotMatch(installMd, /(?:零[\s-]*cdp|(?<![a-z0-9])(?:0|zero)[\s-]*cdp(?![a-z0-9]))/i);
 
   const readmeEn = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
@@ -112,12 +113,12 @@ test("installer: --with-skill and --skill-only copy real skill directories and h
   assert.equal(uninstalledSkill.ok, true);
   assert.equal(fs.existsSync(hostSkill), false);
 
-  // Full install from non-git fixture: Windows defaults to real-directory copy; POSIX defaults to symlink.
+  // Full install from non-git fixture defaults to real-directory copy on all platforms.
   const full = await run(["install", "--dir", fixtureSrc, "--with-skill"]);
   assert.equal(full.ok, true);
   assert.equal(full.plugin.installed, true);
   assert.equal(full.plugin.verified, true);
-  assert.equal(full.plugin.symlink, process.platform !== "win32");
+  assert.equal(full.plugin.symlink, false);
   assert.equal(full.skill.installed, true);
   assert.equal(full.skill.symlink, false);
   assert.equal(full.skill.bundledInPlugin, true);
@@ -128,6 +129,108 @@ test("installer: --with-skill and --skill-only copy real skill directories and h
   assert.equal(uninstalled.ok, true);
   assert.equal(fs.existsSync(path.join(home, ".gemini", "config", "plugins", "agy-orch")), false);
   assert.equal(fs.existsSync(hostSkill), false);
+});
+
+test("installer: warns on symlinked plugin/skill paths and migrates legacy ~/.local/share symlink to real copy", async (t) => {
+  const base = tempDir(t, "agy-orch-symlink-boundary-");
+  const home = path.join(base, "home");
+  const legacyRepo = path.join(home, ".local", "share", "agy-orch-repo");
+  const nextRepo = path.join(home, ".gemini", "antigravity", "agy-orch-repo");
+  const state = path.join(home, ".local", "state", "agy-orch");
+  const configDir = path.join(home, ".config", "agy-orch");
+  const pluginPath = path.join(home, ".gemini", "config", "plugins", "agy-orch");
+  const hostSkill = path.join(home, ".gemini", "config", "skills", "agy-orch");
+
+  for (const dir of [home, legacyRepo, nextRepo]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  for (const item of ["package.json", "plugin.json", "bin", "scripts", "skills", "sidecars", "INSTALL.md"]) {
+    fs.cpSync(path.join(ROOT, item), path.join(legacyRepo, item), { recursive: true });
+    fs.cpSync(path.join(ROOT, item), path.join(nextRepo, item), { recursive: true });
+  }
+
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    XDG_CONFIG_HOME: path.join(home, ".config"),
+    AGY_ORCH_CONFIG_DIR: configDir,
+    AGY_ORCH_STATE_DIR: state,
+    ANTIGRAVITY_LS_ADDRESS: "",
+    ANTIGRAVITY_CSRF_TOKEN: "",
+  };
+
+  async function run(args: string[], { ok = true } = {}) {
+    let status = 0;
+    let stdout = "";
+    try {
+      ({ stdout } = await exec(process.execPath, [INSTALLER, ...args], {
+        cwd: base,
+        env,
+        timeout: 30_000,
+      }));
+    } catch (error) {
+      const failure = error as { code: number; stdout: string; stderr: string };
+      status = failure.code;
+      stdout = failure.stdout;
+      assert.equal(failure.stderr, "");
+    }
+    const parsed = JSON.parse(stdout);
+    assert.equal(status, ok ? 0 : 1, stdout);
+    assert.equal(parsed.ok, ok, stdout);
+    return parsed;
+  }
+
+  // 1. Reproduce legacy symlink install: ~/.gemini/config/plugins/agy-orch -> ~/.local/share/agy-orch-repo
+  const linked = await run(["install", "--dir", legacyRepo, "--link"]);
+  assert.equal(linked.plugin.symlink, true);
+  assert.equal(sameFsPath(linked.plugin.target, fs.realpathSync(legacyRepo)), true);
+  assert.ok(
+    linked.warnings.some((w: string) => /system protection boundary|Junction/i.test(w) && /--copy/.test(w)),
+    `expected symlink warning, got: ${JSON.stringify(linked.warnings)}`,
+  );
+
+  // Also pre-seed a symlinked global skill pointing into ~/.local/share/agy-orch-repo
+  fs.mkdirSync(path.dirname(hostSkill), { recursive: true });
+  fs.symlinkSync(path.join(legacyRepo, "skills", "agy-orch"), hostSkill, "junction");
+
+  const diag = await run(["doctor"]);
+  assert.equal(diag.plugin.symlink, true);
+  assert.equal(diag.skill.symlink, true);
+  assert.equal(diag.warnings.length >= 2, true);
+
+  // 2. Migrate to real directory copy from the same checkout (and heal global skill symlink without --with-skill)
+  const migratedSame = await run(["install", "--dir", legacyRepo, "--copy"]);
+  assert.equal(migratedSame.plugin.symlink, false);
+  assert.equal(migratedSame.plugin.verified, true);
+  assert.equal(sameFsPath(migratedSame.plugin.target, fs.realpathSync(pluginPath)), true);
+  assert.equal(migratedSame.skill.installed, true);
+  assert.equal(migratedSame.skill.symlink, false);
+  assert.equal(fs.lstatSync(pluginPath).isSymbolicLink(), false);
+  assert.equal(fs.lstatSync(hostSkill).isSymbolicLink(), false);
+  assert.equal(fs.existsSync(path.join(legacyRepo, "plugin.json")), true, "original checkout must not be deleted");
+  assert.deepEqual(migratedSame.warnings, []);
+
+  // 3. Clean up, simulate manual symlink (no install record) pointing to ~/.local/share/agy-orch-repo,
+  //    and verify default install from nextRepo migrates cleanly without deleting legacyRepo.
+  await run(["uninstall"]);
+  fs.mkdirSync(path.dirname(pluginPath), { recursive: true });
+  fs.symlinkSync(legacyRepo, pluginPath, "junction");
+  const migratedSwitch = await run(["install", "--dir", nextRepo, "--with-skill"]);
+  assert.equal(migratedSwitch.plugin.symlink, false);
+  assert.equal(migratedSwitch.skill.symlink, false);
+  assert.equal(fs.existsSync(path.join(legacyRepo, "plugin.json")), true);
+  assert.deepEqual(migratedSwitch.warnings, []);
+
+  // 4. Refuse to replace a symlink pointing to an unrelated non-agy-orch directory.
+  await run(["uninstall"]);
+  const unrelated = path.join(base, "unrelated-plugin");
+  fs.mkdirSync(unrelated, { recursive: true });
+  fs.mkdirSync(path.dirname(pluginPath), { recursive: true });
+  fs.symlinkSync(unrelated, pluginPath, "junction");
+  const refused = await run(["install", "--dir", nextRepo, "--copy"], { ok: false });
+  assert.equal(refused.code, "PLUGIN_PATH_EXISTS");
+  assert.equal(fs.lstatSync(pluginPath).isSymbolicLink(), true);
 });
 
 test("cross-platform helpers: sameFsPath and binary resolution handle platform conventions", (t) => {

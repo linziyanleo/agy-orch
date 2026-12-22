@@ -2494,13 +2494,26 @@ async function install(loc, flags, record) {
   }
 
   const pluginEntry = lstat(loc.plugin);
-  const copy = flags.copy ? true : flags.link ? false : record.mode === "copy" ? true : record.mode === "link" ? false : IS_WIN;
+  const copy = flags.copy ? true : flags.link ? false : record.mode === "copy" ? true : record.mode === "link" ? false : true;
   const existingLinkTarget = pluginEntry?.isSymbolicLink()
     ? path.resolve(path.dirname(loc.plugin), fs.readlinkSync(loc.plugin))
     : null;
-  const canMigrateWinJunctionToCopy =
-    IS_WIN && copy && pluginEntry?.isSymbolicLink() && existingLinkTarget && sameFsPath(existingLinkTarget, source);
-  if (pluginEntry && !canMigrateWinJunctionToCopy && (copy
+  let existingLinkIsPlugin = false;
+  if (existingLinkTarget) {
+    try {
+      existingLinkIsPlugin = pluginAt(existingLinkTarget);
+    } catch {
+      existingLinkIsPlugin = false;
+    }
+  }
+  const canMigrateSymlinkToCopy =
+    copy &&
+    pluginEntry?.isSymbolicLink() &&
+    existingLinkTarget &&
+    (sameFsPath(existingLinkTarget, source) ||
+      existingLinkIsPlugin ||
+      Boolean(record.source && sameFsPath(existingLinkTarget, record.source)));
+  if (pluginEntry && !canMigrateSymlinkToCopy && (copy
     ? !pluginEntry.isDirectory() || record.mode !== "copy" || !sameFsPath(record.source, source)
     : !pluginEntry.isSymbolicLink() || !sameFsPath(existingLinkTarget, source))) {
     throw fail("PLUGIN_PATH_EXISTS", `An existing install occupies ${loc.plugin}. Uninstall it before switching location or mode.`);
@@ -2527,9 +2540,21 @@ async function install(loc, flags, record) {
   const configInit = JSON.parse((await exec(process.execPath, [path.join(source, "bin", "agy-orch.mjs"),
     "config", "init"], { timeout: 10_000 })).stdout);
   fs.mkdirSync(path.dirname(loc.plugin), { recursive: true });
-  if (canMigrateWinJunctionToCopy) {
+  if (canMigrateSymlinkToCopy) {
+    const previousLinkRaw = fs.readlinkSync(loc.plugin);
     fs.unlinkSync(loc.plugin);
-    await copyInto(source, loc.plugin);
+    try {
+      await copyInto(source, loc.plugin);
+    } catch (err) {
+      if (!lstat(loc.plugin)) {
+        try {
+          fs.symlinkSync(previousLinkRaw, loc.plugin, "junction");
+        } catch {
+          // best-effort restore of previous symlink
+        }
+      }
+      throw err;
+    }
   } else if (!pluginEntry) {
     if (copy) await copyInto(source, loc.plugin);
     else fs.symlinkSync(source, loc.plugin, "junction");
@@ -2539,7 +2564,7 @@ async function install(loc, flags, record) {
   const existingSkill = lstat(loc.skill);
   const shouldInstallSkill = !flags["no-skill"] && (
     Boolean(flags["with-skill"]) ||
-    (IS_WIN && Boolean(existingSkill?.isSymbolicLink())) ||
+    Boolean(existingSkill?.isSymbolicLink()) ||
     Boolean(record.managedSkill)
   );
   const skillInstall = shouldInstallSkill ? installGlobalSkillCopy(source, loc.skill) : null;
@@ -2583,23 +2608,36 @@ async function doctor(loc, source) {
   const enabled = hostConfigPlugin?.enabled === true
     || (hostConfigPlugin?.enabled !== false && hostDiscovery.discovered === true && hostDiscovery.disabled === false);
   const compatibility = buildCompatibility(process.version);
+  const pluginTarget = verified ? fs.realpathSync(loc.plugin) : null;
   const warnings = [];
   if (!compatibility.nodeSupported) {
     warnings.push(`Node.js ${process.version} is below minimum ${compatibility.minNodeVersion}.`);
   }
-  if (IS_WIN && entry?.isSymbolicLink()) {
-    warnings.push(
-      "Windows NTFS Junction/symlink detected at plugin path; Antigravity on Windows skips Junction plugins. Reinstall with --copy.",
-    );
+  if (entry?.isSymbolicLink()) {
+    if (IS_WIN) {
+      warnings.push(
+        "Windows NTFS Junction/symlink detected at plugin path; Antigravity on Windows skips Junction plugins and may block symlinked skill paths under system protection boundary rules. Reinstall with --copy --with-skill.",
+      );
+    } else {
+      warnings.push(
+        `Symlink detected at plugin path (${loc.plugin}${pluginTarget ? ` -> ${pluginTarget}` : ""}); Antigravity's hardcoded system protection boundary rule can deny reading SKILL.md through symlinked plugin paths (especially targets under ~/.local/ or ~/.gemini/antigravity/). Migrate to a real directory copy with: install --copy --with-skill.`,
+      );
+    }
   }
-  if (IS_WIN && skillEntry?.isSymbolicLink()) {
-    warnings.push(
-      "Windows NTFS Junction/symlink detected at global skill path (~/.gemini/config/skills/agy-orch); reinstall with --with-skill (or `skills add --copy`) for a real directory copy.",
-    );
+  if (skillEntry?.isSymbolicLink()) {
+    if (IS_WIN) {
+      warnings.push(
+        "Windows NTFS Junction/symlink detected at global skill path (~/.gemini/config/skills/agy-orch); reinstall with --with-skill (or `skills add --copy`) for a real directory copy.",
+      );
+    } else {
+      warnings.push(
+        `Symlink detected at global skill path (${loc.skill}); Antigravity's hardcoded system protection boundary rule can deny reading symlinked skills. Replace with a real directory copy via: install --with-skill (or install --skill-only).`,
+      );
+    }
   }
   if (hostDiscovery.checked && verified && !hostDiscovery.discovered) {
     warnings.push(
-      "Antigravity Language Server did not list agy-orch in GetAllPlugins. Verify the plugin directory is a real directory (not a Windows Junction) or reload Antigravity.",
+      "Antigravity Language Server did not list agy-orch in GetAllPlugins. Verify the plugin directory is a real directory (not a symlink or Windows Junction) or reload Antigravity.",
     );
   }
   return {
@@ -2612,7 +2650,7 @@ async function doctor(loc, source) {
       verified,
       enabled,
       symlink: Boolean(entry?.isSymbolicLink()),
-      target: verified ? fs.realpathSync(loc.plugin) : null,
+      target: pluginTarget,
     },
     skill: {
       path: loc.skill,

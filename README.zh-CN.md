@@ -51,7 +51,7 @@
 <summary>或者在终端直接安装 / 热更新（macOS / Linux / Windows）</summary>
 
 ```bash
-# macOS / Linux (bash / zsh)
+# macOS / Linux (bash / zsh — 默认复制为真实目录，避免触发 Antigravity 软链路径保护边界)
 REPO="$HOME/.gemini/antigravity/agy-orch-repo"
 (git -C "$REPO" pull --ff-only 2>/dev/null || git clone https://github.com/linziyanleo/agy-orch.git "$REPO") && node "$REPO/scripts/install.mjs" install --with-skill && node "$REPO/scripts/install.mjs" doctor
 

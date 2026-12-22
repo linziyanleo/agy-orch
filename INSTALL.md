@@ -69,32 +69,37 @@ node "$REPO/scripts/install.mjs" install --with-skill
 node (Join-Path $Repo "scripts\install.mjs") install --with-skill
 ```
 
-What `install.mjs install --with-skill` does automatically per platform:
+What `install.mjs install --with-skill` does automatically across platforms:
 
-- Windows:
-  - Defaults to real-directory copy mode (`--copy`) at `<USERPROFILE>\.gemini\config\plugins\agy-orch`.
-  - Copies the global skill as a real directory at `<USERPROFILE>\.gemini\config\skills\agy-orch` (and automatically replaces an old NTFS Junction if one exists).
-  - Runs without `npx`, avoiding Windows PowerShell ExecutionPolicy blocks on `npx.ps1`.
-  - Important: Do **not** pass `--link` and do **not** create NTFS Junctions in `plugins/` or `skills/` on Windows. Antigravity on Windows skips NTFS Junction directories during plugin discovery.
+- All platforms (macOS, Linux, and Windows):
+  - Defaults to real-directory copy mode (`--copy`) at `<HOME>/.gemini/config/plugins/agy-orch` (no symlink escaping outside `~/.gemini/config/`). This avoids Antigravity's hardcoded system protection boundary rule blocking `SKILL.md` reads through symlinked plugin paths (for example symlinks pointing into `~/.local/share/agy-orch-repo` or `~/.gemini/antigravity/agy-orch-repo`), and also avoids NTFS Junction discovery skips on Windows.
+  - Copies the global skill as a real directory at `<HOME>/.gemini/config/skills/agy-orch` when `--with-skill` is passed (and automatically replaces any existing symlink or NTFS Junction at that path unless `--no-skill` is set).
+  - On Windows, runs without `npx` (avoiding PowerShell ExecutionPolicy blocks on `npx.ps1`) and stages temporary directories outside `plugins/` with retry fallback.
+  - Important: Do **not** pass `--link` on Windows (Antigravity on Windows skips NTFS Junction directories during plugin discovery). On macOS/Linux, `--link` remains available only as an explicit opt-in for local plugin development (avoid pointing symlinks into `~/.local/` or `~/.gemini/antigravity/`, and pair with `--with-skill` so `~/.gemini/config/skills/agy-orch` stays a real directory copy).
+
+### Migrating an older symlink or Windows Junction install
+
+If an earlier install created a symlink (for example `~/.gemini/config/plugins/agy-orch -> ~/.local/share/agy-orch-repo` or `~/.gemini/antigravity/agy-orch-repo`) or a Windows NTFS Junction:
+
 - macOS / Linux:
-  - Defaults to symlink mode (`link`) linking `$HOME/.gemini/config/plugins/agy-orch` to `$REPO`. Pass `--copy` if you prefer an independent copy.
-  - Copies `$HOME/.gemini/config/skills/agy-orch` when `--with-skill` is passed (pass `--no-skill` or omit `--with-skill` if you only want the skill bundled inside the plugin directory).
 
-### Migrating an older Windows Junction install
-
-If an earlier Windows install created a Junction at `<USERPROFILE>\.gemini\config\plugins\agy-orch`:
-
-```powershell
-node (Join-Path $Repo "scripts\install.mjs") install --copy --with-skill
+```bash
+node "$REPO/scripts/install.mjs" install --dir "$REPO" --copy --with-skill
 ```
 
-If `install` reports `PLUGIN_PATH_EXISTS` (for example after changing the source path), run `uninstall` first and then `install --with-skill`.
+- Windows (PowerShell):
+
+```powershell
+node (Join-Path $Repo "scripts\install.mjs") install --dir $Repo --copy --with-skill
+```
+
+This unlinks only the symlink/Junction (without deleting your original source checkout) and replaces both `~/.gemini/config/plugins/agy-orch` and `~/.gemini/config/skills/agy-orch` with real directory copies. If `install` still reports `PLUGIN_PATH_EXISTS` (for example after changing the source path of an existing copy), run `uninstall` first and then `install --with-skill`.
 
 ### Optional: Cross-agent installation via `skills` CLI
 
 Only needed if the user explicitly wants `~/.agents/skills/agy-orch` managed by the external `skills` CLI:
 
-- macOS / Linux: `npx -y skills add linziyanleo/agy-orch --skill agy-orch -g -y`
+- macOS / Linux: `npx -y skills add linziyanleo/agy-orch --skill agy-orch -g -y --copy` (`--copy` avoids symlinked skills that can trigger Antigravity's system protection boundary rule).
 - Windows PowerShell: `npx.cmd -y skills add linziyanleo/agy-orch --skill agy-orch -g -y --copy` (both `npx.cmd` and `--copy` are required on Windows to bypass PowerShell `npx.ps1` policy and avoid creating a Junction).
 
 ## 3. Skill + CLI Only Mode (No Sidecar UI)
@@ -119,8 +124,8 @@ node "<REPO>/bin/agy-orch.mjs" backends
 Do not treat `ok: true` alone as full success. Inspect and report every item below:
 
 - `compatibility.nodeSupported`: must be `true` (`nodeVersion >= 22.18.0`).
-- `plugin`: `installed: true`, `verified: true`, `enabled: true`. On Windows, `plugin.symlink` must be `false`.
-- `skill`: `installed: true` (or `bundledInPlugin: true` for plugin-only installs). On Windows, `skill.symlink` must be `false`.
+- `plugin`: `installed: true`, `verified: true`, `enabled: true`, and `plugin.symlink: false` for standard installs on all platforms (only `true` if `--link` was intentionally requested for local dev).
+- `skill`: `installed: true` (or `bundledInPlugin: true` for plugin-only installs), and `skill.symlink: false`.
 - `hostDiscovery`: when running inside Antigravity (`ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` present), `checked: true` and `discovered: true` confirm the host Language Server sees the plugin live.
 - `sidecar`: Antigravity scans `~/.gemini/config/plugins/` periodically (roughly every 10-20 seconds) and usually starts `agy-orch/agy_orch_panel` live without restarting. If `sidecar.running` is still `false` right after install, wait a few seconds and re-run `doctor` once; if still `false`, report it clearly and suggest reloading or restarting Antigravity manually (do not restart Antigravity automatically).
 - `codex` and `backends`: verify at least one local CLI backend shows `available: true` with a non-null executable path.
@@ -150,16 +155,26 @@ node "<REPO>/scripts/install.mjs" uninstall
 
 If installation or runtime reports `EPERM`, `EACCES`, `Operation not permitted`, `Permission denied`, or missing files under `~/.gemini/` or `~/.config/`:
 
-1. **Antigravity Terminal Sandbox / Permission Preset block (most common)**:
+1. **Symlinked plugin/skill blocked by `Matches hardcoded system protection boundary rule` when loading `/agy-orch` (`SKILL.md`)**:
+   - When `~/.gemini/config/plugins/agy-orch` (or `~/.gemini/config/skills/agy-orch`) is a symlink pointing outside `~/.gemini/config/` (for example to `~/.local/share/agy-orch-repo` or `~/.gemini/antigravity/agy-orch-repo`), Antigravity evaluates the resolved `realpath` target and can hard-deny reading `SKILL.md` with `Permission denied ... Matches hardcoded system protection boundary rule`.
+   - **Fix**: Migrate to a real directory copy (outside the terminal sandbox / in your local system terminal), then verify with `doctor` that `plugin.symlink: false`, `skill.symlink: false`, and `warnings: []`:
+
+```bash
+REPO="$HOME/.gemini/antigravity/agy-orch-repo"
+(git -C "$REPO" pull --ff-only 2>/dev/null || git clone https://github.com/linziyanleo/agy-orch.git "$REPO") && node "$REPO/scripts/install.mjs" install --dir "$REPO" --copy --with-skill && node "$REPO/scripts/install.mjs" doctor
+```
+
+   - Upgrading Antigravity CLI/App (`>= 1.6.1`) also relaxes false positives on `~/.gemini/config/skills/` symlinks, but real-directory `--copy` avoids the symlink protection boundary error across all Antigravity versions and does not depend on the source checkout path.
+2. **Antigravity Terminal Sandbox / Permission Preset block**:
    - Under `Request Review`, `Auto`, or enterprise policies, sandboxed agent commands cannot access `~/.gemini/config/`, `~/.config/agy-orch/`, `~/.local/state/agy-orch/`, or outbound network.
    - **During install**: Approve the unsandboxed terminal prompt when Antigravity asks, or run the Section 2 commands directly in your local system terminal (macOS Terminal / iTerm / Linux shell / Windows PowerShell).
    - **During `/agy-orch` runtime**: Invoking `node "$SKILL_DIR/scripts/agy-orch.mjs"` also needs unsandboxed execution because it reads from `$SKILL_DIR` (`~/.gemini/config/...`), writes run state under `~/.local/state/agy-orch/`, and launches external CLIs (`codex`, `claude`, etc.) that require host credentials and network access. Moving the skill to `~/.agents/skills/` does **not** bypass the terminal sandbox.
-2. **POSIX directory ownership mismatch (macOS / Linux)**:
+3. **POSIX directory ownership mismatch (macOS / Linux)**:
    - If a prior `sudo` command created `~/.gemini/` or `~/.config/` files owned by `root`, restore ownership to your user account:
 
 ```bash
 sudo chown -R "$(whoami)" "$HOME/.gemini" "$HOME/.config/agy-orch" 2>/dev/null || sudo chown -R "$(whoami)" "$HOME/.gemini"
 ```
 
-3. **Windows file lock or Junction issue**:
-   - Use `install.mjs` (which stages outside `plugins/` with retry and copies real directories by default on Windows) rather than `npx` or manual NTFS Junctions. If an antivirus or watcher holds a handle, close other terminals accessing `~/.gemini/config/` and re-run `node "<REPO>\scripts\install.mjs" install --copy --with-skill`.
+4. **Windows file lock or Junction issue**:
+   - Use `install.mjs` (which stages outside `plugins/` with retry and copies real directories by default) rather than `npx` or manual NTFS Junctions. If an antivirus or watcher holds a handle, close other terminals accessing `~/.gemini/config/` and re-run `node "<REPO>\scripts\install.mjs" install --copy --with-skill`.
